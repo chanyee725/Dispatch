@@ -11,6 +11,7 @@ export interface BoardTask {
   /** Assigned project path, null for an unfiled lead, absent when the assignment is unknown. */
   folder?: string | null;
   createdAt: number; stageAt: number; updatedAt: number; etaAt: number | null; note: string;
+  blockedReason?: string;
   stages?: { stage: TaskStage; at: number }[];
   /** etaAt is the server's guess from finished tasks' stage times (#1028), not one the lead set. */
   etaEstimated?: boolean;
@@ -21,12 +22,23 @@ export interface BoardTask {
 }
 
 /** Work saved when a usage limit was reached; resumed after the reset. */
-export interface Ticket {
+export interface UsageTicket {
+  kind?: undefined;
   id: string; lead: string | null; leadName: string | null; status: 'open' | 'resumed' | 'closed' | 'orphaned';
   reason: string; resetAt: number | null; createdAt: number; updatedAt: number;
   items: { title: string; stage: TaskStage; owner: string | null; note: string }[];
   leadLast: string; team: { name: string; status: string; branch: string | null; last: string }[];
 }
+
+export interface ParkedTicket {
+  kind: 'parked'; id: string; sourceTaskId: string; lead: string | null; folder: string | null;
+  status: 'open' | 'resumed'; title: string; reason: string; note: string;
+  revisions: { branch: string | null; sha: string | null }[];
+  createdAt: number; updatedAt: number;
+  resumedLeadId?: string; resumedTaskId?: string;
+}
+
+export type Ticket = UsageTicket | ParkedTicket;
 
 export interface DispatchState extends Snapshot {
   tasks: BoardTask[];

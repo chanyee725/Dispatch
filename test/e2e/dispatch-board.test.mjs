@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -366,4 +367,84 @@ test('session board groups by manager and keeps the project task scope', options
     await row(alphaTask).waitFor();
     await row(betaTask).waitFor({ state: 'detached' });
     assert.equal(await sessions.locator(`[data-agent="${other.id}"]`).count(), 0);
+  }));
+
+test('parked board work resumes through a fresh card and lead', options, (t) =>
+  withBoard(t, async ({ at, call, page, BASE }) => {
+    at('create a scratch lead and confirm the blocked reason contract');
+    await call('POST', '/api/providers/claude/login');
+    const { sessions: [lead] } = await call('POST', '/api/sessions', {
+      items: [{ role: 'lead' }], commonPrompt: 'Finish the scratch board work.', worktree: false,
+    });
+    const task = await call('POST', '/api/tasks', { lead: lead.id, title: '재개할 작업', note: '검토 준비를 마쳤어요' });
+    function leadTools(id) {
+      const mcp = spawn(process.execPath, ['server/dispatch/mcp.js'], {
+        env: { DISPATCH_URL: BASE, DISPATCH_PARENT: id }, stdio: ['pipe', 'pipe', 'inherit'],
+      });
+      const lines = createInterface({ input: mcp.stdout });
+      const replies = lines[Symbol.asyncIterator]();
+      t.after(() => { mcp.stdin.end(); lines.close(); mcp.kill(); });
+      let request = 0;
+      return async (name, args) => {
+        mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++request, method: 'tools/call', params: { name, arguments: args } }) + '\n');
+        return JSON.parse((await replies.next()).value).result;
+      };
+    }
+    const tool = leadTools(lead.id);
+    const content = reply => {
+      assert.ok(!reply.isError, reply.content[0].text);
+      return JSON.parse(reply.content[0].text);
+    };
+    const denied = await tool('set_task', { id: task.id, stage: 'blocked' });
+    assert.equal(denied.isError, true);
+    const blocked = await tool('set_task', { id: task.id, stage: 'blocked', blocked_reason: '검토 승인을 기다려요' });
+    assert.equal(content(blocked).blocked_reason, '검토 승인을 기다려요');
+
+    at('park the blocked card from the full board');
+    await page.goto(`${BASE}/dispatch`);
+    const board = page.locator('[data-card="tasks"]');
+    await board.getByText('검토 승인을 기다려요', { exact: true }).waitFor();
+    await board.getByRole('button', { name: '전체 보기' }).click();
+    const card = page.locator(`[data-task-id="${task.id}"]`);
+    await card.getByText('검토 승인을 기다려요').waitFor();
+    await card.getByRole('button', { name: '보류', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '작업 보류' });
+    assert.equal(await dialog.getByRole('button', { name: '티켓으로 보류' }).isDisabled(), true);
+    await dialog.getByLabel('보류 사유').fill('다음 검토 때 이어가요');
+    if (SHOTS) await dialog.screenshot({ path: join(SHOTS, 'park-task-dialog.png') });
+    await dialog.getByRole('button', { name: '티켓으로 보류' }).click();
+    await card.waitFor({ state: 'detached' });
+    await dialog.waitFor({ state: 'hidden' });
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: '작업 보드' }).waitFor({ state: 'hidden' });
+
+    at('resume the open ticket and verify a new lead and card');
+    const { tickets: [parked] } = await call('GET', '/api/tickets');
+    const row = board.locator(`[data-ticket="${parked.id}"]`);
+    await row.getByText('다음 검토 때 이어가요').waitFor();
+    if (SHOTS) await board.screenshot({ path: join(SHOTS, 'open-board-tickets.png') });
+    await row.getByRole('button', { name: '다시 시작' }).click();
+    await row.waitFor({ state: 'detached' });
+    await board.getByText(task.title, { exact: true }).waitFor();
+    const state = await call('GET', '/api/state');
+    const next = state.tasks.find(t => t.title === task.title);
+    assert.notEqual(next.id, task.id);
+    assert.notEqual(next.lead, lead.id);
+    assert.ok(state.sessions.some(s => s.id === next.lead && s.canSpawn));
+    assert.ok(!state.sessions.some(s => s.id === lead.id));
+    assert.equal(state.tickets.find(t => t.id === parked.id).status, 'resumed');
+    const transcript = await call('GET', `/api/sessions/${next.lead}/messages`);
+    const instruction = transcript.messages.find(m => m.kind === 'user').text;
+    assert.ok(instruction.startsWith('Finish the scratch board work.'));
+    assert.ok(instruction.includes('검토 준비를 마쳤어요'));
+
+    at('park and resume the same work through lead MCP');
+    const nextTool = leadTools(next.lead);
+    const saved = content(await nextTool('park_task', { task_id: next.id, reason: '잠시 대기해요' }));
+    assert.equal(saved.ticket.status, 'open');
+    const listed = content(await nextTool('list_tickets', {}));
+    assert.deepEqual(listed.tickets.map(t => t.id), [saved.ticket.id]);
+    const resumed = content(await nextTool('resume_ticket', { ticket_id: saved.ticket.id }));
+    assert.equal(resumed.ticket.status, 'resumed');
+    assert.notEqual(resumed.leadId, next.lead);
   }));
