@@ -116,7 +116,7 @@ test('account usage shows verified windows, missing data, stale values and keybo
   await codex.getByText('연결됨', { exact: true }).waitFor();
   await codex.getByRole('progressbar', { name: 'OpenAI Codex 5시간 37%' }).waitFor();
   await codex.getByText('일부 기간만 알려줘요.').waitFor();
-  await codex.getByText('주간 · 정보 없음').waitFor();
+  assert.equal(await codex.getByText('주간', { exact: true }).count(), 0);
   assert.equal(await codex.getByRole('progressbar').count(), 1);
   assert.ok(await codex.locator('time[datetime]').isVisible());
   await gemini.getByText('연결됨', { exact: true }).waitFor();
@@ -141,7 +141,9 @@ test('account usage shows verified windows, missing data, stale values and keybo
   await codex.getByRole('status').getByText(/분 전 숫자예요/).waitFor();
   await codex.getByText('초기화 시각을 몰라요.').waitFor();
   await codex.getByRole('progressbar', { name: 'OpenAI Codex 5시간 37%' }).waitFor();
-  await gemini.getByText('이 모델은 사용량을 알려주지 않아요.').waitFor();
+  const unknown = gemini.getByRole('button', { name: '알 수 없음' });
+  await unknown.focus();
+  await page.getByRole('tooltip').filter({ hasText: /모델별 일별 요청 수/ }).waitFor();
   assert.equal(await gemini.getByRole('progressbar').count(), 0);
 
   geminiState = { ...noUsage, reached: true, reset: now + 3600_000 };

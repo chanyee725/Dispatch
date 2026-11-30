@@ -19,6 +19,7 @@ import { lastValue } from './lib/lastValue';
 import type { ProviderMeta } from './modelConnect';
 import { cardRows, type CardRow } from './lib/usageCardRows';
 import type { UsageGroup } from './settings/model';
+import { GEMINI_USAGE_UNKNOWN } from './lib/usage';
 
 /** Hover delays, like the default interest delay but shorter: open after a short rest, close after a grace period. */
 const OPEN_MS = 250;
@@ -179,20 +180,23 @@ function CardBody({ usage, group, rows, name, statusText }: { usage: ReturnType<
   if (rows.length === 0) {
     if (group.reached != null)
       return <p className={note}>{group.reached ? `한도에 닿았어요.${group.reset ? ` ${until(group.reset)} 뒤 풀려요.` : ''}` : '한도에 닿지 않았어요.'}</p>;
-    return <p className={note}>아직 사용량 정보가 없어요.</p>;
+    return <p className={note}>{group.id === 'gemini' ? GEMINI_USAGE_UNKNOWN : '아직 사용량 정보가 없어요.'}</p>;
   }
   return (
     <ul className="flex flex-col gap-2.5">
-      {rows.map((r) => (
-        <li key={r.label} className="grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1 text-sm">
-          <span>{r.label}</span>
-          <span className="tabular-nums">{pct(r.used)}</span>
-          <Meter value={r.used} label={`${name} ${r.label} ${pct(r.used)}`} className="col-span-2" />
-          <span className={`col-span-2 ${note}`}>
-            {[r.used == null ? '아직 정보가 없어요' : r.reset ? `${until(r.reset)} 뒤 풀려요` : null, r.limit != null ? `${r.limit}%에서 멈춰요` : null].filter(Boolean).join(' · ')}
-          </span>
-        </li>
-      ))}
+      {rows.map((r, i) => {
+        const expired = group.id !== 'claude' && r.reset != null && r.reset <= Date.now();
+        return (
+          <li key={i} className="grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1 text-sm">
+            <span>{r.label}</span>
+            <span className="tabular-nums">{pct(r.used)}</span>
+            <Meter value={r.used} label={`${name} ${r.label} ${pct(r.used)}`} className="col-span-2" />
+            <span className={`col-span-2 ${note}`}>
+              {[expired ? '초기화 전 숫자예요' : r.used == null ? '아직 정보가 없어요' : r.reset ? `${until(r.reset)} 뒤 풀려요` : null, r.limit != null ? `${r.limit}%에서 멈춰요` : null].filter(Boolean).join(' · ')}
+            </span>
+          </li>
+        );
+      })}
     </ul>
   );
 }

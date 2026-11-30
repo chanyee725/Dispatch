@@ -86,11 +86,22 @@ test('usage is read under each provider id, never Claude numbers on another row 
   const lim = { claude: { windows: [{ label: '5시간', used: 0.9 }] }, openai: { windows: [{ label: '5시간', used: 0.2 }, { label: '주간', used: 0.4 }] }, gemini: { reached: false, reset: null } };
   assert.equal(rowStatus(C, P({ connected: true }), true, lim).text, '90%');
   assert.equal(rowStatus(O, P({ connected: true }), true, lim).text, '20%');
-  assert.equal(rowStatus(G, P({ connected: true }), true, lim).text, '연결됨');
+  assert.equal(rowStatus(G, P({ connected: true }), true, lim).text, '알 수 없음');
   assert.equal(rowStatus(G, P({ connected: true }), true, { ...lim, gemini: { reached: true, reset: 5 } }).text, '한도 도달');
   assert.deepEqual(limitRows(O, lim)!.main.map((r) => r.pct), [20, 40]);
   assert.equal(limitRows(O, { ...lim, fable: { windows: [{ label: 'Fable 주간', used: 1 }] } })!.fable, null, 'Fable only under Claude');
-  assert.equal(rowStatus(O, P({ connected: true }), true, { claude: { windows: [{ label: '5시간', used: 1 }] } }).text, '연결됨');
+  assert.equal(rowStatus(O, P({ connected: true }), true, { claude: { windows: [{ label: '5시간', used: 1 }] } }).text, '알 수 없음');
+});
+
+test('sidebar shows a reported weekly zero and omits expired windows from the summary', () => {
+  const O = providerMeta('openai')!;
+  const G = providerMeta('gemini')!;
+  const connected = P({ connected: true });
+  const weekly = { label: '주간', used: 0, reset: Date.now() + 60_000 };
+  const expired = { label: '5시간', used: 1, reset: Date.now() - 60_000 };
+  assert.equal(rowStatus(O, connected, true, { openai: { windows: [expired, weekly] } }).text, '0%');
+  assert.equal(rowStatus(G, connected, true, { gemini: { windows: [weekly] } }).text, '0%');
+  assert.equal(rowStatus(O, connected, true, { openai: { windows: [expired] } }).text, '알 수 없음');
 });
 
 test('API-key field only for Codex, installed, not connected, CLI not logged in; CLI logout only when CLI logged in', () => {

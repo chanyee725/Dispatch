@@ -51,15 +51,17 @@ export function connectKey(p: ProviderState | undefined, enabled: boolean): Conn
 
 export type RowTone = ModelTone;
 
-/** The sidebar row: short text next to the name and the dot tone. Connected shows 5-hour usage like before. */
+/** Prefer the short window, or another current provider-reported window when the short one is missing. */
 export function rowStatus(meta: ProviderMeta, p: ProviderState | undefined, enabled: boolean, limits: ProviderLimits): { key: ConnectKey; text: string; tone: RowTone } {
   const key = connectKey(p, enabled);
   if (key === 'missing') return { key, text: '설치 안 됨', tone: 'bad' };
   if (key === 'busy') return { key, text: '로그인 중', tone: 'warn' };
   if (key === 'connected') {
     const u = providerUsage(meta, limits);
-    const five = u.windows.find((w) => w.label === '5시간') ?? null;
-    const s = modelStatus({ id: meta.id, name: meta.name, installed: true, connected: true, pct: percent(five?.used), reached: u.reached }, true);
+    const current = u.windows.filter(w => w.used != null && (meta.id === 'claude' || w.reset == null || w.reset > Date.now()));
+    const window = current.find(w => w.label === '5시간') ?? (meta.id === 'claude' ? null : current[0]);
+    if ((meta.id === 'openai' || meta.id === 'gemini') && !window && !u.reached) return { key, text: '알 수 없음', tone: 'off' };
+    const s = modelStatus({ id: meta.id, name: meta.name, installed: true, connected: true, pct: percent(window?.used), reached: u.reached }, true);
     return { key, text: s.text, tone: s.tone };
   }
   return { key, text: '연결 안 됨', tone: 'off' };
@@ -125,7 +127,8 @@ export function providerUsage(meta: ProviderMeta, limits: ProviderLimits): { win
   const extra = subWindows(meta.id, limits);
   const flagged = !!entry?.reached;
   // Gemini: only agy's quota error holds new work (hub providerHold), so a full bar alone is not 한도 도달 (#884).
-  const reached = flagged || (meta.id !== 'gemini' && [...windows, ...extra].some((w) => (percent(w.used) ?? 0) >= 100));
+  const reached = flagged || (meta.id !== 'gemini' && [...windows, ...extra].some(w =>
+    (w.reset == null || w.reset > Date.now()) && (percent(w.used) ?? 0) >= 100));
   return { windows, extra, reached, reset: flagged ? (entry?.reset ?? null) : null };
 }
 
