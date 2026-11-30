@@ -13,13 +13,12 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import { api, type DispatchSettings } from './api';
 import { Meter } from './dispatch/parts';
 import { pct, until } from './dispatch/lib/format.ts';
-import { useUsage } from './lib/usage';
+import { UNKNOWN_USAGE, useUsage } from './lib/usage';
 import { events } from './lib/events';
 import { lastValue } from './lib/lastValue';
 import type { ProviderMeta } from './modelConnect';
 import { cardRows, type CardRow } from './lib/usageCardRows';
 import type { UsageGroup } from './settings/model';
-import { GEMINI_USAGE_UNKNOWN } from './lib/usage';
 
 /** Hover delays, like the default interest delay but shorter: open after a short rest, close after a grace period. */
 const OPEN_MS = 250;
@@ -180,7 +179,8 @@ function CardBody({ usage, group, rows, name, statusText }: { usage: ReturnType<
   if (rows.length === 0) {
     if (group.reached != null)
       return <p className={note}>{group.reached ? `한도에 닿았어요.${group.reset ? ` ${until(group.reset)} 뒤 풀려요.` : ''}` : '한도에 닿지 않았어요.'}</p>;
-    return <p className={note}>{group.id === 'gemini' ? GEMINI_USAGE_UNKNOWN : '아직 사용량 정보가 없어요.'}</p>;
+    const { id } = group;
+    return <p className={note}>{id === 'openai' || id === 'gemini' ? UNKNOWN_USAGE[id] : '아직 사용량 정보가 없어요.'}</p>;
   }
   return (
     <ul className="flex flex-col gap-2.5">

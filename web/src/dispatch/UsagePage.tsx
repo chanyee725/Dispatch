@@ -5,7 +5,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import { Tooltip } from 'radix-ui';
 import { Button } from '../components/ui/button';
-import { GEMINI_USAGE_UNKNOWN } from '../lib/usage';
+import { UNKNOWN_USAGE } from '../lib/usage';
 import { BTN } from '../settings/LimitsForm';
 import { cn } from '../lib/utils';
 import { roleColor } from './lib/roles';
@@ -127,7 +127,7 @@ function useAccountLimit(id: AccountProvider) {
   } as const;
 }
 
-function UnknownGeminiUsage() {
+function UnknownUsage({ reason }: { reason: string }) {
   return (
     <Tooltip.Provider>
       <Tooltip.Root>
@@ -136,7 +136,7 @@ function UnknownGeminiUsage() {
         </Tooltip.Trigger>
         <Tooltip.Portal>
           <Tooltip.Content sideOffset={6} className="z-50 max-w-64 rounded-md border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md">
-            {GEMINI_USAGE_UNKNOWN}
+            {reason}
           </Tooltip.Content>
         </Tooltip.Portal>
       </Tooltip.Root>
@@ -180,10 +180,12 @@ function LimitsPanel() {
             ? expected.filter(label => !rows.some(w => w.label === label))
             : [];
           const reached = (data?.reset == null || data.reset > now) ? data?.reached : undefined;
-          const unknownGemini = id === 'gemini' && !disconnected && !load.waiting && !rows.length && reached == null;
+          const unknownReason = (id === 'openai' || id === 'gemini') && !disconnected && !load.waiting && rows.length === 0 && reached == null
+            ? UNKNOWN_USAGE[id] : null;
           const note = disconnected ? '연결하면 사용량이 보여요.'
             : load.waiting ? '불러오는 중이에요…'
-            : !unknownGemini && !load.failed && reached == null && data?.status === 'unavailable' ? usageNotes.unavailable
+            : unknownReason ? null
+            : !load.failed && reached == null && data?.status === 'unavailable' ? usageNotes.unavailable
             : !load.failed && data?.status === 'empty' ? usageNotes.empty
             : partial ? usageNotes.partial : null;
 
@@ -198,7 +200,7 @@ function LimitsPanel() {
                 )}
               </h3>
               {note && <p className="text-sm text-muted-foreground">{note}</p>}
-              {unknownGemini && <UnknownGeminiUsage />}
+              {unknownReason && <UnknownUsage reason={unknownReason} />}
               {rows.length > 0 && (
                 <ul className="flex flex-col gap-3">
                   {rows.map((w, index) => {
