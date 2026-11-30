@@ -1,6 +1,6 @@
 # Dispatch HTTP API
 
-Base URL `http://127.0.0.1:4330` (or `$DISPATCH_PORT`). JSON in and out. Every non-GET request needs the header `x-dispatch: 1`; without it the server answers 403. Errors come back as `{ "error": "<message>" }` with a 4xx status — relay the message to the user as-is. The lead inbox adds backpressure fields on HTTP 429 as described below.
+Base URL `http://127.0.0.1:4330` (or `$DISPATCH_PORT`). JSON in and out. Every non-GET request needs the header `x-dispatch: 1`; without it the server answers 403. Errors come back as `{ "error": "<message>" }` with an HTTP error status — relay the message to the user as-is. The lead inbox adds backpressure fields on HTTP 429 as described below.
 
 ```bash
 H=(-H 'content-type: application/json' -H 'x-dispatch: 1')
@@ -10,12 +10,12 @@ H=(-H 'content-type: application/json' -H 'x-dispatch: 1')
 
 | Request | Returns |
 |---|---|
-| `GET /api/state` | `project`, `roles`, `perms`, `models`, `providers`, `limits`, `settings`, `sessions`. `limits` (Claude windows) is shared by every server on this machine. |
+| `GET /api/state` | `project`, `roles`, `perms`, `models`, `providers`, `limits`, `settings`, `sessions`, `tasks`, `tickets`. `limits` (Claude windows) is shared by every server on this machine. |
 | `GET /api/sessions/<id>/messages` | `{ session, messages }` — the session's transcript entries for the current server run (kinds: `user`, `assistant`, `tool`, `tool_result`, `perm`, `error`, `system`). Transcripts live in memory only: after a server restart they are gone, and disk keeps metadata only (step states, times, model, token counts, cost, branch, commit, PR number) |
 | `GET /api/sessions/<id>/diff` | `{ files, add, del, untracked, patch }` for the session's worktree |
 | `GET /api/usage` | `{ days }` — last 14 days of cost and tokens per model and role. `days[].sessions` maps a session id to `{ name, role, cost }` spent that day (Claude sessions; days recorded before this field existed omit it) |
 | `GET /api/projects` | `{ projects: [{ port, name, path, current }] }` — only this server's project (`current: true`). Drawing keeps no `~/.dispatch/servers/` registry and does not probe other ports; a project's server is found by `<project>/.dispatch/server.pid` and `server.port`. |
-| `GET /api/events` | Server-sent events: `snapshot`, `session`, `message`, `limits`, `providers`, `settings`, `removed`. `limits` also fires when another Dispatch server on this machine wrote newer limits to `~/.dispatch/limits.json`. |
+| `GET /api/events` | Server-sent events: `snapshot`, `session`, `message`, `limits`, `providers`, `settings`, `removed`, `tasks`, `tickets`. `limits` also fires when another Dispatch server on this machine wrote newer limits to `~/.dispatch/limits.json`. |
 
 A session object carries `id`, `name`, `role`, `provider`, `model`, `effort`, `perm`, `status` (`starting` · `running` · `waiting` · `idle` · `done` · `error`), `branch`, `cwd`, `parent`, `last` (its own latest answer, not messages sent to it), `stall` (team watchdog warning or null), `stuck` (per-session stuck flag or null, below), `interrupted` (cut off by a restart, resumed on start), `turns`, `usage`, `cost`, `ctx`, `ctxWindow`, `pending` (permission requests).
 
@@ -85,10 +85,31 @@ Permission or user prompts and team or provider holds pause delivery. A fresh us
 | Request | Body | Effect |
 |---|---|---|
 | `GET /api/timeline` | — | `{ now, windowMs, sessions }` for the 세션 board's 타임라인 view. `sessions` maps each session id to its state changes `[[at, state], …]` (oldest first; `state` is one of `working` · `waiting` · `stuck` · `failed` · `resting` · `done`) over the last `windowMs` (2 hours), starting with the entry in effect when the window opens. Only times and state codes are kept — at most 200 per session, stored with the session in `.dispatch/state.json` and left out of `GET /api/state` and `session` events. |
-| `GET /api/tasks` | — | `{ tasks }`: each lead's board — `id`, `lead`, `title`, `stage` (`plan` · `impl` · `review` · `test` · `merge` · `done` · `blocked`), `owner`, `createdAt`, `stageAt`, `stages` (`[{ stage, at }]`, oldest first: each stage the task entered and when — stage and time only, last 40), `etaAt`, `etaSetAt` (when the eta was last set), `note`, `commit`, `mergeCheck`, `stuck`. Done tasks drop off after six hours. `stuck` is `null`, `{ reason: "stage-mismatch", label, stage, activity, count?, sinceMs }` (stage `plan`/`impl` while the owner session loops on failing tests, or has run tests for `stuckMismatchMinutes`, default 10; `stuckMismatchMinutes: 0` turns off both) or `{ reason: "over-eta", label, stage, etaMinutes, sinceMs }` (elapsed since the eta was set passed `stuckEtaRatio` × the eta, default 1.5; `sinceMs` is when it crossed). The owner is matched by session name. A `tasks` event goes out only when a flag appears, changes or clears. |
-| `POST /api/tasks` | `{ "id"?, "lead", "title", "stage"?, "owner"?, "eta_minutes"?, "note"?, "commit"? }` | Creates a task (by `title`) or updates one (by `id`). What the lead's `set_task` tool calls. A new task returns `open`, the lead's other open tasks. `commit` is a branch name or commit hash; `""` clears it. Moving a task with a `commit` to `done` first runs `git merge-base --is-ancestor <commit> <integration branch>` in the project folder (integration branch: `develop`, else `main`/`master`, else the current branch). If that fails the stage stays as it was and `mergeCheck` is `{ ok: false, commit, base, reason, at }`; on success it is `{ ok: true, … }`. Closing without a commit (abandoned work) skips the check: `mergeCheck.ok` is `null`. |
+| `GET /api/tasks` | — | `{ tasks }`: each lead's board — `id`, `lead`, `title`, `stage` (`plan` · `impl` · `review` · `test` · `merge` · `done` · `blocked`), `owner`, `createdAt`, `stageAt`, `stages` (`[{ stage, at }]`, oldest first: each stage the task entered and when — stage and time only, last 40), `etaAt`, `etaSetAt` (when the eta was last set), `note`, `blockedReason` (when set), `commit`, `mergeCheck`, `stuck`. Done tasks drop off after six hours. `stuck` is `null`, `{ reason: "stage-mismatch", label, stage, activity, count?, sinceMs }` (stage `plan`/`impl` while the owner session loops on failing tests, or has run tests for `stuckMismatchMinutes`, default 10; `stuckMismatchMinutes: 0` turns off both) or `{ reason: "over-eta", label, stage, etaMinutes, sinceMs }` (elapsed since the eta was set passed `stuckEtaRatio` × the eta, default 1.5; `sinceMs` is when it crossed). The owner is matched by session name. A `tasks` event goes out only when a flag appears, changes or clears. |
+| `POST /api/tasks` | `{ "id"?, "lead", "title", "stage"?, "owner"?, "eta_minutes"?, "note"?, "blocked_reason"?, "commit"? }` | Creates a task (by `title`) or updates one (by `id`). What the lead's `set_task` tool calls. A new task returns `open`, the lead's other open tasks. `commit` is a branch name or commit hash; `""` clears it. Moving a task with a `commit` to `done` first runs `git merge-base --is-ancestor <commit> <integration branch>` in the project folder (integration branch: `develop`, else `main`/`master`, else the current branch). If that fails the stage stays as it was and `mergeCheck` is `{ ok: false, commit, base, reason, at }`; on success it is `{ ok: true, … }`. Closing without a commit (abandoned work) skips the check: `mergeCheck.ok` is `null`. |
 | `POST /api/tasks/<id>/remove` | — | Deletes a task. |
 | `GET /api/branches` | — | `{ base, commits, tips }` for the 브랜치 page. `base` is the integration branch (`develop`, else `main`/`master`). `commits` (newest first, at most 80): `hash`, `short`, `parents`, `author`, `at`, `subject`, `merge`. `tips`, one per shown branch (live sessions' `dispatch/*` branches, else the eight most ahead, plus `base`): `branch`, `hash`, `short`, `base`, `active`, `ahead` / `behind` (commits only on the branch / only on `base`), `lastAt` (tip commit time), `state` (`open` · `merged` — on `base` after commits of its own · `empty` — nothing committed; `null` for `base`). |
+
+To set `stage: "blocked"`, supply a nonempty, single-line `blocked_reason` of at most 200 characters after trimming. The server falls back to the request's `note`, then to the saved `blockedReason` when those fields are omitted or null. An invalid or missing reason returns 400. Leaving `blocked` clears `blockedReason`. Existing blocked cards remain editable without resending the stage, and the board can display their existing `note`.
+
+### Park and resume work
+
+Park an unfinished card to save it as an open ticket. Use the ticket ID to start it again with a fresh lead and a new card in `plan`.
+
+| Request | Body | Effect |
+|---|---|---|
+| `POST /api/tasks/<id>/park` | `{ reason, lead?, commonPrompt?, revisions? }` | Returns `{ ticket }`. `reason` is required and uses the same single-line, 200-character rule as `blocked_reason`. The board omits `lead`; when supplied, it must match the card's lead. `commonPrompt` is the original instruction for cards without a saved one (up to 32,000 characters). `revisions` adds up to 30 entries with optional or null `branch` and a required `sha` of 7–40 hex digits each. |
+| `GET /api/tickets` | — | Returns `{ tickets }` with parked and usage-limit tickets, newest first. Includes every open ticket and non-open entries updated within the last 3 days, excluding in-progress parking. |
+| `POST /api/tickets/<id>/resume` | — | Returns `{ ticket, leadId, taskId }` once the new lead starts. The new card has `sourceTicketId`. Repeating a completed resume returns the same IDs. |
+
+Parking saves the original instruction, revisions and last board note before removing the card and its team. It keeps branches and worktrees with uncommitted work. Retrying by the same source task ID returns the same ticket. A parked ticket survives server restarts and stays open until a successful manual resume. The lead receives a brief with the saved details and the new task ID.
+
+A parked ticket returns `kind: "parked"`, `id`, `sourceTaskId`, `lead`, `folder`, optional `lane`, `title`, `reason`, `note`, `revisions` (entries with nullable `branch` and `sha`), `status` (`open` or `resumed`), `createdAt` and `updatedAt` (epoch ms). After resume it also returns `resumedLeadId` and `resumedTaskId`. The saved instruction and lead settings stay server-side. Supply work instructions and board metadata only.
+
+- Park returns 400 for invalid input, 404 for a missing task, or 409 for a done task, a lead mismatch, an attached session that cannot lead, or a task or team that changed during the save.
+- Resume returns 404 for a missing or usage-limit ticket and 409 if parking is still in progress. Invalid saved launch settings can return 400, and a provider usage hold returns 409. Other lead startup failures return 503 and leave the ticket open. Either write can return 503 on a storage failure. Retry with the same ID.
+
+Usage-limit tickets retain their existing shape without a `kind` field. The HTTP list returns `id`, `lead`, `status`, `reason`, `resetAt`, `createdAt`, `updatedAt` and `items` (`{ title, stage }` each). The state snapshot and `tickets` event also carry the existing usage-ticket details. The board shows open tickets of both kinds. After the usage window resets and the guard clears, Dispatch returns open usage tickets to their existing leads or marks them `orphaned` if their lead is gone or done.
 
 ## Providers and settings
 
@@ -103,6 +124,14 @@ Permission or user prompts and team or provider holds pause delivery. A fresh us
 
 ## Manager MCP tools
 
-`lead` sessions get an MCP server named `dispatch` (its `list_sessions` / `get_session` include `leadInboxCount` and `ctxPct`, the share of the context window in use) with `list_roles`, `create_sessions`, `list_sessions`, `get_session`, `send_message`, `set_task`, `stop_session`. `set_task` returns `merge_check` when it was asked to close a task as done. Sessions created through these tools have `parent` set to the manager’s ID.
+`lead` sessions get an MCP server named `dispatch` (its `list_sessions` / `get_session` include `leadInboxCount` and `ctxPct`, the share of the context window in use) with `list_roles`, `create_sessions`, `list_sessions`, `get_session`, `send_message`, `set_task`, `park_task`, `list_tickets`, `resume_ticket`, `stop_session`. `set_task` accepts and returns the waiting reason as `blocked_reason` and returns `merge_check` when it was asked to close a task as done. Sessions created through `create_sessions` have `parent` set to the manager’s ID.
+
+The lead and the board use the same park and resume routes.
+
+| Tool | Arguments | Returns |
+|---|---|---|
+| `park_task` | `task_id`, `reason`, optional `common_prompt` and `revisions` | `{ ticket }`. Sends the calling lead's ID as `lead` and maps `common_prompt` to `commonPrompt`. |
+| `list_tickets` | None | `{ tickets }` filtered to `status: "open"`, including usage-limit tickets. |
+| `resume_ticket` | `ticket_id` | `{ ticket, leadId, taskId }` for a parked ticket. |
 
 Every other session gets the same server with one tool, `message_lead`. Pass `message_id` to reuse an ID, or use the generated `message_id` returned with `ok` and, for duplicates, `duplicate: true`. A full inbox returns `{ ok: false, code: "lead_inbox_full", waiting, limit, message_id }` from the tool. Reuse that ID when retrying.
