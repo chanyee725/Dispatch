@@ -100,13 +100,17 @@ function maskNumber(m) {
 }
 
 /** `text` with every sensitive-looking part replaced by MASK (images by IMAGE); anything not a string is returned as is. */
-export function chatRedact(text) {
+export function chatRedact(text, { keepCommitShas = false } = {}) {
   if (typeof text !== "string" || !text) return text;
   // Shape rules that need the raw text (images, PEM, URL credentials, SSH remotes) run before redact.js.
   let out = text;
   for (const [re, rep] of RULES.slice(0, 4)) out = out.replace(re, rep);
   out = redact(out);
-  for (const [re, rep] of RULES.slice(4)) out = out.replace(re, rep);
+  for (const [re, rep] of RULES.slice(4)) {
+    out = out.replace(re, typeof rep === "function" && keepCommitShas
+      ? (match, ...args) => /^[a-f0-9]{40}$/i.test(match) ? match : rep(match, ...args)
+      : rep);
+  }
   return out;
 }
 

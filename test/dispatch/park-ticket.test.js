@@ -1,0 +1,154 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Store } from "../../server/dispatch/dispatch-store.js";
+import { Hub } from "../../server/dispatch/hub.js";
+import { ROLES } from "../../server/dispatch/roles.js";
+
+async function setup(t) {
+  const root = await mkdtemp(join(tmpdir(), "dispatch-park-"));
+  const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "develop");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "init");
+  const store = new Store(root);
+  const stores = new Set();
+  function open(state = store) {
+    stores.add(state);
+    const limits = Object.assign(new EventEmitter(), { claude: {} });
+    const models = [{ id: "claude-sonnet-5-5", provider: "claude", contextWindow: 200_000 }];
+    return new Hub({ root, store: state, limits, models, roles: ROLES, port: 0 });
+  }
+  const hub = open();
+  t.after(async () => {
+    for (const state of stores) if (!state.closed) await state.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  return { hub, store, root, git, open };
+}
+
+test("blocked transitions require a single line and legacy cards can still be edited", async t => {
+  const { hub } = await setup(t);
+  const card = await hub.setTask(null, { title: "Release", stage: "impl" });
+  await assert.rejects(hub.setTask(null, { id: card.id, stage: "blocked" }), { status: 400 });
+  await assert.rejects(hub.setTask(null, { id: card.id, stage: "blocked", blocked_reason: "one\ntwo" }), { status: 400 });
+  assert.equal(card.stage, "impl");
+  await hub.setTask(null, { id: card.id, stage: "blocked", blocked_reason: "  Waiting for approval " });
+  assert.equal(card.blockedReason, "Waiting for approval");
+  delete card.blockedReason;
+  await hub.setTask(null, { id: card.id, note: "Legacy update" });
+  await hub.setTask(null, { id: card.id, stage: "review" });
+  assert.equal(card.blockedReason, undefined);
+});
+
+test("park retries use one durable ticket, keep dirty worktrees and leave usage tickets intact", async t => {
+  const { hub, store, root, git, open } = await setup(t);
+  hub.dropDelayMs = 10;
+  hub.start = () => {};
+  const commonPrompt = "Ship the board update. Contact: fake@example.invalid";
+  const [lead] = await hub.create({ items: [{ role: "lead" }], commonPrompt });
+  assert.equal(lead.commonPrompt, undefined, "private startup brief is excluded from session API");
+  const [child] = await hub.create({ items: [{ role: "lead" }], parent: lead.id, commonPrompt: "Work on a branch" });
+  await writeFile(join(child.cwd, "dirty.txt"), "keep this");
+  hub.rt(lead.id).lastText = "Do not persist this conversation";
+  const task = await hub.setTask(lead.id, { title: "Park work", note: "Keep this board note" });
+  const other = await hub.setTask(null, { title: "Other work" });
+  const usage = { id: "usage", lead: lead.id, status: "open", createdAt: 1, updatedAt: 1, items: [], team: [] };
+  store.data.tickets = { usage };
+
+  await assert.rejects(hub.parkTask(task.id, { reason: "Pause", lead: "another" }), { status: 409 });
+  const brokenFlush = t.mock.method(store, "flush", () => Promise.reject(new Error("unwritable")));
+  await assert.rejects(hub.parkTask(task.id, { reason: "Pause" }), { status: 503 });
+  assert.ok(hub.get(lead.id));
+  assert.equal(store.data.tasks[task.id], task);
+  brokenFlush.mock.restore();
+
+  const both = await Promise.all([hub.parkTask(task.id, { reason: "Pause" }), hub.parkTask(task.id, { reason: "Retry" })]);
+  const [parked] = both;
+  assert.equal(parked.id, both[1].id);
+  assert.equal(parked.reason, "Pause");
+  assert.deepEqual(parked.revisions, [lead, child].map(s => ({ branch: s.branch, sha: git("rev-parse", s.branch) })));
+  assert.equal(hub.get(lead.id), undefined);
+  assert.equal(hub.get(child.id), undefined);
+  assert.equal(store.data.tasks[task.id], undefined);
+  assert.equal(store.data.tasks[other.id], other);
+  assert.equal(store.data.tickets.usage, usage);
+  assert.equal(parked.commonPrompt, undefined);
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(await readFile(join(child.cwd, "dirty.txt"), "utf8"), "keep this");
+
+  const reopened = new Store(root);
+  await reopened.load();
+  const fresh = open(reopened);
+  const saved = reopened.data.tickets[parked.id];
+  assert.equal(saved.commonPrompt, "Ship the board update. Contact: [가림]");
+  assert.equal(saved.note, "Keep this board note");
+  saved.createdAt = saved.updatedAt = 1;
+  assert.ok(fresh.tickets.some(ticket => ticket.id === parked.id));
+  assert.equal(fresh.resumeTicket(parked.id), false, "the usage reset path leaves parked tickets open");
+
+  fresh.start = (_session, _brief, _images, acknowledge) => acknowledge(false);
+  await assert.rejects(fresh.restartParkedTicket(parked.id), { status: 503 });
+  assert.equal(saved.status, "open");
+  assert.equal(fresh.sessions.length, 0);
+  assert.deepEqual(fresh.tasks.map(s => s.id), [other.id]);
+
+  let starts = 0;
+  fresh.start = (_session, brief, _images, acknowledge) => {
+    starts++;
+    assert.ok(brief.startsWith(saved.commonPrompt + "\n\n"));
+    assert.ok(brief.includes(saved.note));
+    assert.ok(brief.includes(parked.revisions[1].sha));
+    assert.ok(!brief.includes("Do not persist this conversation"));
+    setImmediate(() => acknowledge(true));
+  };
+  const [first, second] = await Promise.all([fresh.restartParkedTicket(parked.id), fresh.restartParkedTicket(parked.id)]);
+  assert.equal(starts, 1);
+  assert.deepEqual(first, second);
+  assert.deepEqual(await fresh.restartParkedTicket(parked.id), first);
+  assert.notEqual(first.leadId, lead.id);
+  assert.notEqual(first.taskId, task.id);
+  assert.equal(saved.status, "resumed");
+  assert.equal(reopened.data.tasks[first.taskId].lead, first.leadId);
+  assert.equal(reopened.data.tickets.usage.status, "open");
+  const reparked = await fresh.parkTask(first.taskId, { reason: "Wait for review" });
+  for (const revision of parked.revisions) assert.ok(reparked.revisions.some(r => r.branch === revision.branch && r.sha === revision.sha));
+});
+
+test("a dead lead can be parked and startup completes a committed park intent", async t => {
+  const { hub, store, open, root } = await setup(t);
+  const task = await hub.setTask("missing-lead", { title: "Old card", note: "Wait for review" });
+  const parked = await hub.parkTask(task.id, {
+    reason: "Legacy work", commonPrompt: "Continue the original work", revisions: [{ branch: "feat/old", sha: "abcdef0" }],
+  });
+  assert.equal(store.data.tickets[parked.id].commonPrompt, "Continue the original work");
+  assert.deepEqual(parked.revisions, [{ branch: "feat/old", sha: "abcdef0" }]);
+
+  store.data.tickets[parked.id].status = "parking";
+  store.data.tasks[task.id] = task;
+  await store.flush();
+  const reopened = new Store(root);
+  await reopened.load();
+  const recovered = open(reopened);
+  assert.equal(recovered.tasks.length, 0);
+  assert.equal(recovered.tickets[0].status, "open");
+  await reopened.close();
+});
+
+test("parking a card after its lead was removed uses the archived brief", async t => {
+  const { hub, store, open, root } = await setup(t);
+  hub.start = () => {};
+  const [lead] = await hub.create({ items: [{ role: "lead" }], commonPrompt: "Finish the saved work", worktree: false });
+  const task = await hub.setTask(lead.id, { title: "Removed lead" });
+  await hub.remove(lead.id);
+  await store.close();
+  const reopened = new Store(root);
+  await reopened.load();
+
+  const parked = await open(reopened).parkTask(task.id, { reason: "Wait for the next review" });
+  assert.equal(reopened.data.tickets[parked.id].commonPrompt, "Finish the saved work");
+  assert.equal(reopened.data.parkLeads[lead.id], undefined);
+});

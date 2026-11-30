@@ -247,6 +247,16 @@ export function routeTable(d) {
       // A new task also gets the ETA of past runs in its lane, so the lead's estimate starts from real numbers.
       return isNew && t.lead ? { ...t, open: hub.openTasks(t.lead, t.id), etaHint: hub.etaHint(t.lane) } : t;
     }],
+    ["GET", /^\/api\/tickets$/, async () => ({
+      tickets: hub.tickets.map(t => {
+        if (t.kind === "parked") return t;
+        const { id, lead, status, reason, resetAt, createdAt, updatedAt } = t;
+        return { id, lead, status, reason, resetAt, createdAt, updatedAt,
+          items: t.items.map(({ title, stage }) => ({ title, stage })) };
+      }),
+    })],
+    ["POST", /^\/api\/tasks\/([\w-]+)\/park$/, async ([id], b) => ({ ticket: await hub.parkTask(id, b || {}) })],
+    ["POST", /^\/api\/tickets\/([\w-]+)\/resume$/, async ([id]) => hub.restartParkedTicket(id)],
     ["POST", /^\/api\/tasks\/([\w-]+)\/handoff$/, async ([id], b) => hub.handoffTask(id, b)],
     ["POST", /^\/api\/tasks\/([\w-]+)\/remove$/, async ([id]) => { hub.removeTask(id); return { ok: true }; }],
     ["POST", /^\/api\/sessions\/([\w-]+)\/to-lead$/, async ([id], b) => hub.messageLead(id, required(b?.text), b?.messageId)],

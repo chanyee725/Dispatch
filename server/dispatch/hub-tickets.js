@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { redact } from "./redact.js";
+import { leadSettings, parkRevisions, parkText, restartBrief, waitingReason } from "./park-ticket.js";
 import { STALL_MS, isOpenStatus, clip, sameCommitSha, uniqueCommitSha } from "./hub-util.js";
 
 const REVIEW_HEADING = /^(?:([0-9a-f]{7,40}) — must-fix 있음|PR #[1-9]\d* `([0-9a-f]{7,40})` — \*\*must-fix 있음\*\*)[ \t\r]*$/i;
@@ -21,17 +22,177 @@ function reviewedSha(text) {
   return REVIEW_CHECK_COUNTS.test(counts) && REVIEW_COMMENT_URL.test(url) ? sha : null;
 }
 
-// Hub's tickets (work saved when the usage limit is reached) and the team watchdog that delivers reports.
+const ticketError = (status, message) => Object.assign(new Error(message), { status });
+
+function publicTicket(ticket) {
+  const { commonPrompt, settings, ...view } = ticket;
+  return view;
+}
+
+function sessionTree(sessions, root) {
+  const ids = new Set([root]);
+  // Include descendants of a removed lead as well as a still-live team.
+  const team = [];
+  for (const id of ids) {
+    const session = sessions.find(s => s.id === id);
+    if (session) team.push(session);
+    for (const child of sessions) if (child.parent === id) ids.add(child.id);
+  }
+  return team;
+}
+
+// Board parking, usage-limit tickets and the team watchdog.
 // Mixed into Hub.prototype by hub.js, so `this` is the Hub.
 export class HubTickets {
   // Watchdog: retry undelivered reports, flag teammates no lead hears and teams idle for a long time.
-  /* ---------------- Tickets: work saved when the usage limit is reached ---------------- */
+  /* ---------------- Tickets ---------------- */
 
   get tickets() {
     const cut = Date.now() - 3 * 86400_000;
     return Object.values(this.store.data.tickets ||= {})
-      .filter(t => t.status === "open" || t.updatedAt > cut)
-      .sort((a, b) => b.createdAt - a.createdAt);
+      .filter(t => t.status === "open" || (t.status !== "parking" && t.updatedAt > cut))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(t => t.kind === "parked" ? publicTicket(t) : t);
+  }
+
+  forgetParkLead(id) {
+    const saved = this.store.data.parkLeads;
+    if (saved?.[id] && !this.tasks.some(t => t.lead === id && t.stage !== "done")) delete saved[id];
+  }
+
+  async flushParkState() {
+    try { await this.store.flush(); }
+    catch { throw ticketError(503, "티켓 상태를 저장하지 못했어요. 다시 시도해 주세요"); }
+  }
+
+  async parkTask(id, input = {}) {
+    const existing = Object.values(this.store.data.tickets || {}).find(t => t.kind === "parked" && t.sourceTaskId === id);
+    const task = this.store.data.tasks?.[id];
+    if (!existing && task?.id !== id) throw ticketError(404, "작업이 없어요");
+    if (input.lead !== undefined && (!input.lead || input.lead !== (existing ?? task).lead)) {
+      throw ticketError(409, "현재 작업 관리자만 보류할 수 있어요");
+    }
+    const reason = waitingReason(input.reason, "보류 사유");
+    if (this.parkWrites.has(id)) return this.parkWrites.get(id);
+    if (existing) {
+      if (existing.status === "parking") this.completePark(existing);
+      await this.flushParkState();
+      return publicTicket(existing);
+    }
+    const run = this.saveParkedTask(task, { ...input, reason });
+    this.parkWrites.set(id, run);
+    try { return await run; } finally { this.parkWrites.delete(id); }
+  }
+
+  async saveParkedTask(task, { reason, commonPrompt, revisions = [] }) {
+    const id = task.id;
+    if (commonPrompt !== undefined && (typeof commonPrompt !== "string" || commonPrompt.length > 32_000)) {
+      throw ticketError(400, "원래 작업 지시는 32,000자 이내로 적어 주세요");
+    }
+    const data = this.store.data;
+    const tickets = (data.tickets ||= {});
+    if (task.stage === "done") throw ticketError(409, "완료한 작업은 보류할 수 없어요");
+    const lead = task.lead && this.get(task.lead);
+    if (lead && !lead.canSpawn) throw ticketError(409, "작업에 관리자 세션을 연결해 주세요");
+    const archived = data.parkLeads?.[task.lead];
+    const team = task.lead ? sessionTree(this.sessions, task.lead) : [];
+    const candidate = { ...task };
+    const prior = tickets[task.sourceTicketId]?.revisions ?? [];
+    const savedRevisions = await parkRevisions(this.root, [...team, ...(archived ? [archived] : [])],
+      this.taskCommits(task), revisions);
+    const allRevisions = [...new Map([...prior, ...savedRevisions].map(r => [JSON.stringify(r), r])).values()];
+    const currentTeam = task.lead ? sessionTree(this.sessions, task.lead) : [];
+    if (data.tasks[id] !== task || (task.lead && this.get(task.lead)) !== lead ||
+        ["lead", "updatedAt", "stage", "title", "note", "commit"].some(key => task[key] !== candidate[key]) ||
+        team.length !== currentTeam.length || team.some(s => !currentTeam.includes(s))) {
+      throw ticketError(409, "작업이나 팀이 바뀌었어요. 다시 시도해 주세요");
+    }
+
+    const now = Date.now();
+    const ticket = {
+      id: randomUUID(), kind: "parked", sourceTaskId: id, lead: task.lead,
+      folder: task.folder ?? lead?.folder ?? archived?.folder ?? null, lane: task.lane,
+      title: parkText(task.title), commonPrompt: lead?.commonPrompt || archived?.commonPrompt || parkText(commonPrompt),
+      revisions: allRevisions, note: parkText(task.note), reason,
+      settings: archived?.settings ?? leadSettings(lead), status: "parking", createdAt: now, updatedAt: now,
+    };
+    tickets[ticket.id] = ticket;
+    // Commit the park intent before stopping anything. A restart can finish the committed park.
+    try { await this.flushParkState(); }
+    catch (error) { delete tickets[ticket.id]; throw error; }
+    this.completePark(ticket);
+    await this.flushParkState();
+    return publicTicket(ticket);
+  }
+
+  completePark(ticket) {
+    delete this.store.data.tasks?.[ticket.sourceTaskId];
+    const team = ticket.lead ? sessionTree(this.sessions, ticket.lead) : [];
+    for (const member of [...team].reverse()) this.remove(member.id, { preserveUsageTickets: true });
+    this.forgetParkLead(ticket.lead);
+    ticket.status = "open";
+    this.store.save();
+    this.emit("tasks", this.tasks);
+    this.emit("tickets", this.tickets);
+  }
+
+  async restartParkedTicket(id) {
+    const ticket = this.store.data.tickets?.[id];
+    if (ticket?.id !== id || ticket.kind !== "parked") throw ticketError(404, "보류 티켓이 없어요");
+    if (ticket.status === "parking") throw ticketError(409, "작업을 보류하고 있어요");
+    if (ticket.status === "resumed") {
+      await this.flushParkState();
+      return { ticket: publicTicket(ticket), leadId: ticket.resumedLeadId, taskId: ticket.resumedTaskId };
+    }
+    if (this.parkResumes.has(id)) return this.parkResumes.get(id);
+    const run = this.launchParkedTicket(ticket);
+    this.parkResumes.set(id, run);
+    try { return await run; } finally { this.parkResumes.delete(id); }
+  }
+
+  async launchParkedTicket(ticket) {
+    const { worktree, ...item } = ticket.settings;
+    // The original instruction is kept separately from the generated handoff, so each park starts fresh.
+    const taskId = randomUUID();
+    let settle;
+    const started = new Promise(resolve => { settle = resolve; });
+    const failed = () => ticketError(503, "새 관리자 세션을 시작하지 못했어요. 티켓을 다시 시작할 수 있어요");
+    const acknowledge = (lead, ok) => {
+      if (!ok || this.get(lead.id) !== lead || lead._killed || !lead.canSpawn) return settle(null);
+      const now = Date.now();
+      const task = {
+        id: taskId, lead: lead.id, folder: lead.folder, title: ticket.title, stage: "plan",
+        createdAt: now, updatedAt: now, stageAt: now, stages: [{ stage: "plan", at: now }],
+        owner: null, etaAt: null, note: ticket.note, lane: ticket.lane, sourceTicketId: ticket.id,
+      };
+      delete lead.pendingParkTicket;
+      (this.store.data.tasks ||= {})[task.id] = task;
+      Object.assign(ticket, { status: "resumed", updatedAt: now, resumedLeadId: lead.id, resumedTaskId: task.id });
+      this.store.save();
+      this.emit("tasks", this.tasks);
+      this.emit("tickets", this.tickets);
+      settle({ ticket: publicTicket(ticket), leadId: lead.id, taskId: task.id });
+    };
+
+    const [made] = await this.create({
+      items: [item], commonPrompt: restartBrief(ticket, taskId), folder: ticket.folder, worktree: worktree ?? true,
+    }, { id: ticket.id, commonPrompt: ticket.commonPrompt, acknowledge }).catch(error => {
+      if (error.status === 400 || error.status === 409) throw error;
+      throw failed();
+    });
+    const timeout = setTimeout(() => settle(null), 30_000);
+    try {
+      const result = await started;
+      if (!result) {
+        if (this.get(made.id)) this.remove(made.id, { preserveUsageTickets: true });
+        await this.flushParkState();
+        throw failed();
+      }
+      await this.flushParkState();
+      return result;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   /** Which guard window is over its threshold now, if any. */
@@ -91,7 +252,7 @@ export class HubTickets {
     if (!hit) for (const s of this.sessions) if (this.live.get(s.id)?.pauseNoted) this.rt(s.id).pauseNoted = false;
     // Reset passed and no limit is hit any more: resume.
     if (!hit) for (const t of Object.values(all)) {
-      if (t.status === "open" && t.resetAt && t.resetAt <= now) this.resumeTicket(t.id);
+      if (t.kind !== "parked" && t.status === "open" && t.resetAt && t.resetAt <= now) this.resumeTicket(t.id);
     }
   }
 
@@ -99,7 +260,7 @@ export class HubTickets {
   /** @this {import("./hub-util.js").HubThis} */
   resumeTicket(id) {
     const t = (this.store.data.tickets ||= {})[id];
-    if (!t || t.status !== "open") return false;
+    if (!t || t.kind === "parked" || t.status !== "open") return false;
     const lead = this.get(t.lead);
     const list = t.items.length
       ? t.items.map(i => `- ${i.title} (${i.stage}${i.owner ? `, ${i.owner}` : ""})${i.note ? `: ${i.note}` : ""}`).join("\n")

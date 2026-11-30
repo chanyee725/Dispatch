@@ -225,7 +225,7 @@ export function resolveBranchTip(root, branch) {
   return resolveRefTip(root, localBranchRef(branch));
 }
 
-async function resolveHead(root) {
+export async function resolveHead(root) {
   try { return (await git(root, "rev-parse", "--verify", "HEAD^{commit}")).stdout.trim(); }
   catch { return null; }
 }

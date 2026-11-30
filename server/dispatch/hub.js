@@ -25,6 +25,7 @@ import { HubAutoRemove } from "./hub-auto-remove.js";
 import { LeadCleanup } from "./lead-cleanup.js";
 import { HubLeadInbox } from "./hub-lead-inbox.js";
 import { HubTickets } from "./hub-tickets.js";
+import { parkText, waitingReason, leadSettings } from "./park-ticket.js";
 import { HubRunners } from "./hub-runners.js";
 export { AGY_MODES, CODEX_SANDBOX, PROVIDERS, PROVIDER_NAMES, UNSUPPORTED_MODEL, activityOf, checkEffort, checkPerm, userContent } from "./hub-util.js";
 
@@ -52,6 +53,8 @@ export class Hub extends EventEmitter {
     this.shared.on("change", () => { this.emit("limits", this.currentLimits()); this.checkTickets(); });
     this.leadReportSeq = 0;
     this.previousTaskCommits = new WeakMap();
+    this.parkResumes = new Map();
+    this.parkWrites = new Map();
     this.live = new Map(); // id -> { proc, transcript, perms, seenMsgIds }
     // The live view per session (#728): metadata only, in memory, sent as throttled `live` events.
     this.liveView = new LiveTracker({ workspaceDir, emit: ev => this.emit("live", ev), known: id => !!this.get(id) });
@@ -75,6 +78,8 @@ export class Hub extends EventEmitter {
     // Sessions from a previous run have no process. Ones cut off mid-turn are resumed by resumeInterrupted().
     let colored = false;
     for (const s of Object.values(store.data.sessions)) {
+      // An unacknowledged ticket launch can be retried. Its worktree is left intact.
+      if (s.pendingParkTicket) { delete store.data.sessions[s.id]; colored = true; continue; }
       // Sessions from before cursor colours (E56) get theirs now, saved so a restart does not pick another.
       if (!AGENT_COLORS.includes(s.color)) { s.color = pickColor(this.sessions.map(x => x.color)); colored = true; }
       // A saved session of a provider that does not run stays readable but never resumes: not interrupted, done.
@@ -102,6 +107,9 @@ export class Hub extends EventEmitter {
     }
     if (colored) store.save();
     this.leadCleanup = new LeadCleanup(this);
+    for (const ticket of Object.values(store.data.tickets || {})) {
+      if (ticket.kind === "parked" && ticket.status === "parking") this.completePark(ticket);
+    }
   }
 
   get port() { return this.portOf(); }
@@ -152,7 +160,7 @@ export class Hub extends EventEmitter {
     const before = h.length && h[h.length - 1][1];
     recordState(h, state, s.stateSince ?? Date.now());
     if (h[h.length - 1][1] !== before) this.store.save();
-    const { history: _h, ...rest } = s;
+    const { history: _h, commonPrompt: _brief, pendingParkTicket: _ticket, ...rest } = s;
     return { ...rest, pending, leadInboxCount: s.canSpawn ? this.leadInboxSize(s) : 0, activity: busy ? r?.activity ?? null : null,
       waitingTeammate: state === "waiting-teammate" && teammates.length === 1 ? teammates[0].name ?? null : null,
       attention: attentionOf(s, state, pending.length, s.stateSince), ...this.burn?.fields(s, this.sessions) };
@@ -376,6 +384,8 @@ export class Hub extends EventEmitter {
   async setTask(lead, input) {
     const STAGES = ["plan", "impl", "review", "test", "merge", "done", "blocked"];
     const all = (this.store.data.tasks ||= {});
+    const owner = lead && this.get(lead);
+    if (owner?.pendingParkTicket) throw Object.assign(new Error("관리자 세션을 시작하고 있어요"), { status: 409 });
     const previousCommit = input.id ? all[input.id]?.commit : undefined;
     const title = redact(String(input.title || "").trim()).slice(0, 120);
     // A step id ties the task to a step of the lead's approved plan; checked before anything changes.
@@ -385,11 +395,15 @@ export class Hub extends EventEmitter {
       if (why) throw Object.assign(new Error(why), { status: 409 });
     }
     let created = false;
-    let t = (input.id && all[input.id]) || Object.values(all).find(x => x.lead === lead && x.title === title && x.stage !== "done");
+    let t = input.id ? (all[input.id]?.id === input.id ? all[input.id] : null) : Object.values(all).find(x => x.lead === lead && x.title === title && x.stage !== "done");
     // The merge role can update by ID alone. A caller supplying a lead must still own the card.
     if (t && lead != null && t.lead !== lead) {
       throw Object.assign(new Error("현재 작업 관리자만 갱신할 수 있어요"), { status: 409 });
     }
+    if (input.id && !t) throw Object.assign(new Error("작업이 없어요"), { status: 404 });
+    if (t) this.assertTaskNotParking(t.id);
+    const blockedReason = input.stage === "blocked" || input.blocked_reason !== undefined
+      ? waitingReason(input.blocked_reason ?? input.note ?? t?.blockedReason, "대기 사유") : undefined;
     if (!t) {
       if (!title) throw new Error("title이 필요해요");
       // Closing work by creating a fresh "done" task left the real one open with a stale eta.
@@ -416,6 +430,7 @@ export class Hub extends EventEmitter {
         if (!sameTaskCandidate(this.store.data.tasks, t, snapshot)) {
           throw Object.assign(new Error("병합을 확인하는 동안 작업이 바뀌었어요. 현재 카드로 다시 시도하세요"), { status: 409 });
         }
+        this.assertTaskNotParking(t.id);
         t.mergeCheck = { ...check, candidate: commit, at: Date.now() };
         if (!check.ok) stage = null; // stays open; the attention strip shows mergeCheck
       } else {
@@ -433,6 +448,8 @@ export class Hub extends EventEmitter {
       t.commit = commit;
     }
     if (stage) enterStage(t, stage);
+    if (t.stage === "blocked" && blockedReason !== undefined) t.blockedReason = blockedReason;
+    if (t.stage !== "blocked") delete t.blockedReason;
     if (input.lane !== undefined) t.lane = checkLane(input.lane) ?? null;
     // A merged task is one past run of its lane; new tasks get an ETA hint from those (#768).
     if (stage === "done" && t.mergeCheck?.ok) {
@@ -450,7 +467,7 @@ export class Hub extends EventEmitter {
     }
     // Editing a closed card's commit invalidates its old merge proof.
     if (t.stage === "done" && !stage && input.commit !== undefined && t.commit !== previousCommit) t.mergeCheck = null;
-    if (t.stage === "done") { t.etaAt = null; t.etaEstimated = false; }
+    if (t.stage === "done") { t.etaAt = null; t.etaEstimated = false; this.forgetParkLead(t.lead); }
     if (input.note !== undefined) t.note = redact(String(input.note || "")).slice(0, 200);
     t.updatedAt = Date.now();
     t.stuck = this.taskStuckOf(t);
@@ -469,6 +486,7 @@ export class Hub extends EventEmitter {
     }
     const task = this.store.data.tasks?.[id];
     if (task?.id !== id) throw Object.assign(new Error("작업이 없어요"), { status: 404 });
+    this.assertTaskNotParking(id);
     if (task.lead !== fromLead) throw Object.assign(new Error("현재 작업 관리자가 fromLead와 달라요"), { status: 409 });
 
     const next = this.get(toLead);
@@ -507,6 +525,7 @@ export class Hub extends EventEmitter {
     }
 
     task.lead = toLead;
+    this.forgetParkLead(fromLead);
     for (const s of moved) s.parent = toLead;
     if (resolved.size) this.resolveQueuedReviews(next, task, resolved);
     this.store.save();
@@ -548,11 +567,12 @@ export class Hub extends EventEmitter {
       let changed = false;
       for (const { task: t, snapshot } of open) {
         const ev = await closeEvidence(snapshot, { verify, branchState, prs, issueState });
-        if (!sameTaskCandidate(this.store.data.tasks, t, snapshot)) continue;
+        if (this.parkWrites?.has(t.id) || !sameTaskCandidate(this.store.data.tasks, t, snapshot)) continue;
         const now = Date.now();
         if (ev.ok) {
           t.mergeCheck = { ok: true, commit: ev.commit ?? null, base: ev.base ?? null, reason: null, auto: true, via: ev.via, evidence: ev.evidence, candidate: snapshot.commit ?? null, issue: taskIssue(snapshot), at: now };
           enterStage(t, "done", now);
+          this.forgetParkLead(t.lead);
           t.etaAt = null;
           t.stuck = null;
           delete t.autoCheck;
@@ -605,8 +625,16 @@ export class Hub extends EventEmitter {
     return `${NAMES[n % NAMES.length].slice(0, 3)}${n % 1000}`; // still ≤ 6 letters
   }
 
+  assertTaskNotParking(id) {
+    if (this.parkWrites?.has(id)) throw Object.assign(new Error("작업을 보류하고 있어요"), { status: 409 });
+  }
+
   removeTask(id) {
-    delete (this.store.data.tasks ||= {})[id];
+    this.assertTaskNotParking(id);
+    const tasks = (this.store.data.tasks ||= {});
+    const lead = tasks[id]?.lead;
+    delete tasks[id];
+    this.forgetParkLead(lead);
     this.store.save();
     this.emit("tasks", this.tasks);
   }
@@ -643,12 +671,14 @@ export class Hub extends EventEmitter {
   // `lane` (#768, lanes.js): quickfix skips the plan gate, refuses reviewer/tester roles and defaults to the quickfix mode.
   // `images` (#968, checked by routes.js) go with the first message of a single Claude session (the chat's helper).
   // An item's `resume` is a saved CLI session id: the session continues that conversation (`claude --resume`).
-  async create({ items, commonPrompt, worktree = true, parent = null, folder, mode, lane, images = null }) {
+  async create({ items, commonPrompt, worktree = true, parent = null, folder, mode, lane, images = null }, ticketStart) {
+    const originalParent = parent && this.get(parent);
     const total = items.reduce((a, x) => a + (x.n || 1), 0);
     if (!total) throw new Error("만들 세션이 없어요");
     if (images?.length && total > 1) throw badRequest("이미지는 세션 하나에만 보낼 수 있어요");
     for (const it of items) if (it.resume != null && !RESUME_ID.test(String(it.resume))) throw badRequest("이어 갈 대화 id가 올바르지 않아요");
     items = laneItems(items, lane, mode);
+    if (originalParent?.pendingParkTicket) throw badRequest("관리자 세션을 시작하고 있어요");
     const gate = parent && checkLane(lane) !== "quickfix" && this.createGate?.(parent);
     if (gate) throw Object.assign(new Error(gate), { status: 409 });
     items = await Promise.all(items.map(it => this.applyProfile(it, it.mode ?? mode)));
@@ -696,6 +726,12 @@ export class Hub extends EventEmitter {
         const slug = `${role.id}-${n}`;
         const wd = await prepareWorkdir(this.root, slug, worktree, { shareDeps: this.team().shareDeps, ...(this.store.layout && { worktrees: this.store.layout.worktrees }) });
         const s = this.newSession({ n, role, model, it, wd, parent, folder: top });
+        if (originalParent && originalParent !== this.get(parent)) {
+          if (wd.worktree) await dropWorktree(this.root, wd.cwd);
+          throw Object.assign(new Error("관리자 세션이 바뀌었어요"), { status: 409 });
+        }
+        if (s.canSpawn) s.commonPrompt = parkText(ticketStart ? ticketStart.commonPrompt : commonPrompt || it.task);
+        if (ticketStart) s.pendingParkTicket = ticketStart.id;
         this.store.data.sessions[s.id] = s;
         if (wd.warning) this.push(s, { kind: "system", text: wd.warning });
         if (it.profileNote) this.push(s, { kind: "system", text: `모드 프로필: ${it.profileNote}` });
@@ -703,7 +739,7 @@ export class Hub extends EventEmitter {
         const shown = images?.length ? [first, `[이미지 ${images.length}장]`].filter(Boolean).join("\n") : first;
         this.push(s, { kind: "user", text: shown, label: parent ? "관리자 지시" : "공통 프롬프트" });
         this.touch(s);
-        this.start(s, first, images);
+        this.start(s, first, images, ticketStart && (ok => ticketStart.acknowledge(s, ok)));
         made.push(s);
       }
     }
@@ -1001,7 +1037,9 @@ export class Hub extends EventEmitter {
    */
   replaceSession(old, { last = null, text = null, images = null } = {}) {
     const r = this.rt(old.id);
-    if (r.replacing) return null;
+    if (r.replacing || Object.values(this.store.data.tickets || {}).some(t =>
+      t.kind === "parked" && t.status === "parking" && t.lead === old.id
+    )) return null;
     r.replacing = true;
     let s;
     try {
@@ -1019,6 +1057,7 @@ export class Hub extends EventEmitter {
       return null;
     }
     const mtok = Math.round(mtokens(old));
+    s.commonPrompt = old.commonPrompt;
     s.rotatedFrom = { id: old.id, name: old.name, mtok, at: Date.now() };
     const { last: prev, team } = this.handoffParts(old, last ?? r.lastText);
     const next = text || "인계 내용대로 하던 일을 이어 가라.";
@@ -1028,7 +1067,7 @@ export class Hub extends EventEmitter {
     // Teammates, the board, limit tickets and plans follow the lead; the old id is gone after remove().
     for (const c of this.sessions) if (c.parent === old.id) c.parent = s.id;
     for (const bag of [this.store.data.tasks, this.store.data.tickets, this.store.data.pipelines])
-      for (const v of Object.values(bag || {})) if (v?.lead === old.id) v.lead = s.id;
+      for (const v of Object.values(bag || {})) if (v?.lead === old.id && v.kind !== "parked") v.lead = s.id;
     const nr = this.rt(s.id);
     if (r.leadNotes?.length) nr.leadNotes = r.leadNotes.splice(0);
     nr.leadInbox = r.leadInbox.splice(0);
@@ -1094,14 +1133,19 @@ export class Hub extends EventEmitter {
     this.touch(s, { status: "done" });
   }
 
-  remove(id, { strict = false, info, keepWorktree = false } = {}) {
+  remove(id, { strict = false, info, keepWorktree = false, preserveUsageTickets = false } = {}) {
     const gone = this.get(id);
     this.cancelAutoRemove(id);
     this.kill(id);
+    if (gone?.canSpawn && this.tasks.some(t => t.lead === id && t.stage !== "done")) {
+      (this.store.data.parkLeads ||= {})[id] = {
+        settings: leadSettings(gone), commonPrompt: gone.commonPrompt, branch: gone.branch, folder: gone.folder,
+      };
+    }
     delete this.store.data.sessions[id];
     // Board cards keep their assigned lead ID and project after removal. Limit tickets belong to the session.
     const tickets = this.store.data.tickets;
-    for (const [key, ticket] of Object.entries(tickets || {})) if (ticket.lead === id) delete tickets[key];
+    for (const [key, ticket] of Object.entries(tickets || {})) if (ticket.lead === id && ticket.kind !== "parked" && !preserveUsageTickets) delete tickets[key];
     this.live.delete(id);
     this.liveView?.drop(id);
     this.store.save();

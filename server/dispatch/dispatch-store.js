@@ -17,7 +17,8 @@ export function diskView(data) {
     sessions[id] = out;
   }
   // Limit tickets carry clips of the lead's and teammates' last replies and task notes; those stay
-  // in memory too. So do task notes on the board (free text a lead writes).
+  // in memory too. So do task notes on the board. Parked work instructions and board handoffs
+  // are separately sanitized before they enter this store.
   const tickets = {};
   for (const [id, t] of Object.entries(data.tickets || {})) {
     const { leadLast, ...out } = t;
