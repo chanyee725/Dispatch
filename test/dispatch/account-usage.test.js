@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { accountUsage, codexAccountUsage } from "../../server/dispatch/account-usage.js";
+import { accountUsage, cachedCodexUsage, codexAccountUsage } from "../../server/dispatch/account-usage.js";
 import { geminiUsageResult, resetGeminiUsageCache } from "../../server/dispatch/limits.js";
 import { fakeCliBin, fakeSpawner } from "../fixtures/fake-cli/index.mjs";
 
@@ -104,4 +104,27 @@ test("account usage omits an old Gemini quota signal with no reset", async () =>
   assert.deepEqual(await read(), { connection: "connected", ...usage });
   quota.at = now - 60_000;
   assert.deepEqual(await read(), { connection: "connected", ...usage, reached: true, reset: null });
+});
+
+test("Codex account limit consumers share an in-flight read and keep its observation time", async () => {
+  let clock = 100_000;
+  let reads = 0;
+  const ctx = { providers: () => ({ openai: { connected: true } }) };
+  const windows = [{ label: "5시간", used: 0, reset: 1_000_000 }];
+  const codex = cachedCodexUsage(async () => {
+    reads++;
+    return { status: "partial", windows };
+  }, () => clock);
+  const read = () => accountUsage("openai", ctx, { codex, now: () => clock });
+  const [state, sidebar, page] = await Promise.all([read(), read(), read()]);
+  assert.deepEqual([state, sidebar, page], Array(3).fill({
+    connection: "connected", status: "partial", windows, updatedAt: 100_000,
+  }));
+  assert.equal(reads, 1);
+  clock += 59_999;
+  assert.equal((await read()).updatedAt, 100_000);
+  assert.equal(reads, 1);
+  clock++;
+  assert.equal((await read()).updatedAt, 160_000);
+  assert.equal(reads, 2);
 });

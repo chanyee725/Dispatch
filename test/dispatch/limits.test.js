@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { geminiUsage, geminiUsageWindows, GEMINI_USAGE_MS, mergeLimits, resetGeminiUsageCache, SharedLimits } from "../../server/dispatch/limits.js";
+import { geminiUsageResult, geminiUsageWindows, GEMINI_USAGE_MS, mergeLimits, resetGeminiUsageCache, SharedLimits } from "../../server/dispatch/limits.js";
 
 async function tmpFile(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "dispatch-limits-"));
@@ -122,7 +122,7 @@ test("Hub: a fresh server reads the shared value, and another server's change re
   await shared.refresh();
   assert.deepEqual(events, [0.2]);
   assert.equal(hub.guardCheck(1), null);
-  assert.equal((await hub.providerLimits()).claude.windows[0].used, 0.2);
+  assert.equal(hub.claudeProviderLimits().claude.windows[0].used, 0.2);
 });
 
 test("SharedLimits: concurrent writes from two servers always leave the newest value", async t => {
@@ -164,19 +164,19 @@ test("Hub: Fable's weekly window shows on its own and keeps its value across oth
   const win = (utilization, resetsAt) => ({ utilization, resetsAt, status: "allowed" });
   const far = Math.floor(Date.now() / 1000) + 3600;
 
-  assert.equal((await hub.providerLimits()).fable, null);  // no Fable turn yet
+  assert.equal(hub.claudeProviderLimits().fable, null);  // no Fable turn yet
 
   let done = next();
   hub.onClaude(s, event({ five_hour: win(0.14, far), seven_day: win(0.06, far), seven_day_overage_included: win(0.04, far) }));
   await done;
-  let l = await hub.providerLimits();
+  let l = hub.claudeProviderLimits();
   assert.deepEqual(l.claude.windows.map(w => w.used), [0.14, 0.06]);
   assert.deepEqual(l.fable, { windows: [{ label: "Fable 주간", used: 0.04, reset: far * 1000 }] });
 
   done = next();
   hub.onClaude({ id: "s2", model: "claude-fable-5-2" }, event({ five_hour: win(0.2, far), seven_day: win(0.07, far) }));
   await done;
-  l = await hub.providerLimits();
+  l = hub.claudeProviderLimits();
   assert.equal(l.claude.windows[0].used, 0.2);
   assert.equal(l.fable.windows[0].used, 0.04);
 });
@@ -281,37 +281,19 @@ test("geminiUsageWindows: the Gemini group's buckets become windows (used = 1 - 
   for (const bad of ["", "not json", "{}", JSON.stringify({ command: { name: "other", data: AGY_USAGE.command.data } })]) assert.deepEqual(geminiUsageWindows(bad), []);
 });
 
-test("geminiUsage: one agy /usage run per five minutes (no model turn), failures give null", async t => {
+test("geminiUsageResult: one agy /usage run per five minutes (no model turn), errors are explicit", async t => {
   t.after(resetGeminiUsageCache);
   resetGeminiUsageCache();
   const calls = [];
   const run = async (bin, args) => { calls.push([bin, ...args]); return { stdout: JSON.stringify(AGY_USAGE) }; };
-  const [a, b] = await Promise.all([geminiUsage(run, 1000), geminiUsage(run, 1000)]);
+  const [a, b] = await Promise.all([geminiUsageResult(run, 1000), geminiUsageResult(run, 1000)]);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].slice(0, 5), ["agy", "-p", "/usage", "--output-format", "json"]);
   assert.equal(a.windows[0].used, 0.75);
   assert.equal(b, a);
-  await geminiUsage(run, 1000 + GEMINI_USAGE_MS - 1);
+  await geminiUsageResult(run, 1000 + GEMINI_USAGE_MS - 1);
   assert.equal(calls.length, 1);
   resetGeminiUsageCache();
-  assert.equal(await geminiUsage(async () => { throw new Error("ECLIDENIED"); }, 1), null);
-});
-
-test("Hub: providerLimits carries Gemini's /usage windows once Gemini is connected, none before", async t => {
-  const { Hub } = await import("../../server/dispatch/hub.js");
-  const file = await tmpFile(t);
-  const shared = new SharedLimits(file);
-  await shared.load();
-  const store = { data: { sessions: {}, settings: { guard: { enabled: true, five: 0.9, seven: 0.85 } } }, save() {} };
-  const hub = new Hub({ root: path.dirname(file), store, models: [], roles: [], port: 0, limits: shared });
-  const windows = [{ label: "주간", used: 0.75, reset: 1e13 }];
-  let runs = 0;
-  hub.geminiUsage = async () => { runs++; return { windows }; };
-  hub.isConnected = p => p === "claude";
-  assert.deepEqual((await hub.providerLimits()).gemini, { reached: false, reset: null, windows: [] });
-  assert.equal(runs, 0);
-  hub.isConnected = () => true;
-  assert.deepEqual((await hub.providerLimits()).gemini.windows, windows);
-  hub.geminiUsage = async () => { throw new Error("agy failed"); };
-  assert.deepEqual((await hub.providerLimits()).gemini.windows, []);
+  assert.deepEqual(await geminiUsageResult(async () => { throw new Error("ECLIDENIED"); }, 1),
+    { status: "error", windows: [], updatedAt: 1 });
 });

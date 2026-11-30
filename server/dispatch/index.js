@@ -7,6 +7,7 @@
 // drawing tool works on its own and GET /api/dispatch says why.
 import path from "node:path";
 import { ownGitEnv, runCli } from "./cli.js";
+import { accountUsage, cachedCodexUsage, codexAccountUsage } from "./account-usage.js";
 import { cancelLogin, claudeAccount, login, loginWithKey, logout, PROVIDER_IDS, providerStatus, publicStatus } from "./auth.js";
 import { Burn } from "./burn.js";
 import { Store } from "./dispatch-store.js";
@@ -77,12 +78,19 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
     return out;
   };
   let providers = decorate(UNCHECKED);
+  const newCodexUsage = () => cachedCodexUsage(() => codexAccountUsage(dep.spawnCli));
+  let readCodexUsage = newCodexUsage();
+  const readAccountUsage = id => accountUsage(id, { providers: () => providers, hub }, { codex: readCodexUsage });
   // Set by close(): a login that ends later must not save state or broadcast on a closed server.
   let closed = false;
   let codexLoaded = false;
   async function refreshProviders() {
     if (closed) return;
-    providers = decorate(await dep.providerStatus());
+    const next = decorate(await dep.providerStatus());
+    if (next.openai?.connected !== providers.openai?.connected || next.openai?.method !== providers.openai?.method) {
+      readCodexUsage = newCodexUsage();
+    }
+    providers = next;
     // Codex publishes its model list through its own CLI: asked once, only after OpenAI Codex is connected here.
     // An empty answer (codex failed) is asked again on the next refresh.
     if (providers.openai?.connected && !codexLoaded) {
@@ -96,6 +104,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
   }
   const setEnabled = (id, on) => {
     if (closed) return;
+    if (id === "openai") readCodexUsage = newCodexUsage();
     store.data.settings.enabled = { ...enabled(), [id]: on };
     store.save();
   };
@@ -139,14 +148,31 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
     const h = (process.env.HOME || "").replace(/\/+$/, "");
     return h && (p === h || p.startsWith(h + "/")) ? "~" + p.slice(h.length) : p;
   };
+  async function providerUsage() {
+    const [openai, gemini] = await Promise.all([readAccountUsage("openai"), readAccountUsage("gemini")]);
+    return { openai, gemini };
+  }
+
   async function snapshot() {
+    const [branch, usageLimits] = await Promise.all([currentBranch(root), providerUsage()]);
     return {
-      project: { name: path.basename(root), path: tilde(root), branch: await currentBranch(root) },
+      project: { name: path.basename(root), path: tilde(root), branch },
       roles: effectiveRoles(ROLES, store, models), perms: PERMS, models, providers,
-      limits: hub.currentLimits(), settings: { ...store.data.settings, team: teamSettings(store) },
+      limits: { ...hub.currentLimits(), ...usageLimits }, settings: { ...store.data.settings, team: teamSettings(store) },
       sessions: hub.sessions.map(s => hub.publicSession(s)),
       tasks: hub.tasks,
       tickets: hub.tickets,
+    };
+  }
+
+  async function providerLimits() {
+    // Keep the guard's existing refresh cadence independent of the account usage shown in the UI.
+    const [{ openai, gemini }] = await Promise.all([providerUsage(), hub.refreshCodex()]);
+    const windows = usage => usage.windows.map(window => ({ ...window, label: window.label ?? "기간 미확인" }));
+    return {
+      ...hub.claudeProviderLimits(),
+      openai: { ...openai, windows: windows(openai) },
+      gemini: { ...gemini, windows: windows(gemini) },
     };
   }
 
@@ -197,6 +223,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
   const d = {
     modeProfiles,
     root, store, hub, ledger, models, broadcast, snapshot, usage, projects, serviceProjects, saveUserDefaults,
+    readAccountUsage, providerLimits,
     providers: () => providers, refreshProviders, setEnabled,
     // The logged-in account email per provider for 설정 > 모델 연결 (#1023). Claude only: Codex and agy print none
     // without reading their credential files. The CLI is asked only once a status check found it logged in, so no
