@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import path from "node:path";
-import { runCli, spawnCli } from "./cli.js";
+import { spawnCli } from "./cli.js";
 import { redact } from "./redact.js";
 import { permissionResponse } from "./permission-response.js";
 import { branchStatus, dropWorktree, integrationBranch, prepareWorkdir, verifyMerged } from "./git.js";
@@ -11,7 +11,7 @@ import { NAMES } from "./roles.js";
 import { MODE_IDS } from "./mode-profiles.js";
 import { checkLane, etaHint, laneItems, recordRunTime } from "./lanes.js";
 import { codexGuard, effectiveRoles, teamSettings } from "./settings.js";
-import { codexLimits, geminiResetFrom, geminiUsage, SharedLimits } from "./limits.js";
+import { codexLimits, geminiResetFrom, SharedLimits } from "./limits.js";
 import { recordState, trimToWindow, WINDOW_MS } from "../../shared/dispatch/timeline.ts";
 import { askOf, attentionOf, ctxOver, ctxShare, longOver, mtokens, recordCheck, sessionState, sessionStuck, stuckSig, taskStuck } from "./state.js";
 import { AGENT_COLORS, pickColor } from "./colors.js";
@@ -314,14 +314,9 @@ export class Hub extends EventEmitter {
       .finally(() => this.emit("limits", this.currentLimits()));
   }
 
-  /**
-   * Limits per provider for the top bar: Claude windows (and Fable's own weekly window once a Fable
-   * turn reported it), Codex windows, Gemini reached/ok plus its windows from agy's /usage (#878).
-   */
-  async providerLimits(now = Date.now()) {
+  /** The settings and sidebar show Fable separately from Claude's shared windows. */
+  claudeProviderLimits(now = Date.now()) {
     const c = this.currentLimits(now);
-    const g = this.shared.gemini;
-    const geminiReached = !!g?.reached && (!g.reset || g.reset > now);
     return {
       claude: { windows: [
         { label: "5시간", used: c.five, reset: c.fiveReset },
@@ -329,18 +324,8 @@ export class Hub extends EventEmitter {
       ] },
       // Shown on its own once a Fable turn has reported it; null until then.
       fable: c.fable == null ? null : { windows: [{ label: "Fable 주간", used: c.fable, reset: c.fableReset }] },
-      // ~/.codex/sessions is read only once the user has connected OpenAI Codex in Drawing.
-      openai: this.isConnected("openai") ? (this.codexLast = await codexLimits()) : null,
-      gemini: {
-        reached: geminiReached, reset: geminiReached ? g.reset ?? null : null,
-        // agy is started for /usage only once the user has connected Gemini (cached five minutes).
-        windows: this.isConnected("gemini") ? ((await this.geminiUsage(runCli).catch(() => null))?.windows ?? []) : [],
-      },
     };
   }
-
-  /** Gemini's windows from agy's /usage (limits.js geminiUsage); a seam so tests can stub it. */
-  geminiUsage(run) { return geminiUsage(run); }
 
   /** Reads Codex's windows again (cached for a minute by codexLimits) for providerHold. */
   async refreshCodex() {

@@ -10,6 +10,11 @@ import { lastValue } from './lastValue';
 import { usageGroups, type UsageEntry, type UsageGroup } from '../settings/model';
 import { pollWhileVisible } from '../home/model';
 
+export const UNKNOWN_USAGE = {
+  openai: 'Codex CLI에서 사용률을 확인하지 못했어요.',
+  gemini: 'Antigravity CLI에서 사용률이나 모델별 일별 요청 수를 확인하지 못했어요.',
+};
+
 const POLL_MS = 30_000;
 /** With nothing to show after a failed read, try again this soon instead of waiting for the next poll (#705). */
 const RETRY_MS = 5_000;

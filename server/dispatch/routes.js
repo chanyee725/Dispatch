@@ -3,7 +3,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { accountUsage } from "./account-usage.js";
 import { agentsSummary } from "./agents-summary.js";
 import { createChatStore } from "./chat-store.js";
 import { branchGraph, diff } from "./git.js";
@@ -146,7 +145,7 @@ export function routeTable(d) {
       if (!p || p.startsWith(".") || /[\/\\\0]/.test(p)) throw fail(400, "folder가 올바르지 않아요");
       return hub.folderUsage(p);
     }],
-    ["GET", /^\/api\/usage\/limits\/(claude|openai|gemini)$/, async ([id]) => accountUsage(id, d)],
+    ["GET", /^\/api\/usage\/limits\/(claude|openai|gemini)$/, async ([id]) => d.readAccountUsage(id)],
     ["GET", /^\/api\/projects$/, async () => ({ projects: await d.projects() })],
     ["GET", /^\/api\/service-projects$/, async () => ({ projects: await d.serviceProjects() })],
     ["POST", /^\/api\/settings$/, async (_, b) => {
@@ -194,7 +193,7 @@ export function routeTable(d) {
     }],
     ["POST", /^\/api\/sessions\/clear$/, async () => ({ removed: hub.clearAll() })],
     ["POST", /^\/api\/sessions\/clear-done$/, async () => ({ removed: hub.clearDone() })],
-    ["GET", /^\/api\/limits$/, async () => hub.providerLimits()],
+    ["GET", /^\/api\/limits$/, async () => d.providerLimits()],
     ["GET", /^\/api\/timeline$/, async () => hub.timeline()],
     ["GET", /^\/api\/tasks$/, async () => ({ tasks: hub.tasks })],
     // Compact read-only summary for the Claude Code mod pane (#755): usage windows, leads with their task board and

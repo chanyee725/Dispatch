@@ -8,7 +8,7 @@ import { userDir } from "./paths.js";
 // Usage limits per provider (ported from standalone Dispatch, issue #587). Claude reports its windows
 // in the stream; Codex's are read from what the codex CLI already records locally (only the limit
 // numbers are parsed, nothing else from those files is kept or sent anywhere); Gemini's come from
-// agy's /usage command (geminiUsage, numbers only), and its "quota reached" error sets a flag with its reset time.
+// agy's /usage command (numbers only), and its "quota reached" error sets a flag with its reset time.
 
 export const CODEX_SESSIONS = path.join(os.homedir(), ".codex", "sessions");
 
@@ -109,8 +109,7 @@ let geminiPending = null;
 export const resetGeminiUsageCache = () => { geminiCache = null; geminiPending = null; };
 
 /**
- * Gemini's usage windows via `run` (runCli from cli.js: agy -p /usage), cached for five minutes so the 30 s
- * poll of GET /api/limits starts at most one agy every five minutes. Null when agy failed or gave no windows.
+ * Gemini's usage windows via `run` (runCli from cli.js: agy -p /usage), shared by the polling endpoints.
  */
 export async function geminiUsageResult(run, now = Date.now()) {
   if (geminiCache && now - geminiCache.at < (geminiCache.value.status === "error" ? 10_000 : GEMINI_USAGE_MS)) return geminiCache.value;
@@ -120,16 +119,12 @@ export async function geminiUsageResult(run, now = Date.now()) {
       const { stdout } = await run("agy", ["-p", "/usage", "--output-format", "json", "--print-timeout", "20s", "--mode", "plan"], { cwd: os.tmpdir(), timeout: 30_000, maxBuffer: 1024 * 1024 });
       result = readGeminiUsage(stdout);
     } catch { result = { status: "error", windows: [] }; }
-    const value = { ...result, updatedAt: now, legacy: result.windows.length ? { windows: result.windows } : null };
+    const value = { ...result, updatedAt: now };
     geminiCache = { at: now, value };
     geminiPending = null;
     return value;
   })();
   return geminiPending;
-}
-
-export async function geminiUsage(run, now = Date.now()) {
-  return (await geminiUsageResult(run, now)).legacy;
 }
 
 /** "Resets in 3h20m" / "Resets in 45m" from a Gemini quota error, as an epoch ms. */

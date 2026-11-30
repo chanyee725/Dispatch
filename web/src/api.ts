@@ -1,5 +1,5 @@
 // Client for the server's API: project info, provider connections, limits, settings and user defaults.
-import type { UsageDay } from '../../shared/dispatch/types.ts';
+import type { AccountUsage, UsageDay } from '../../shared/dispatch/types.ts';
 
 /** Model connection summary for the sidebar (Dispatch routes; GET only, nothing here starts a CLI). */
 export type DispatchStatus = { enabled: boolean; reason?: string; message?: string };
@@ -25,10 +25,9 @@ export type ProviderLimits = {
   claude?: { windows: LimitWindow[] } | null;
   /** Fable's own weekly window; null until a Fable turn has reported it. */
   fable?: { windows: LimitWindow[] } | null;
-  /** OpenAI Codex's own windows from its CLI's session log; null until Codex is connected and has run. */
-  openai?: { windows: LimitWindow[]; plan?: string | null } | null;
-  /** Gemini reports no windows, only that its quota was hit and when it clears. */
-  gemini?: { reached: boolean; reset: number | null } | null;
+  /** Account observations from Codex app-server and agy /usage. */
+  openai?: { windows: LimitWindow[]; status?: AccountUsage['status']; plan?: string | null } | null;
+  gemini?: { windows?: LimitWindow[]; status?: AccountUsage['status']; reached?: boolean; reset?: number | null } | null;
 };
 
 export type ProviderInfo = { installed?: boolean | null; connected?: boolean; busy?: boolean; url?: string | null; error?: string | null };

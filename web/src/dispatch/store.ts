@@ -130,7 +130,11 @@ export function apply(ev: string, d: unknown) {
     }
     case 'tasks': setState({ tasks: d as BoardTask[] }); break;
     case 'tickets': setState({ tickets: d as Ticket[] }); break;
-    case 'limits': setState({ limits: d as Limits }); break;
+    case 'limits': {
+      const { openai, gemini } = state.limits;
+      setState({ limits: { ...(openai && { openai }), ...(gemini && { gemini }), ...(d as Limits) } });
+      break;
+    }
     case 'settings': setState({ settings: d as Settings }); break;
     case 'providers': setState({ providers: d as Record<Provider, ProviderStatus> }); break;
   }
@@ -146,6 +150,10 @@ export const EVENTS = ['snapshot', 'session', 'removed', 'message', 'tasks', 'ti
 function applyFetched(snap: Snapshot, p: Pending) {
   const patch: Partial<DispatchState> = { ...snap, ready: true };
   for (const k of p.slices) delete patch[k];
+  if (p.slices.has('limits')) {
+    const { openai, gemini } = snap.limits;
+    patch.limits = { ...state.limits, ...(openai && { openai }), ...(gemini && { gemini }) };
+  }
   const listed = new Set(snap.sessions.map(s => s.id));
   const added = [...p.sessions.values()].filter(s => !listed.has(s.id)).reverse();
   patch.sessions = [...added, ...snap.sessions.map(s => p.sessions.get(s.id) ?? s)].filter(s => !gone.has(s.id));

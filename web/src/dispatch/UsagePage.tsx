@@ -3,7 +3,9 @@
 // limit guard is changed in 설정.
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { TriangleAlert } from 'lucide-react';
+import { Tooltip } from 'radix-ui';
 import { Button } from '../components/ui/button';
+import { UNKNOWN_USAGE } from '../lib/usage';
 import { BTN } from '../settings/LimitsForm';
 import { cn } from '../lib/utils';
 import { roleColor } from './lib/roles';
@@ -17,7 +19,7 @@ import { api, useDispatch } from './store';
 import { useScope, useScoped } from './scope';
 import { UNFILED } from './lib/folder.ts';
 import type { UsageDay } from './types';
-import type { Session } from '../../../shared/dispatch/types.ts';
+import type { AccountUsage, AccountWindow, Session } from '../../../shared/dispatch/types.ts';
 
 function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
@@ -45,15 +47,6 @@ function Panel({ title, note, children, className }: { title: string; note?: str
 const Empty = ({ children }: { children: ReactNode }) => <p className="py-6 text-center text-sm text-muted-foreground">{children}</p>;
 
 type AccountProvider = 'claude' | 'openai' | 'gemini';
-type AccountWindow = { label: string | null; used: number; reset: number | null; observedAt?: number | null };
-type AccountUsage = {
-  connection: 'connected' | 'disconnected' | 'unverified';
-  status: 'available' | 'partial' | 'empty' | 'unavailable' | 'error' | null;
-  windows: AccountWindow[];
-  updatedAt?: number | null;
-  reached?: boolean;
-  reset?: number | null;
-};
 
 type AccountLoad = {
   data?: AccountUsage;
@@ -134,6 +127,23 @@ function useAccountLimit(id: AccountProvider) {
   } as const;
 }
 
+function UnknownUsage({ reason }: { reason: string }) {
+  return (
+    <Tooltip.Provider>
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <Button variant="link" size="sm" className="h-auto self-start px-0 text-muted-foreground underline decoration-dotted underline-offset-4">알 수 없음</Button>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content sideOffset={6} className="z-50 max-w-64 rounded-md border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md">
+            {reason}
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    </Tooltip.Provider>
+  );
+}
+
 /** Provider-reported account limits live separately from per-session context and cost. */
 function LimitsPanel() {
   const claude = useAccountLimit('claude');
@@ -166,12 +176,16 @@ function LimitsPanel() {
             age == null ? oldest : Math.max(oldest ?? age, age), null);
           const partial = shown?.status === 'partial';
           const expected = ['5시간', '주간'];
-          const missing = partial && id !== 'gemini' && rows.some(w => w.label != null && expected.includes(w.label))
+          const missing = partial && id === 'claude' && rows.some(w => w.label != null && expected.includes(w.label))
             ? expected.filter(label => !rows.some(w => w.label === label))
             : [];
+          const reached = (data?.reset == null || data.reset > now) ? data?.reached : undefined;
+          const unknownReason = (id === 'openai' || id === 'gemini') && !disconnected && !load.waiting && rows.length === 0 && reached == null
+            ? UNKNOWN_USAGE[id] : null;
           const note = disconnected ? '연결하면 사용량이 보여요.'
             : load.waiting ? '불러오는 중이에요…'
-            : !load.failed && data?.reached == null && data?.status === 'unavailable' ? usageNotes.unavailable
+            : unknownReason ? null
+            : !load.failed && reached == null && data?.status === 'unavailable' ? usageNotes.unavailable
             : !load.failed && data?.status === 'empty' ? usageNotes.empty
             : partial ? usageNotes.partial : null;
 
@@ -186,6 +200,7 @@ function LimitsPanel() {
                 )}
               </h3>
               {note && <p className="text-sm text-muted-foreground">{note}</p>}
+              {unknownReason && <UnknownUsage reason={unknownReason} />}
               {rows.length > 0 && (
                 <ul className="flex flex-col gap-3">
                   {rows.map((w, index) => {
@@ -209,10 +224,10 @@ function LimitsPanel() {
                   {missing.map(label => <li key={label} className="text-xs text-muted-foreground">{label} · 정보 없음</li>)}
                 </ul>
               )}
-              {data?.reached != null && (
+              {reached != null && (
                 <p className="text-sm text-muted-foreground tabular-nums">
-                  {data.reached ? '한도에 닿았어요.' : '한도에 닿지 않았어요.'}
-                  {data.reached && data.reset != null && data.reset > now && ` ${until(data.reset, now)} 뒤 풀려요.`}
+                  {reached ? '한도에 닿았어요.' : '한도에 닿지 않았어요.'}
+                  {reached && data?.reset != null && ` ${until(data.reset, now)} 뒤 풀려요.`}
                   {rows.length === 0 && ' 사용률은 알려주지 않아요.'}
                 </p>
               )}
@@ -226,7 +241,7 @@ function LimitsPanel() {
                 {staleAges.length > 0 && (
                   <p className="flex items-start gap-1.5 text-xs text-muted-foreground tabular-nums">
                     <TriangleAlert aria-hidden className="size-3.5 shrink-0 text-warn" />
-                    {staleAge == null ? '지난 숫자예요.' : `${staleAge}분 전 숫자예요.`}
+                    {!staleAge ? '지난 숫자예요.' : `${staleAge}분 전 숫자예요.`}
                   </p>
                 )}
               </div>

@@ -143,6 +143,16 @@ export interface ProviderStatus {
   keySupported: boolean;
 }
 
+export type AccountWindow = { label: string | null; used: number; reset: number | null; observedAt?: number | null };
+export type AccountUsage = {
+  connection: 'connected' | 'disconnected' | 'unverified';
+  status: 'available' | 'partial' | 'empty' | 'unavailable' | 'error' | null;
+  windows: AccountWindow[];
+  updatedAt?: number | null;
+  reached?: boolean;
+  reset?: number | null;
+};
+
 export interface Limits {
   five: number | null;
   seven: number | null;
@@ -152,6 +162,8 @@ export interface Limits {
   sevenReset: number | null;
   fableReset?: number | null;
   updatedAt: number | null;
+  openai?: AccountUsage;
+  gemini?: AccountUsage;
 }
 
 export interface TeamSettings {

@@ -134,10 +134,16 @@ test('events received while fetching survive the fetched snapshot; a deleted ses
     apply('session', sess('y', { name: 'live' }));
     apply('session', sess('z'));
     apply('tasks', [{ id: 'live-task' }]);
-    f.calls[0].resolve({ sessions: [sess('x'), sess('y', { name: 'stale' }), sess('w')], tasks: [{ id: 'stale-task' }], roles: [] });
+    apply('limits', { five: 0.5 });
+    const openai = { connection: 'connected', status: 'partial', windows: [{ label: '5시간', used: 0, reset: null }] };
+    f.calls[0].resolve({ sessions: [sess('x'), sess('y', { name: 'stale' }), sess('w')], tasks: [{ id: 'stale-task' }], roles: [],
+      limits: { five: 0.1, openai } });
     await settle();
     assert.deepEqual(getState().sessions.map(s => [s.id, s.name]), [['z', 'z'], ['y', 'live'], ['w', 'w']]);
     assert.deepEqual(getState().tasks, [{ id: 'live-task' }]);
+    assert.deepEqual(getState().limits, { five: 0.5, openai });
+    apply('limits', { five: 0.6 });
+    assert.deepEqual(getState().limits, { five: 0.6, openai });
     assert.equal(getState().ready, true);
     close();
   } finally {

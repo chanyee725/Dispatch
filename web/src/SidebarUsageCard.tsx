@@ -13,7 +13,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import { api, type DispatchSettings } from './api';
 import { Meter } from './dispatch/parts';
 import { pct, until } from './dispatch/lib/format.ts';
-import { useUsage } from './lib/usage';
+import { UNKNOWN_USAGE, useUsage } from './lib/usage';
 import { events } from './lib/events';
 import { lastValue } from './lib/lastValue';
 import type { ProviderMeta } from './modelConnect';
@@ -179,20 +179,24 @@ function CardBody({ usage, group, rows, name, statusText }: { usage: ReturnType<
   if (rows.length === 0) {
     if (group.reached != null)
       return <p className={note}>{group.reached ? `한도에 닿았어요.${group.reset ? ` ${until(group.reset)} 뒤 풀려요.` : ''}` : '한도에 닿지 않았어요.'}</p>;
-    return <p className={note}>아직 사용량 정보가 없어요.</p>;
+    const { id } = group;
+    return <p className={note}>{id === 'openai' || id === 'gemini' ? UNKNOWN_USAGE[id] : '아직 사용량 정보가 없어요.'}</p>;
   }
   return (
     <ul className="flex flex-col gap-2.5">
-      {rows.map((r) => (
-        <li key={r.label} className="grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1 text-sm">
-          <span>{r.label}</span>
-          <span className="tabular-nums">{pct(r.used)}</span>
-          <Meter value={r.used} label={`${name} ${r.label} ${pct(r.used)}`} className="col-span-2" />
-          <span className={`col-span-2 ${note}`}>
-            {[r.used == null ? '아직 정보가 없어요' : r.reset ? `${until(r.reset)} 뒤 풀려요` : null, r.limit != null ? `${r.limit}%에서 멈춰요` : null].filter(Boolean).join(' · ')}
-          </span>
-        </li>
-      ))}
+      {rows.map((r, i) => {
+        const expired = group.id !== 'claude' && r.reset != null && r.reset <= Date.now();
+        return (
+          <li key={i} className="grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1 text-sm">
+            <span>{r.label}</span>
+            <span className="tabular-nums">{pct(r.used)}</span>
+            <Meter value={r.used} label={`${name} ${r.label} ${pct(r.used)}`} className="col-span-2" />
+            <span className={`col-span-2 ${note}`}>
+              {[expired ? '초기화 전 숫자예요' : r.used == null ? '아직 정보가 없어요' : r.reset ? `${until(r.reset)} 뒤 풀려요` : null, r.limit != null ? `${r.limit}%에서 멈춰요` : null].filter(Boolean).join(' · ')}
+            </span>
+          </li>
+        );
+      })}
     </ul>
   );
 }

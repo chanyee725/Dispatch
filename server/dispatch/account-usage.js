@@ -62,6 +62,20 @@ export async function codexAccountUsage(spawn = spawnCli) {
   }
 }
 
+/** Share one read across the status endpoints without extending the observation timestamp on cache hits. */
+export function cachedCodexUsage(read = codexAccountUsage, now = Date.now) {
+  let cached;
+  let pending;
+  return async () => {
+    if (cached && now() - cached.updatedAt < (cached.status === "error" ? 5_000 : 60_000)) return cached;
+    pending ??= Promise.resolve().then(read).catch(() => empty("error")).then(result => {
+      cached = { ...result, updatedAt: now() };
+      return cached;
+    }).finally(() => { pending = null; });
+    return pending;
+  };
+}
+
 function claudeAccountUsage(limits) {
   const windows = [
     { label: "5시간", used: limits.five, reset: timestamp(limits.fiveReset), observedAt: timestamp(limits.fiveObservedAt) },
@@ -84,7 +98,7 @@ export async function accountUsage(id, { providers, hub }, { codex = codexAccoun
   if (id === "openai") {
     const usage = provider.method === "API 키" ? empty("unavailable") : await codex();
     if (!providers()[id]?.connected || providers()[id]?.method !== provider.method) return disconnected;
-    return { connection: "connected", ...usage, updatedAt: usage.windows.length ? now() : null };
+    return { connection: "connected", ...usage, updatedAt: usage.windows.length ? timestamp(usage.updatedAt ?? now()) : null };
   }
   const { status, windows, updatedAt } = await gemini();
   if (!providers()[id]?.connected) return disconnected;
