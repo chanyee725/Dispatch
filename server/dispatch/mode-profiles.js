@@ -43,7 +43,7 @@ const CODEX = { provider: "openai", model: null };
 const FABLE = C("claude-fable-5-2");
 const OPUS = C("claude-opus-5-5");
 const SONNET = C("claude-sonnet-5-5");
-const GEMINI = { provider: "gemini", model: "gemini-3.8-flash-high" };
+const GEMINI = { provider: "gemini", model: "gemini-4-hydrogen-high" };
 // Review and test cross-check the implementer with another provider when one is connected, else Opus (#856).
 // The reviewer stays on Codex or Claude (team rules: Opus reviews code); the tester may also run on Gemini.
 const CROSS = { cross: true, chain: [CODEX, OPUS] };

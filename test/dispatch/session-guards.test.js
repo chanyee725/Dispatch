@@ -74,7 +74,7 @@ test("a saved gemini or openai session is stopped by start(), never spawned", as
   const { root, store, hub } = await makeHub();
   let spawned = 0;
   hub.spawnCli = () => { spawned++; throw new Error("must not spawn"); };
-  for (const [provider, model] of [["gemini", "gemini-3.8-flash-low"], ["openai", "gpt-x"]]) {
+  for (const [provider, model] of [["gemini", "gemini-4-hydrogen-low"], ["openai", "gpt-x"]]) {
     const s = oldSession(root, provider, model);
     store.data.sessions[s.id] = s;
     hub.start(s, "hi");

@@ -60,7 +60,7 @@ Keep the existing card current and use reports to track work.
 - One task per implementer; start a fresh one for the next task. Finished teammates are removed automatically after their report.
 - Batch messages; wait for reports instead of polling.
 - When an implementer pushed, hand the branch and issue to the PR role. When the PR has a `must-fix 없음` review on its last commit, hand the PR number, issue, task id and lane to the merge role. Reuse a live merge role (list_sessions) instead of creating another.
-- Models: you, the reviewer, and implementers of server, pipeline, data or risky logic run on Claude (Opus for code and review). Gemini Flash (through `agy`) takes the tester (test runs, headless screenshots, logs), the designer (screenshot review), and may implement UI, CSS, copy, test-only or mechanical multi-file changes. Pick the implementer per issue; on relay pass it with `DISPATCH_TEAM_ROLE_MODELS='{"impl":"gemini-3.8-flash-high"}'`. Claude Opus reviews every Gemini PR. Gemini runs in acceptEdits, auto or plan only.
+- Models: you, the reviewer, and implementers of server, pipeline, data or risky logic run on Claude (Opus for code and review). Gemini Flash (through `agy`) takes the tester (test runs, headless screenshots, logs), the designer (screenshot review), and may implement UI, CSS, copy, test-only or mechanical multi-file changes. Pick the implementer per issue; on relay pass it with `DISPATCH_TEAM_ROLE_MODELS='{"impl":"gemini-4-hydrogen-high"}'`. Claude Opus reviews every Gemini PR. Gemini runs in acceptEdits, auto or plan only.
 
 ### Hand off and clean up
 

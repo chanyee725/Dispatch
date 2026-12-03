@@ -49,9 +49,9 @@ test("role defaults: lead/test/design/merge Sonnet, impl/review Opus, docs/pr Ha
 
 test("roleModels: any offered model is kept, one not offered (e.g. Codex before it connects) is ignored; patchTeam refuses unknown ones", () => {
   const models = staticModels();
-  const store = { data: { settings: { team: { roleModels: { impl: "gemini-3.8-flash-high", review: "gpt-a" } } } }, save() {} };
+  const store = { data: { settings: { team: { roleModels: { impl: "gemini-4-hydrogen-high", review: "gpt-a" } } } }, save() {} };
   const roles = Object.fromEntries(effectiveRoles(ROLES, store, models).map(r => [r.id, r.model]));
-  assert.equal(roles.impl, "gemini-3.8-flash-high");
+  assert.equal(roles.impl, "gemini-4-hydrogen-high");
   assert.equal(roles.review, "claude-opus-5-5");
   const withCodex = [...models, { id: "gpt-a", provider: "openai" }];
   assert.equal(effectiveRoles(ROLES, store, withCodex).find(r => r.id === "review").model, "gpt-a");

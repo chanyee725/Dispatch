@@ -97,7 +97,7 @@ const P = new URLSearchParams(location.search);
 const MODES = [['plan','계획/설계'],['build','구현'],['review','리뷰·테스트'],['docs','문서'],['quick','빠른 수정'],['research','조사']];
 const ROLES = [['lead','관리자'],['impl','구현자'],['review','리뷰어'],['test','테스터'],['design','디자이너'],['docs','문서화']];
 const M = { fable:['claude','Fable 5.2','복잡한 작업'], opus:['claude','Opus 5.5','구현'], sonnet:['claude','Sonnet 5.5','빠른 수정·문서'],
-  gpt:['codex','GPT-5.5','서치·자료 수집'], flash:['gemini','Gemini 3.8 Flash','긴 문맥'] };
+  gpt:['codex','GPT-5.5','서치·자료 수집'], flash:['gemini','Gemini 4 Hydrogen','긴 문맥'] };
 const GRID = {
   build:    { lead:['sonnet','기본','자동'], impl:['opus','high','자동'], review:['gpt','medium','계획만 (읽기 전용)', 'warn'], test:['sonnet','기본','자동'], design:['sonnet','기본','자동'], docs:['sonnet','low','자동'] },
   research: { lead:['gpt','medium','자동'], impl:['gpt','high','계획만 (읽기 전용)'], review:['opus','기본','계획만 (읽기 전용)'], test:['sonnet','기본','자동'], design:['sonnet','기본','자동'], docs:['sonnet','low','자동'] },
