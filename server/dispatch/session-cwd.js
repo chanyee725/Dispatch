@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { lstat, mkdir, readFile, readdir, realpath, rmdir, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ownGitEnv, runCli } from "./cli.js";
 import { LEGACY_WORKTREES_DIR, STATE_DIR, WORKTREES_DIR } from "./paths.js";
@@ -40,16 +40,16 @@ async function safeParent(root, parent, create = false) {
   return true;
 }
 
-async function worktreeTarget(root, { cwd, branch }) {
+async function worktreeTarget(root, { cwd }) {
   // Git 2.34 supports porcelain without -z. A quoted or ambiguous path cannot match.
   const { stdout } = await git(root, "worktree", "list", "--porcelain");
   const records = stdout.split("\n\n").map(record => record.split("\n"));
   const matches = records.filter(record => record[0] === `worktree ${cwd}`);
-  if (matches.length > 1) return null;
+  // The session's creation branch can still exist after a switched worktree is pruned.
+  if (matches.length !== 1) return null;
   const [record] = matches;
 
-  // Verify the backlink independently so an ambiguous or stale registration cannot
-  // be mistaken for an absent one.
+  // Verify the registration independently against the Git admin backlink.
   const common = (await git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")).stdout.trimEnd();
   const canonicalCommon = await realpath(common);
   const adminRoot = path.join(canonicalCommon, "worktrees");
@@ -62,14 +62,6 @@ async function worktreeTarget(root, { cwd, branch }) {
     if (!entry.isDirectory()) continue;
     const admin = path.join(adminRoot, entry.name);
     if (await readMetadata(path.join(admin, "gitdir")).catch(() => null) === gitfile) candidates.push(admin);
-  }
-
-  if (!record) {
-    // With no registration, only the session's known local branch can identify a checkout.
-    const ref = `refs/heads/${branch}`;
-    if (candidates.length || records.some(fields => fields.includes(`branch ${ref}`))) return null;
-    await git(root, "show-ref", "--verify", "--hash", ref);
-    return { branch };
   }
 
   const branchField = record.find(field => field.startsWith("branch refs/heads/"));
@@ -87,7 +79,7 @@ async function worktreeTarget(root, { cwd, branch }) {
 
 async function hasGitfile(cwd, registration) {
   const { admin, gitfile, lock } = registration;
-  if (!admin || lock === "locked initializing" || !(await lstat(cwd)).isDirectory()) return false;
+  if (lock === "locked initializing" || !(await lstat(cwd)).isDirectory()) return false;
   return await readMetadata(gitfile) === `gitdir: ${admin}`;
 }
 
@@ -109,15 +101,13 @@ export async function recoverSessionCwd(root, session, canRecover) {
     const target = await worktreeTarget(root, session);
     if (!target || target.lock || !canRecover()) return false;
     const { admin, gitfile, ref, sha } = target;
-    if (admin) {
-      if (!(await lstat(path.join(admin, "index"))).isFile()) return false;
-      const { stdout } = await git(root, `--git-dir=${admin}`, "ls-files", "--unmerged");
-      // checkout-index skips unmerged entries and can still exit successfully.
-      if (stdout) return false;
-    }
+    if (!(await lstat(path.join(admin, "index"))).isFile()) return false;
+    const { stdout } = await git(root, `--git-dir=${admin}`, "ls-files", "--unmerged");
+    // checkout-index skips unmerged entries and can still exit successfully.
+    if (stdout) return false;
     if (!canRecover() || !await safeParent(root, parent, true) || !canRecover()) return false;
 
-    // Reserve the absent path so neither recovery mode takes over an existing directory.
+    // Reserve the absent path so recovery cannot take over an existing directory.
     try { await mkdir(cwd); }
     catch (error) {
       if (error.code !== "EEXIST") throw error;
@@ -125,18 +115,6 @@ export async function recoverSessionCwd(root, session, canRecover) {
     }
     const created = await lstat(cwd);
     if (!created.isDirectory() || await realpath(cwd) !== cwd) return false;
-    if (!admin) {
-      try {
-        await git(root, "worktree", "add", "--no-guess-remote", "--", cwd, target.branch);
-      } catch (error) {
-        // A competing checkout can claim the branch after validation. Release only
-        // the empty directory we reserved, so a later resume can try again.
-        const entry = await statIfPresent(cwd);
-        if (entry?.dev === created.dev && entry.ino === created.ino) await rmdir(cwd).catch(() => {});
-        throw error;
-      }
-      return await restoredWorktree(root, session);
-    }
 
     // Keep the registered branch and index. Without --force, checkout-index also
     // keeps any files created concurrently.

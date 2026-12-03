@@ -304,47 +304,43 @@ test("resume preserves a registered switched branch and its staged changes", asy
   assert.equal(readFileSync(join(s.cwd, "tracked"), "utf8"), "switched staged\n");
 });
 
-for (const loss of ["parent directory", "Git registration"]) {
-  test(`resume restores a missing worktree after losing its ${loss}`, async t => {
-    const f = await fixture(t);
-    const s = await f.create();
-    writeFileSync(join(s.cwd, "tracked"), "session commit\n");
-    git(s.cwd, "commit", "-qam", "session commit");
-    const sha = git(s.cwd, "rev-parse", "HEAD");
-    renameSync(s.cwd, join(f.root, "displaced"));
-    if (loss === "parent directory") rmSync(dirname(s.cwd), { recursive: true });
-    else {
-      git(f.root, "worktree", "prune", "--expire=now");
-      assert.ok(!git(f.root, "worktree", "list", "--porcelain").includes(s.cwd));
-    }
-
-    await f.send(s.id);
-    await until(() => !f.module().hub.rt(s.id).cwdRecovery);
-    assert.equal(f.module().hub.get(s.id).error, null);
-    await until(() => f.fake.calls().length === 2 && f.idle(s.id));
-    assert.equal(git(s.cwd, "branch", "--show-current"), s.branch);
-    assert.equal(git(s.cwd, "rev-parse", "HEAD"), sha);
-    assert.equal(readFileSync(join(s.cwd, "tracked"), "utf8"), "session commit\n");
-  });
-}
-
-test("resume will not recreate a pruned worktree whose branch is in use or gone", async t => {
+test("resume restores a registered worktree after losing its parent directory", async t => {
   const f = await fixture(t);
   const s = await f.create();
+  writeFileSync(join(s.cwd, "tracked"), "session commit\n");
+  git(s.cwd, "commit", "-qam", "session commit");
+  const sha = git(s.cwd, "rev-parse", "HEAD");
   renameSync(s.cwd, join(f.root, "displaced"));
-  git(f.root, "worktree", "prune", "--expire=now");
-  git(f.root, "switch", "-q", s.branch);
+  rmSync(dirname(s.cwd), { recursive: true });
 
   await f.send(s.id);
-  assert.equal((await f.failed(s.id)).error, CWD_ERROR);
-  assert.equal(existsSync(s.cwd), false);
-  assert.equal(git(f.root, "branch", "--show-current"), s.branch);
+  await until(() => !f.module().hub.rt(s.id).cwdRecovery);
+  assert.equal(f.module().hub.get(s.id).error, null);
+  await until(() => f.fake.calls().length === 2 && f.idle(s.id));
+  assert.equal(git(s.cwd, "branch", "--show-current"), s.branch);
+  assert.equal(git(s.cwd, "rev-parse", "HEAD"), sha);
+  assert.equal(readFileSync(join(s.cwd, "tracked"), "utf8"), "session commit\n");
+});
 
-  git(f.root, "switch", "-q", "develop");
-  git(f.root, "branch", "-d", s.branch);
+test("resume keeps the cwd error when Git pruned a switched worktree", async t => {
+  const f = await fixture(t);
+  const s = await f.create();
+  const originalSha = git(s.cwd, "rev-parse", "HEAD");
+  git(s.cwd, "switch", "-qc", "fix/session-work");
+  writeFileSync(join(s.cwd, "tracked"), "switched commit\n");
+  git(s.cwd, "commit", "-qam", "switched commit");
+  const switchedSha = git(s.cwd, "rev-parse", "HEAD");
+  assert.notEqual(switchedSha, originalSha);
+
+  renameSync(s.cwd, join(f.root, "displaced"));
+  git(f.root, "worktree", "prune", "--expire=now");
+  assert.ok(!git(f.root, "worktree", "list", "--porcelain").includes(s.cwd));
+  assert.equal(git(f.root, "rev-parse", s.branch), originalSha);
+
   await f.send(s.id);
   await until(() => !f.module().hub.rt(s.id).cwdRecovery);
   assert.equal(f.module().hub.get(s.id).error, CWD_ERROR);
   assert.equal(existsSync(s.cwd), false);
   assert.equal(f.fake.calls().length, 1);
+  assert.equal(git(f.root, "rev-parse", "fix/session-work"), switchedSha);
 });
