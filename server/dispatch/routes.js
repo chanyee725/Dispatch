@@ -3,6 +3,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { resolveTaskOwner } from "../../shared/dispatch/task-assignment.ts";
 import { agentsSummary } from "./agents-summary.js";
 import { createChatStore } from "./chat-store.js";
 import { branchGraph, diff } from "./git.js";
@@ -203,13 +204,15 @@ export function routeTable(d) {
     ["POST", /^\/api\/sessions\/clear-done$/, async () => ({ removed: hub.clearDone() })],
     ["GET", /^\/api\/limits$/, async () => d.providerLimits()],
     ["GET", /^\/api\/timeline$/, async () => hub.timeline()],
-    ["GET", /^\/api\/tasks$/, async () => ({ tasks: hub.tasks })],
+    ["GET", /^\/api\/tasks$/, async () => ({ tasks: hub.publicTasks() })],
     // Compact read-only summary for the Claude Code mod pane (#755): usage windows, leads with their task board and
     // team, issue/PR numbers. Metadata only (agents-summary.js). PRs come from the cached issue list; ?pr=0 skips it.
     ["GET", /^\/api\/agents\/summary$/, async (_, __, url) => {
       const issues = url?.searchParams.get("pr") === "0" || !d.issues ? null : await d.issues().catch(() => null);
+      const sessions = hub.sessions;
       return agentsSummary({ project: { name: root ? path.basename(root) : "" }, limits: hub.currentLimits(),
-        sessions: hub.sessions.map(s => hub.publicSession(s)), tasks: hub.tasks, issues });
+        sessions: sessions.map(s => hub.publicSession(s)),
+        tasks: hub.publicTasks(hub.tasks, sessions).map(task => ({ ...task, owner: resolveTaskOwner(task, sessions)?.id ?? null })), issues });
     }],
     ["GET", /^\/api\/branches$/, async () => branchGraph(root, { active: hub.sessions.filter(x => x.status !== "done" && x.branch).map(x => x.branch) })],
     // One row per session branch (#792): owner sessions, issue, ahead/behind, last commit, dirty flag, PR phase.
@@ -249,8 +252,8 @@ export function routeTable(d) {
       return { ...(await d.postAccounts({ pr, issue, summary: a.summary })), summary: a.summary };
     }],
     ["POST", /^\/api\/tasks$/, async (_, b) => {
-      const isNew = !b?.id;
-      const t = await hub.setTask(b?.lead || null, b || {});
+      const isNew = !b.id;
+      const t = hub.publicTask(await hub.setTask(b.lead || null, b, { validateAssignment: true }));
       // Creating by title: show the lead what is already open so a renamed copy of the same work stands out.
       // A new task also gets the ETA of past runs in its lane, so the lead's estimate starts from real numbers.
       return isNew && t.lead ? { ...t, open: hub.openTasks(t.lead, t.id), etaHint: hub.etaHint(t.lane) } : t;
@@ -265,7 +268,7 @@ export function routeTable(d) {
     })],
     ["POST", /^\/api\/tasks\/([\w-]+)\/park$/, async ([id], b) => ({ ticket: await hub.parkTask(id, b || {}) })],
     ["POST", /^\/api\/tickets\/([\w-]+)\/resume$/, async ([id]) => hub.restartParkedTicket(id)],
-    ["POST", /^\/api\/tasks\/([\w-]+)\/handoff$/, async ([id], b) => hub.handoffTask(id, b)],
+    ["POST", /^\/api\/tasks\/([\w-]+)\/handoff$/, async ([id], b) => hub.publicTask(hub.handoffTask(id, b))],
     ["POST", /^\/api\/tasks\/([\w-]+)\/remove$/, async ([id]) => { hub.removeTask(id); return { ok: true }; }],
     ["POST", /^\/api\/sessions\/([\w-]+)\/to-lead$/, async ([id], b) => hub.messageLead(id, required(b?.text), b?.messageId)],
     ["POST", /^\/api\/sessions\/([\w-]+)\/task$/, async ([id], b) => { hub.setSessionTask(id, typeof b?.task === "string" ? b.task : ""); return { ok: true }; }],
