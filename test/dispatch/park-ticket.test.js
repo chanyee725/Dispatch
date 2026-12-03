@@ -118,6 +118,46 @@ test("park retries use one durable ticket, keep dirty worktrees and leave usage 
   for (const revision of parked.revisions) assert.ok(reparked.revisions.some(r => r.branch === revision.branch && r.sha === revision.sha));
 });
 
+test("a teammate joining during the park write survives both live cleanup and recovery", async t => {
+  const { hub, store, root, git, open } = await setup(t);
+  hub.start = () => {};
+  const [lead] = await hub.create({ items: [{ role: "lead" }] });
+  const task = await hub.setTask(lead.id, { title: "Park while a teammate joins" });
+  const flush = store.flush.bind(store);
+  const interrupted = new Store(root);
+  let late;
+  let sha;
+  t.mock.method(store, "flush", async () => {
+    if (late) return flush();
+    late = (await hub.create({ items: [{ role: "impl", model: lead.model }], parent: lead.id }))[0];
+    git("-C", late.cwd, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "new teammate work");
+    sha = git("-C", late.cwd, "rev-parse", "HEAD");
+    await writeFile(join(late.cwd, "local.txt"), "new teammate's local work");
+    await flush();
+    await interrupted.load();
+  });
+
+  const outcome = await hub.parkTask(task.id, { reason: "Pause" }).then(ticket => ({ ticket }), error => ({ error }));
+  await t.test("live cleanup aborts and durably discards the park intent", async () => {
+    assert.ok(hub.get(late.id) || outcome.ticket?.revisions.some(r => r.sha === sha),
+      "a late teammate must survive if the parked ticket lacks its revision");
+    assert.equal(outcome.error?.status, 409);
+    assert.ok(hub.get(lead.id));
+    assert.equal(store.data.tasks[task.id], task);
+    assert.deepEqual(JSON.parse(await readFile(store.file, "utf8")).tickets, {});
+  });
+
+  await t.test("recovery from the saved intent also aborts", async () => {
+    const recovered = open(interrupted);
+    assert.ok(recovered.get(late.id), "recovery must not remove a late teammate");
+    assert.ok(recovered.get(lead.id));
+    assert.ok(recovered.tasks.some(card => card.id === task.id));
+    assert.equal(recovered.tickets.length, 0);
+    assert.equal(git("-C", late.cwd, "rev-parse", "HEAD"), sha);
+    assert.equal(await readFile(join(late.cwd, "local.txt"), "utf8"), "new teammate's local work");
+  });
+});
+
 test("a resume write failure cannot start an extra lead on retry", async t => {
   for (const reopen of [false, true]) {
     await t.test(reopen ? "retry after reopening" : "retry in the same hub", async t => {

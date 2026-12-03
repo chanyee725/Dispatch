@@ -25,7 +25,7 @@ function reviewedSha(text) {
 const ticketError = (status, message) => Object.assign(new Error(message), { status });
 
 function publicTicket(ticket) {
-  const { commonPrompt, settings, ...view } = ticket;
+  const { commonPrompt, settings, parkingSessionIds, ...view } = ticket;
   return view;
 }
 
@@ -75,11 +75,7 @@ export class HubTickets {
     }
     const reason = waitingReason(input.reason, "보류 사유");
     if (this.parkWrites.has(id)) return this.parkWrites.get(id);
-    if (existing) {
-      if (existing.status === "parking") this.completePark(existing);
-      await this.flushParkState();
-      return publicTicket(existing);
-    }
+    if (existing) return this.finishPark(existing);
     const run = this.saveParkedTask(task, { ...input, reason });
     this.parkWrites.set(id, run);
     try { return await run; } finally { this.parkWrites.delete(id); }
@@ -116,25 +112,39 @@ export class HubTickets {
       title: parkText(task.title), commonPrompt: parkText(lead?.commonPrompt || archived?.commonPrompt || commonPrompt),
       revisions: allRevisions, note: parkText(task.note), reason,
       settings: archived?.settings ?? leadSettings(lead), status: "parking", createdAt: now, updatedAt: now,
+      parkingSessionIds: team.map(member => member.id),
     };
     tickets[ticket.id] = ticket;
     // Commit the park intent before stopping anything. A restart can finish the committed park.
     try { await this.flushParkState(); }
     catch (error) { delete tickets[ticket.id]; throw error; }
-    this.completePark(ticket);
+    return this.finishPark(ticket);
+  }
+
+  async finishPark(ticket) {
+    const parked = ticket.status !== "parking" || this.completePark(ticket);
     await this.flushParkState();
+    if (!parked) throw ticketError(409, "팀이 바뀌었어요. 다시 시도해 주세요");
     return publicTicket(ticket);
   }
 
   completePark(ticket) {
-    delete this.store.data.tasks?.[ticket.sourceTaskId];
     const team = ticket.lead ? sessionTree(this.sessions, ticket.lead) : [];
-    for (const member of [...team].reverse()) this.remove(member.id, { strict: true, preserveUsageTickets: true });
+    const recorded = ticket.parkingSessionIds;
+    // The same team must still be present after the write, including when recovering a saved intent.
+    if (!Array.isArray(recorded) || team.length !== recorded.length || team.some(member => !recorded.includes(member.id))) {
+      delete this.store.data.tickets[ticket.id];
+      this.store.save();
+      return false;
+    }
+    delete this.store.data.tasks?.[ticket.sourceTaskId];
+    for (const member of team.reverse()) this.remove(member.id, { strict: true, preserveUsageTickets: true });
     this.forgetParkLead(ticket.lead);
     ticket.status = "open";
     this.store.save();
     this.emit("tasks", this.tasks);
     this.emit("tickets", this.tickets);
+    return true;
   }
 
   async restartParkedTicket(id) {
