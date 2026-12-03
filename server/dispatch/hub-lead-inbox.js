@@ -9,7 +9,7 @@ function leadMessageId(id = randomUUID()) {
   return id;
 }
 
-// User instructions and teammate reports share one FIFO. Teammate items stay in sender memory until delivery.
+// User instructions, session questions and teammate reports share one FIFO. All queued text stays in memory.
 export class HubLeadInbox {
   /** @this {import("./hub-util.js").HubThis} */
   messageSession(id, text, { images = null, messageId } = {}) {
@@ -73,6 +73,17 @@ export class HubLeadInbox {
     if (!lead || lead.status === "done") return;
     this.emit("session", this.publicSession(lead));
     this.drainLeadInbox(lead);
+  }
+
+  /** @this {import("./hub-util.js").HubThis} */
+  queueSessionQuestion(sender, recipient, text) {
+    const heading = `[${sender.name} 세션 질문]`;
+    this.cancelAutoRemove(recipient.id);
+    this.rt(recipient.id).leadInbox.push({
+      text: `${heading}\n${clip(redact(text), 2500)}`, order: ++this.leadReportSeq,
+    });
+    if (recipient.canSpawn) this.emit("session", this.publicSession(recipient));
+    this.drainLeadInbox(recipient);
   }
 
   /** @this {import("./hub-util.js").HubThis} */

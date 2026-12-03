@@ -120,3 +120,107 @@ test("setSessionTask: one line of at most 80 characters on the session; empty cl
   assert.equal(s.task, null);
   assert.throws(() => hub.setSessionTask("nope", "x"), /세션이 없어요/);
 });
+
+test("an explicitly addressed final question waits on the named teammate and queues one delivery", () => {
+  const lead = session({ id: "lead", name: "Jae", canSpawn: true, status: "running" });
+  const child = session({ id: "child", name: "Bo", parent: lead.id, status: "running" });
+  const { hub } = fakeHub([lead, child]);
+  hub.rt(lead.id).lastText = "**@Bo**, 어느 경로로 할까요?\n1. 로컬\n2. 원격";
+  hub.touch(lead, { status: "idle" });
+
+  const waiting = hub.publicSession(lead);
+  assert.equal(waiting.state, "waiting-teammate");
+  assert.equal(waiting.waitingTeammate, "Bo");
+  assert.equal(waiting.ask, null);
+  assert.equal(waiting.attention, null);
+  assert.equal(lead.asksUser, false);
+
+  hub.endTurn(lead);
+  hub.endTurn(lead);
+  const inbox = hub.rt(child.id).leadInbox;
+  assert.equal(inbox.length, 1);
+  assert.match(inbox[0].text, /\[Jae .*질문\][\s\S]*어느 경로로 할까요\?/);
+
+  const sent = [];
+  hub.pausedFor = () => false;
+  hub.runBlock = () => null;
+  hub.send = (id, text, { onDelivery }) => { sent.push([id, text]); onDelivery(true); };
+  hub.touch(child, { status: "idle" });
+  hub.endTurn(child);
+  assert.deepEqual(sent.map(([id]) => id), ["child"]);
+  assert.equal(inbox.length, 0);
+  assert.equal(hub.publicSession(lead).waitingTeammate, "Bo");
+
+  hub.touch(lead, { status: "running" });
+  assert.equal(hub.publicSession(lead).waitingTeammate, null);
+
+  for (const question of [
+    "@Bo: 경로: 어느 쪽으로 할까요?",
+    "@Bo: 이 작업을 @Jae에게 맡길까요?",
+    "@Bo 어느 쪽으로 할까요?",
+    "Bo: 어느 쪽으로 할까요?",
+  ]) {
+    hub.rt(lead.id).lastText = question;
+    hub.touch(lead, { status: "idle" });
+    assert.equal(hub.publicSession(lead).waitingTeammate, "Bo", question);
+    hub.touch(lead, { status: "running" });
+  }
+});
+
+test("a teammate question to its own lead uses the existing report queue once", () => {
+  const lead = session({ id: "lead", name: "Jae", canSpawn: true, status: "running" });
+  const child = session({ id: "child", name: "Bo", parent: lead.id, status: "running" });
+  const { hub } = fakeHub([lead, child]);
+  hub.rt(child.id).lastText = "Jae님, 어느 쪽으로 할까요?";
+  hub.touch(child, { status: "idle" });
+  hub.endTurn(child);
+  assert.equal(hub.publicSession(child).waitingTeammate, "Jae");
+  assert.equal(hub.rt(child.id).pendingReports.length, 1);
+  assert.equal(hub.rt(lead.id).leadInbox.length, 0);
+});
+
+test("unresolved recipients keep the old person question behavior", () => {
+  for (const [text, others] of [
+    ["@Other, 어느 쪽으로 할까요?", []],
+    ["@Bo, 어느 쪽으로 할까요?", [session({ id: "x", name: "Bo", status: "done" })]],
+    ["@Bo, 어느 쪽으로 할까요?", [session({ id: "x", name: "Bo" }), session({ id: "y", name: "Bo" })]],
+    ["Bo의 작업부터 확인할까요?", [session({ id: "x", name: "Bo" })]],
+    ["@Bo, 어느 쪽으로 할까요?", [session({ id: "x", name: "Bo", folder: "other" })]],
+  ]) {
+    const lead = session({ id: "lead", canSpawn: true, status: "running" });
+    const { hub } = fakeHub([lead, ...others]);
+    hub.rt(lead.id).lastText = text;
+    hub.touch(lead, { status: "idle" });
+    assert.equal(hub.publicSession(lead).state, "waiting", text);
+    assert.equal(lead.asksUser, true);
+    assert.equal(hub.publicSession(lead).ask, text);
+  }
+});
+
+for (const address of [
+  "@Bo + @Jae:",
+  "@Bo 와 @Jae:",
+  "@Bo @Jae:",
+  "@Bo@Jae:",
+  "@Bo, @Jae,",
+  "@Bo, Jae님:",
+  "@Bo + Jae님:",
+  "@Bo 또는 Jae:",
+  "Bo님, @Jae:",
+]) {
+  test(`multiple addressees keep the person wait (${address})`, () => {
+    const sender = session({ id: "sender", status: "running", folder: "project" });
+    const first = session({ id: "first", name: "Bo", folder: sender.folder });
+    const second = session({ id: "second", name: "Jae", folder: sender.folder });
+    const { hub } = fakeHub([sender, first, second]);
+    const question = `${address} 어느 쪽으로 할까요?`;
+    hub.rt(sender.id).lastText = question;
+    hub.touch(sender, { status: "idle" });
+
+    const result = hub.publicSession(sender);
+    assert.equal(result.state, "waiting");
+    assert.equal(result.waitingTeammate, null);
+    assert.equal(result.ask, question);
+    assert.equal(result.attention?.reason, `답을 기다려요: ${question}`);
+  });
+}

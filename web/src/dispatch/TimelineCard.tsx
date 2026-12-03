@@ -16,7 +16,7 @@ import { Card, EmptyState } from '../home/dash';
 import { cn } from '../lib/utils';
 import { windowSpans, type Entry } from '../../../shared/dispatch/timeline.ts';
 import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group';
-import { STATE, stateOf } from './lib/format.ts';
+import { STATE, namedWaitLabel, stateOf } from './lib/format.ts';
 import { rowHistory } from './lib/usage.ts';
 import { api, useDispatch } from './store';
 import { useScope } from './scope';
@@ -73,11 +73,11 @@ const ROW = cn('grid w-full items-center rounded-md py-1.5 text-left transition-
 /** The name column: name and role on the left, the state in a fixed column on the right, all on one centre line. */
 const NAME = 'grid min-w-0 grid-cols-[minmax(0,1fr)_76px] items-center gap-2 leading-5';
 
-function StateText({ state }: { state: SessionState }) {
+function StateText({ state, label = STATE[state].label }: { state: SessionState; label?: string }) {
   return (
     <span data-state={state} className="flex min-w-0 items-center gap-1.5 text-xs leading-5 whitespace-nowrap text-muted-foreground">
-      <span aria-hidden className={cn('size-1.5 rounded-full forced-colors:bg-[CanvasText]', DOT[state])} />
-      {STATE[state].label}
+      <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full forced-colors:bg-[CanvasText]', DOT[state])} />
+      <span className="truncate">{label}</span>
     </span>
   );
 }
@@ -106,8 +106,9 @@ function Track({ data, geo }: { data: Spans; geo: Geo }) {
 
 function MemberRow({ s, role, data, geo, onOpen, lone, nested }: { s: Session; role: string; data: Spans; geo: Geo; onOpen: () => void; lone?: boolean; nested?: boolean }) {
   const state = stateOf(s);
+  const label = namedWaitLabel(state, s.waitingTeammate) ?? STATE[state].label;
   return (
-    <button type="button" onClick={onOpen} data-row={s.name} aria-label={`${s.name}, ${role}, 지금 ${STATE[state].label}. ${describe(data)}`} className={ROW}>
+    <button type="button" onClick={onOpen} data-row={s.name} aria-label={`${s.name}, ${role}, 지금 ${label}. ${describe(data)}`} className={ROW}>
       {/* Teammates indent inside the name column only, so every track shares one time axis; 6 + 1 + 13px puts their names on the lead's name x. */}
       <span className={cn(NAME, nested && '-my-1.5 ml-[6px] self-stretch border-l py-1.5 pl-[13px]')}>
         <span className="flex min-w-0 items-center gap-2">
@@ -116,7 +117,7 @@ function MemberRow({ s, role, data, geo, onOpen, lone, nested }: { s: Session; r
           <span className={cn('truncate text-sm leading-5', lone && 'font-medium')}>{s.name}</span>
           <span className="shrink-0 text-xs leading-5 text-muted-foreground">{role}</span>
         </span>
-        <StateText state={state} />
+        <StateText state={state} label={label} />
       </span>
       <Track data={data} geo={geo} />
     </button>

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 //
 //   working  — a turn is running
 //   waiting  — a person has to act: a permission prompt, or a top-level session ended its turn asking the user
-//   waiting-teammate — an idle lead has a teammate still working
+//   waiting-teammate — a final question addressed to a session, or an idle lead with working teammates
 //   stuck    — looks stuck (set by the per-session stuck check; s.stuck = { reason, label, count?, sinceMs })
 //   failed   — the last turn ended in an error
 //   resting  — turn finished, nothing asked; waiting for the next instruction
@@ -23,6 +23,35 @@ export function asksUser(text) {
 /** The question a final answer ends with, for the session's `ask` (#886); "" when it asks nothing. */
 export const askOf = text => (text ? askLineOf(text) : "");
 
+const ADDRESSEE = /^(?:@(?<mention>[\p{L}\p{N}-]+)(?=\s|[,，:：]|$)|(?<name>[\p{L}\p{N}-]+?)(?:(?<honorific>님)\s*[,，:：]|[:：]))/u;
+
+/** Resolve a leading addressee against active sessions in the sender's project. */
+export function questionRecipientOf(sender, text, sessions) {
+  const line = askLineOf(text, Infinity).replace(/^질문\s+\d+\s*\/\s*\d+\s*[:：]\s*/, "");
+  const explicit = ADDRESSEE.exec(line);
+  if (!explicit) return null;
+  const rest = line.slice(explicit[0].length);
+  const adjacent = rest.replace(/^\s*[,，:：]?\s*/u, "");
+  const next = ADDRESSEE.exec(adjacent)?.groups;
+  if (adjacent.startsWith("@") || next?.honorific) return null;
+
+  // A colon ends the address. Until that boundary, another explicit address is ambiguous,
+  // regardless of how the names are joined. Without a colon, scan the rest of the line.
+  const addressTail = /[:：]$/u.test(explicit[0]) ? "" : /^[^:：]*[:：]?/u.exec(rest)[0];
+  if (/(?:^|[^\p{L}\p{N}_@-])(?:@[\p{L}\p{N}-]+|[\p{L}\p{N}-]+님(?=\s*[,，:：]))/u.test(addressTail)) return null;
+
+  const available = sessions.filter(s => s.id !== sender.id && !s._killed &&
+    s.status !== "done" && s.status !== "error" && (s.folder ?? null) === (sender.folder ?? null));
+  // A bare "Name:" can also be a topic heading. Only a known session makes it another addressee.
+  const lastName = /(?:^|[^\p{L}\p{N}_@-])([\p{L}\p{N}-]+)\s*[:：]$/u.exec(addressTail)?.[1];
+  const secondNames = [next?.name?.toLowerCase(), lastName?.toLowerCase()];
+  if (available.some(s => s.name && secondNames.includes(s.name.toLowerCase()))) return null;
+  const name = (explicit.groups.mention ?? explicit.groups.name).toLowerCase();
+  const matches = available.filter(s => s.name?.toLowerCase() === name);
+  if (matches.length !== 1) return null;
+  return { id: matches[0].id, name: matches[0].name };
+}
+
 /**
  * A session's monitoring state. `pending` is the number of open permission prompts.
  * Only a session without a lead asks *the user*: a teammate's question goes to its lead.
@@ -35,7 +64,7 @@ export function sessionState(s, pending = 0, hasWorkingTeammates = false) {
   if (s.status === "running" || s.status === "starting") return "working";
   // Waiting on the user only with a question to show (#886): a flag without one (an older record) rests.
   if (s.asksUser && s.ask && !s.parent) return "waiting";
-  if (s.status === "idle" && s.canSpawn && hasWorkingTeammates) return "waiting-teammate";
+  if (s.status === "idle" && (s.questionRecipient || (s.canSpawn && hasWorkingTeammates))) return "waiting-teammate";
   return "resting";
 }
 

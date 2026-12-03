@@ -4,7 +4,7 @@ import { Badge } from '../components/ui/badge';
 import { Progress } from '../components/ui/progress';
 import { cn } from '../lib/utils';
 import { ProviderIcon } from '../ProviderIcon';
-import { STATE, TONE_TEXT, level, levelTone, providerName, type Tone } from './lib/format.ts';
+import { STATE, TONE_TEXT, namedWaitLabel, level, levelTone, providerName, type Tone } from './lib/format.ts';
 import type { SessionState } from './types';
 
 /** Provider mark and name, the model label, and the user's account label for that provider when set (#747). */
@@ -29,13 +29,13 @@ export const STATE_ICON: Record<SessionState, LucideIcon> = {
   working: LoaderCircle, waiting: CircleAlert, 'waiting-teammate': Circle, stuck: TriangleAlert, failed: CircleX, resting: Circle, done: CircleCheck,
 };
 
-export function StatusBadge({ state, className }: { state: SessionState; className?: string }) {
+export function StatusBadge({ state, waitingTeammate, className }: { state: SessionState; waitingTeammate?: string | null; className?: string }) {
   const s = STATE[state] ?? STATE.resting;
   const Icon = STATE_ICON[state] ?? Circle;
   return (
     <Badge variant="outline" data-state={state} className={cn('gap-1 pl-1.5 text-foreground/80', className)}>
       <Icon aria-hidden className={cn('size-3.5!', TONE_TEXT[s.tone])} strokeWidth={s.tone === 'warn' || s.tone === 'bad' ? 2.5 : 2} />
-      {s.label}
+      {namedWaitLabel(state, waitingTeammate) ?? s.label}
     </Badge>
   );
 }

@@ -39,6 +39,10 @@ export const STATE: Record<SessionState, { label: string; tone: Tone }> = {
   done: { label: '완료', tone: 'idle' },
 };
 
+/** A named wait is still teammate waiting, including when it is addressed to a lead. */
+export const namedWaitLabel = (state: SessionState | string | null, name?: string | null): string | null =>
+  state === 'waiting-teammate' && name ? `${name} 기다림` : null;
+
 /** Text colour class per tone. Failure uses the destructive token; quiet states stay muted. */
 export const TONE_TEXT: Record<Tone | 'none', string> = {
   ok: 'text-ok', warn: 'text-warn', bad: 'text-destructive', idle: 'text-muted-foreground', none: 'text-muted-foreground',

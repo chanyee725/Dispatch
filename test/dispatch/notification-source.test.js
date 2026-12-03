@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHub } from '../../server/events.js';
+import { Hub } from '../../server/dispatch/hub.js';
 import { setup } from '../../server/notifications/index.js';
 import { createNotificationSource } from '../../server/notifications/source.js';
 
@@ -10,14 +11,14 @@ const session = {
   status: 'idle', state: 'resting', startedAt: now, stateSince: now,
 };
 
-function fixture(sessions = []) {
+function fixture(sessions = [], clock) {
   const published = [];
   let at = now;
   const source = createNotificationSource({
     sessions, providers: { openai: { connected: false } },
     tasks: () => [], limits: () => null, guard: () => undefined,
     publish: (key, event) => published.push([key, event]),
-    now: () => at,
+    now: clock ?? (() => at),
   });
   return { source, published, advance: (ms) => { at += ms; } };
 }
@@ -100,4 +101,31 @@ test('the live server event path reaches the native notifier with no SSE clients
   hub.broadcast('settings', store.data.settings, { baseline: true });
   hub.broadcast('session', { ...session, status: 'done', state: 'done' });
   assert.equal(sent.length, 1);
+});
+
+test('only the unresolved final question produces new-question and delayed OS offers', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const sender = { ...session, status: 'running', state: 'working', canSpawn: true };
+  const recipient = { ...session, id: 'peer', name: 'Bo', parent: sender.id, status: 'running' };
+  const another = { ...recipient, id: 'another-peer', name: 'Jae' };
+  const sessions = { [sender.id]: sender, [recipient.id]: recipient, [another.id]: another };
+  const hub = Object.assign(Object.create(Hub.prototype), {
+    live: new Map(), store: { data: { sessions, settings: {} }, save() {} },
+  });
+  const { source, published } = fixture([hub.publicSession(sender)], Date.now);
+  const bodies = () => published.map(([, e]) => e.body);
+  hub.on('session', (s) => source.observe('session', s));
+  hub.rt(sender.id).lastText = '@Bo, 확인할까요?';
+  hub.touch(sender, { status: 'idle' });
+  t.mock.timers.tick(3 * 60_000);
+  source.checkAttention();
+  assert.deepEqual(published, []);
+
+  hub.touch(sender, { status: 'running' });
+  hub.rt(sender.id).lastText = '@Bo, Jae님: 확인할까요?';
+  hub.touch(sender, { status: 'idle' });
+  assert.deepEqual(bodies(), ['세션이 답을 기다려요']);
+  t.mock.timers.tick(3 * 60_000);
+  source.checkAttention();
+  assert.deepEqual(bodies(), ['세션이 답을 기다려요', '3분 넘게 사람을 기다려요']);
 });

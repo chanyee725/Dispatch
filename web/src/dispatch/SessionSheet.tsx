@@ -444,7 +444,7 @@ export function SessionSheet({ id, onClose }: { id: string | null; onClose: () =
             <SheetHeader className="gap-2 border-b">
               <div className="flex items-center gap-2.5 pr-8">
                 <SheetTitle className="truncate text-lg">{s.name}</SheetTitle>
-                <StatusBadge state={stateOf(s)} />
+                <StatusBadge state={stateOf(s)} waitingTeammate={s.waitingTeammate} />
               </div>
               <SheetDescription className="flex flex-wrap items-center gap-x-4 gap-y-1">
                 <ModelTag provider={s.provider} label={`${s.modelLabel}${s.effort ? ` ${s.effort}` : ''}`} />

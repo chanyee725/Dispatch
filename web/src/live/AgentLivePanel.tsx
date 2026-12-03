@@ -93,6 +93,7 @@ function AgentLivePanel({ sid, hidden, closing }: { sid: string; hidden: boolean
     provider: session?.provider ?? presence?.provider,
     modelLabel: session?.modelLabel ?? presence?.modelLabel ?? undefined,
     state,
+    waitingTeammate: session?.waitingTeammate,
     stateSince: session?.stateSince ?? null,
     current: live?.current ?? null,
     step: presence?.step,

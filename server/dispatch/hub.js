@@ -13,7 +13,7 @@ import { checkLane, etaHint, laneItems, recordRunTime } from "./lanes.js";
 import { codexGuard, effectiveRoles, teamSettings } from "./settings.js";
 import { codexLimits, geminiResetFrom, SharedLimits } from "./limits.js";
 import { recordState, trimToWindow, WINDOW_MS } from "../../shared/dispatch/timeline.ts";
-import { askOf, attentionOf, ctxOver, ctxShare, longOver, mtokens, recordCheck, sessionState, sessionStuck, stuckSig, taskStuck } from "./state.js";
+import { askOf, attentionOf, questionRecipientOf, ctxOver, ctxShare, longOver, mtokens, recordCheck, sessionState, sessionStuck, stuckSig, taskStuck } from "./state.js";
 import { AGENT_COLORS, pickColor } from "./colors.js";
 import { deriveFolder } from "./session-folder.js";
 import { LiveTracker } from "./live.js";
@@ -173,9 +173,11 @@ export class Hub extends EventEmitter {
     const before = h.length && h[h.length - 1][1];
     recordState(h, state, s.stateSince ?? Date.now());
     if (h[h.length - 1][1] !== before) this.store.save();
-    const { history: _h, commonPrompt: _brief, pendingParkTicket: _ticket, ...rest } = s;
+    const { history: _h, commonPrompt: _brief, pendingParkTicket: _ticket, questionRecipient, ...rest } = s;
     return { ...rest, pending, leadInboxCount: s.canSpawn ? this.leadInboxSize(s) : 0, activity: busy ? r?.activity ?? null : null,
-      waitingTeammate: state === "waiting-teammate" && teammates.length === 1 ? teammates[0].name ?? null : null,
+      waitingTeammate: state === "waiting-teammate"
+        ? questionRecipient?.name ?? (teammates.length === 1 ? teammates[0].name ?? null : null)
+        : null,
       attention: attentionOf(s, state, pending.length, s.stateSince), ...this.burn?.fields(s, this.sessions) };
   }
 
@@ -193,18 +195,19 @@ export class Hub extends EventEmitter {
   }
 
   touch(s, patch = {}) {
-    // A turn that ends by asking its reader something leaves the session waiting on a person, not resting.
-    // Only on a real change of status: Codex/Gemini touch idle again when the process exits, after
-    // reportToParent() has cleared lastText, and that must not wipe the question.
-    // The question is read from this turn's answer only and kept as `ask`, so every view shows what to answer (#886).
+    // Classify the final question only on a status transition. Codex/Gemini can touch idle again
+    // after endTurn() clears lastText. The second touch must preserve the wait.
     if (patch.status && patch.status !== s.status && !("asksUser" in patch)) {
       const r = this.live.get(s.id);
       // A new turn drops the previous turn's answer: a turn that ends without text must not re-ask an old question.
       if (r && patch.status === "running" && (s.status === "idle" || s.status === "error")) r.lastText = null;
       // Masked before it is clipped: a key cut at the clip edge would no longer look like a key.
-      const ask = patch.status === "idle" ? askOf(r?.lastText && redact(r.lastText)) : "";
-      patch.asksUser = !!ask;
-      patch.ask = ask || null;
+      const text = patch.status === "idle" && r?.lastText ? redact(r.lastText) : "";
+      const ask = askOf(text);
+      const recipient = ask ? questionRecipientOf(s, text, this.sessions) : null;
+      patch.questionRecipient = recipient;
+      patch.asksUser = !!ask && !recipient;
+      patch.ask = patch.asksUser ? ask : null;
     }
     const prev = s.status;
     const firstUpdate = s.state === undefined;
@@ -1054,7 +1057,7 @@ export class Hub extends EventEmitter {
     const t = this.team();
     if (!s || !t.autoRotateLong || !longOver(s, t) || s.status !== "idle" || s._killed) return false;
     const r = this.live.get(s.id);
-    if (r?.replacing || r?.drainingLeadInbox || r?.perms?.size || s.asksUser) return false;
+    if (r?.replacing || r?.drainingLeadInbox || r?.perms?.size || s.asksUser || s.questionRecipient) return false;
     if (!newMessage && this.leadCleanup.scheduled(s)) return false;
     if (s.parent && !s.longRun?.told) return false;
     if (this.pausedFor(s) || this.runBlock(s) || this.holdTeam?.(s.parent ?? s.id)) return false;
@@ -1066,7 +1069,13 @@ export class Hub extends EventEmitter {
   endTurn(s) {
     if (this.stopping) return;
     const last = this.live.get(s.id)?.lastText ?? null;
-    this.reportToParent(s);
+    const recipient = s.questionRecipient && this.get(s.questionRecipient.id);
+    if (last && recipient && recipient.id !== s.parent) {
+      this.rt(s.id).lastText = null;
+      this.queueSessionQuestion(s, recipient, last);
+    } else {
+      this.reportToParent(s);
+    }
     if (!this.live.get(s.id)?.leadInboxHeld && !s.parent && this.replaceDue(s) && this.replaceSession(s, { last })) return;
     this.drainLeadInbox(s);
   }

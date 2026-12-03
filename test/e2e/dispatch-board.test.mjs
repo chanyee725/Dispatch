@@ -77,7 +77,7 @@ async function withBoard(t, run) {
     const errors = [];
     page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     page.on('pageerror', (e) => errors.push(String(e.stack).slice(0, 400)));
-    await run({ at, call, page, BASE });
+    await run({ at, call, page, BASE, fake });
     assert.deepEqual(errors, []);
   } catch (e) {
     const shot = join(tmpdir(), `dispatch-board-fail-${Date.now()}.png`);
@@ -447,4 +447,55 @@ test('parked board work resumes through a fresh card and lead', options, (t) =>
     const resumed = content(await nextTool('resume_ticket', { ticket_id: saved.ticket.id }));
     assert.equal(resumed.ticket.status, 'resumed');
     assert.notEqual(resumed.leadId, next.lead);
+  }));
+
+test('named session questions show the recipient and keep only human questions answerable', options, (t) =>
+  withBoard(t, async ({ at, call, page, BASE, fake }) => {
+    const create = async () => (await call('POST', '/api/sessions', {
+      items: [{ role: 'lead', provider: 'claude', task: 'Check the scratch project.' }],
+      worktree: false, folder: 'alpha',
+    })).sessions[0];
+    const finalReply = (text) => writeFileSync(fake.env.FAKE_CLI_SCENARIO, [
+      { type: 'system', subtype: 'init', session_id: 'fake-question' },
+      { type: 'assistant', message: { id: 'question', content: [{ type: 'text', text }] } },
+      { type: 'result', subtype: 'success' },
+    ].map(JSON.stringify).join('\n'));
+
+    at('create the recipient and open the board');
+    assert.equal((await call('POST', '/api/providers/claude/login')).connected, true);
+    const recipient = await create();
+    await page.goto(`${BASE}/dispatch`);
+    const card = (s) => page.locator(`[data-agent="${s.id}"]`);
+    const openChat = async (s) => {
+      await card(s).locator('button[data-agent-live]').click();
+      const panel = page.locator(`dialog[data-agent-live="${s.id}"]`);
+      await panel.getByRole('tab', { name: '대화' }).click();
+      return panel;
+    };
+    await card(recipient).getByText('쉼', { exact: true }).waitFor();
+
+    at('show the recipient in the card, timeline, and live sheet');
+    const namedQuestion = `@${recipient.name}: 어느 경로로 할까요?`;
+    finalReply(namedQuestion);
+    const sender = await create();
+    const namedWait = `${recipient.name} 기다림`;
+    await card(sender).getByText(namedWait, { exact: true }).waitFor();
+    const row = page.locator(`[data-timeline-pane] button[data-row="${sender.name}"]`);
+    await row.getByText(namedWait, { exact: true }).waitFor();
+    assert.equal(await card(sender).getAttribute('data-look'), null);
+    const panel = await openChat(sender);
+    await panel.getByText(namedWait, { exact: true }).waitFor();
+    await panel.locator('[data-session-tab="chat"]').getByText(namedQuestion, { exact: true }).waitFor();
+    assert.equal(await panel.getByRole('region', { name: '답할 것' }).count(), 0);
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'named-session-question.png') });
+    await panel.getByRole('button', { name: '닫기' }).click();
+
+    at('keep the answer card for an unresolved recipient');
+    const humanQuestion = '@Unknown: 어느 경로로 할까요?';
+    finalReply(humanQuestion);
+    const human = await create();
+    await card(human).getByText('사람 기다림', { exact: true }).waitFor();
+    assert.equal(await card(human).getAttribute('data-look'), 'true');
+    const humanPanel = await openChat(human);
+    await humanPanel.getByRole('region', { name: '답할 것' }).getByText(humanQuestion, { exact: true }).waitFor();
   }));

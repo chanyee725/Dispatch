@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import type { LiveAction } from '../../../shared/dispatch/live.ts';
 import type { SessionState } from '../../../shared/dispatch/types.ts';
 import { ModelTag } from '../dispatch/parts';
-import { stateOf } from '../dispatch/lib/format.ts';
+import { namedWaitLabel, stateOf } from '../dispatch/lib/format.ts';
 import { AgentTag } from '../home/AgentPanel';
 import { useAgents } from '../home/useAgents';
 import { cn } from '../lib/utils';
@@ -21,6 +21,7 @@ export interface SummaryData {
   provider?: string;
   modelLabel?: string;
   state: SessionState | null;
+  waitingTeammate?: string | null;
   stateSince?: number | null;
   current: LiveAction | null;
   /** Presence step (the plan step it works on). */
@@ -33,7 +34,7 @@ const DOT: Record<string, string> = { ok: 'bg-ok', warn: 'bg-warn', bad: 'bg-des
 export function LiveSummaryView({ d, now, compact, titleId, plain }: { d: SummaryData; now: number; compact?: boolean; titleId?: string; plain?: boolean }) {
   const state = d.state ?? 'resting';
   const tone = liveStateTone(state);
-  const label = liveStateLabel(state, !!d.current);
+  const label = namedWaitLabel(state, d.waitingTeammate) ?? liveStateLabel(state, !!d.current);
   return (
     <div className={cn('grid min-w-0 gap-1', compact && 'text-2xs')} data-live-summary={d.sid}>
       <div className="flex min-w-0 items-start gap-2">
@@ -116,6 +117,7 @@ export function AgentLiveSummary({ sid, name, compact = true }: { sid: string; n
     provider: session?.provider ?? p?.provider,
     modelLabel: session?.modelLabel ?? p?.modelLabel,
     state,
+    waitingTeammate: session?.waitingTeammate,
     stateSince: session?.stateSince ?? null,
     current: live?.current ?? null,
     step: p?.step,
