@@ -7,7 +7,13 @@ description: Show what every Dispatch agent is doing — state, time in state, E
 
 `<skill-dir>` is this file's folder. Reads only; nothing changes.
 
-## Steps
+## Managed work
+
+Ask the owning lead once for progress, a blocker, or success evidence via [dispatch-session](../dispatch-session/SKILL.md#route-managed-work). Use the lead’s report. If the owner is unknown, read the board to identify it. If delivery fails, give the user the specific blocker.
+
+## Standalone sessions and project-wide views
+
+Read the board for standalone sessions or when the user explicitly wants a project-wide board or usage view.
 
 1. Print the board: `<skill-dir>/scripts/status.sh "<project-root>"`. It reads `GET /api/state` and `GET /api/tasks` on the project's port.
    Done when: it prints the limits line, the sessions and the open tasks.

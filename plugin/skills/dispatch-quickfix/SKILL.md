@@ -1,11 +1,11 @@
 ---
 name: dispatch-quickfix
-description: Land a 1–3 file change fast in Dispatch's quickfix lane — one session, no issue, no reviewer, branch → check → PR → merge. Use for small UI moves, CSS, copy or test updates ("토스트 위치만 바꿔줘", "문구 고쳐줘", "빠른 수정"). Bigger or risky work goes to dispatch-team.
+description: Land a 1–3 file change fast in Dispatch's quickfix lane — one session, no issue, branch → check → review → merge. Use for small UI moves, CSS, copy or test updates ("토스트 위치만 바꿔줘", "문구 고쳐줘", "빠른 수정"). Bigger or risky work goes to dispatch-team.
 ---
 
 # Dispatch quickfix
 
-One session does the whole change. No GitHub issue, no plan gate, no reviewer, no web-guidance lookup. The PR is the only record.
+For managed work, send the change once to the owning lead. The lead assigns one worker to the quickfix and coordinates the checks and integration. Apply the [team rules](../dispatch-team/reference/rules.md) to a managed quickfix. The lane uses the PR as its record and skips a separate issue, plan gate and web-guidance lookup.
 
 ## Steps
 
@@ -17,9 +17,9 @@ One session does the whole change. No GitHub issue, no plan gate, no reviewer, n
    Done when: `git diff --stat <base>...` shows only the listed files.
 4. Run the typecheck and the one test closest to the change (one unit file or one e2e spec), not the full suite.
    Done when: both pass. Keep the real output for the PR.
-5. Push and open a PR against the integration branch. The body lists what changed, the check commands and their result.
+5. Push the branch. For managed work, hand it to the lead for the PR role. The PR targets the integration branch and lists what changed, the check commands and their result.
    Done when: `gh pr view --json url` prints the URL.
-6. Merge. In a team the lead merges the quickfix (`gh pr merge --merge`). Without a lead, the session that opened the PR merges it once the checks pass.
+6. Integrate through the project’s workflow. For managed work, the lead routes the reviewed candidate to the merge role.
    Done when: `gh pr view --json state` shows `MERGED`.
 
 ## When it grows

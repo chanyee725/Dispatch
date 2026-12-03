@@ -7,14 +7,24 @@ description: Run and steer single Dispatch agent sessions — start one Claude, 
 
 `<plugin-root>` is two levels above this file's folder. Every call goes through `<plugin-root>/scripts/api.sh [-C <project-root>] METHOD PATH [BODY]` (finds the port, adds `x-drawing: 1`). The server must run (`dispatch`). Full endpoint list: `../dispatch/reference/api.md`.
 
-## Steps
+## Route managed work
+
+Send a single request to the owning lead for teammate additions, pause, resume, stop, scope changes, progress and success checks. If the owner is unknown, look it up once. If there is no lead, use [dispatch-team](../dispatch-team/SKILL.md#route-managed-work) to get an owner and hand over the work.
+
+1. For an existing lead, send `POST /api/sessions/<lead-id>/message '{"text":"<current instruction>","messageId":"<stable-id>"}'`. Include the exact project and server URL, the current instruction, and the [API guide](../dispatch/reference/api.md).
+2. Treat HTTP 200 as accepted for delivery. The inbox is in memory and processes items in arrival order. It can defer delivery while the lead is busy or held. Pause and steering messages follow the same delivery order. The inbox has no per-message cancellation. A fresh message can release an inbox held after an interrupt or failure and let an older item run first. Reuse the same `messageId` on a transport retry. If the inbox is full or delivery is blocked, report the concrete failure and leave the work with the lead.
+3. Use the lead’s acknowledgment for the applied state and its report for the outcome. The lead applies the newest instruction it has received and keeps paused work paused until the user authorizes resuming. A parked task is separate from the inbox and resumes with a new lead only after manual resume.
+
+## Operate a standalone session
+
+Use these direct operations for standalone sessions. A lead uses its own controls for its teammates.
 
 1. Look first. `api.sh GET /api/state` → `sessions` (`id`, `name`, `role`, `provider`, `model`, `perm`, `status`, `state`, `pending`), `roles`, `models`, `providers`.
    Done when: you know the session id you act on, or that a new one is needed.
 2. Start a session (only when asked). `api.sh POST /api/sessions '{"worktree":true,"items":[{"role":"impl","task":"<one task>"}]}'`. Item fields: `role` (required, one of `roles`), `n`, `model`, `effort`, `perm` (`manual` · `acceptEdits` · `auto` · `plan`), `prompt`, `task`. Leave out `perm`: the role default is `auto`. Use `manual` only when the user asks for it. The provider must show `connected: true` in `providers`; a refusal names why (limit guard, provider).
    Done when: the reply lists the new session with `status` `starting` or `running`.
 3. Steer it.
-   - Message: `POST /api/sessions/<id>/message '{"text":"..."}'` (Codex only while `idle`).
+   - Message: `POST /api/sessions/<id>/message '{"text":"..."}'` (wait for the current response to finish for non-lead Codex and Gemini).
    - Stop the turn, keep the session: `POST /api/sessions/<id>/interrupt`.
    - End it: `POST /api/sessions/<id>/kill`. Remove it from the list (worktree too when clean): `POST /api/sessions/<id>/remove`. All finished ones: `POST /api/sessions/clear-done`.
    - Permission mode: `POST /api/sessions/<id>/perm '{"perm":"acceptEdits"}'`. Never looser than the user chose; there is no bypass mode.
@@ -30,8 +40,3 @@ description: Run and steer single Dispatch agent sessions — start one Claude, 
 - Act on sessions the user named or that you started; ask before killing or removing someone else's.
 - `kill` and `remove` cannot be undone; `remove` keeps the branch.
 - The live board of every session is `dispatch-status`.
-
-## Handing a project to a lead (main session)
-
-- Once a project is handed to a lead, the main session writes no code or analysis for it. A new request goes to that lead with `POST /api/sessions/<id>/message`; the main session only asks the user and relays the answers to the lead.
-- Every handoff message names the exact server URL (port and project name) and the API guide `plugin/skills/dispatch/reference/api.md`, so the lead never searches widely (`find /`).
