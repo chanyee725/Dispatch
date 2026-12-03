@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createApp } from "../../server/app.js";
 import { setup } from "../../server/dispatch/index.js";
 import { fakeCliBin, fakeSpawner, until } from "../fixtures/fake-cli/index.mjs";
@@ -151,6 +151,9 @@ test("resume restores the registered worktree on the original branch and SHA", a
 test("external Git restoration clears the persisted failure without sending another message", async t => {
   const f = await fixture(t);
   const s = await f.create();
+  git(s.cwd, "switch", "-qc", "fix/session-work");
+  writeFileSync(join(s.cwd, "tracked"), "externally restored staged work\n");
+  git(s.cwd, "add", "tracked");
   git(f.root, "worktree", "lock", s.cwd);
   renameSync(s.cwd, join(f.root, "displaced"));
   await f.send(s.id);
@@ -165,21 +168,24 @@ test("external Git restoration clears the persisted failure without sending anot
     if (value.id === s.id) events.push(value);
   });
   git(f.root, "worktree", "unlock", s.cwd);
-  git(f.root, "worktree", "add", "--force", s.cwd, s.branch);
+  renameSync(join(f.root, "displaced"), s.cwd);
+  assert.equal(git(s.cwd, "branch", "--show-current"), "fix/session-work");
   await until(() => events.some(value => value.state === "resting"), 6_000).catch(() => {});
   const state = await f.state(s.id);
   assert.equal(state.state, "resting");
   assert.equal(state.error, null);
   assert.ok(events.some(value => value.state === "resting"));
+  assert.equal(git(s.cwd, "diff", "--cached", "--name-only"), "tracked");
+  assert.equal(readFileSync(join(s.cwd, "tracked"), "utf8"), "externally restored staged work\n");
   await f.module().store.flush();
   assert.equal(f.saved(s.id).status, "idle");
   assert.equal(f.fake.calls().length, 1);
 });
 
-test("resume leaves a different branch registration and an occupied cwd alone", async t => {
+test("resume leaves a detached registration and an occupied cwd alone", async t => {
   const f = await fixture(t);
   const s = await f.create();
-  git(s.cwd, "switch", "-qc", "other");
+  git(s.cwd, "switch", "--detach");
   renameSync(s.cwd, join(f.root, "displaced"));
   await f.send(s.id);
   assert.equal((await f.failed(s.id)).error, CWD_ERROR);
@@ -227,6 +233,7 @@ test("a resume overlapping an external restoration keeps the newer CLI failure",
   assert.equal(f.saved(s.id).cwdMissing, undefined);
 });
 
+
 test("interrupt cancels a turn waiting on cwd recovery and allows a later resume", async t => {
   const f = await fixture(t);
   const s = await f.create();
@@ -245,4 +252,99 @@ test("interrupt cancels a turn waiting on cwd recovery and allows a later resume
 
   await f.send(s.id);
   await until(() => f.fake.calls().length === 2 && f.idle(s.id));
+});
+
+test("resume refuses an unmerged index without changing the conflict entries", async t => {
+  const f = await fixture(t);
+  const s = await f.create();
+  git(s.cwd, "switch", "-qc", "scratch-side");
+  writeFileSync(join(s.cwd, "tracked"), "side\n");
+  git(s.cwd, "commit", "-qam", "side");
+  git(s.cwd, "switch", "-q", s.branch);
+  writeFileSync(join(s.cwd, "tracked"), "session\n");
+  git(s.cwd, "commit", "-qam", "session");
+  const merge = spawnSync("git", ["-C", s.cwd, "merge", "scratch-side"], { encoding: "utf8" });
+  assert.equal(merge.status, 1);
+  const stages = git(s.cwd, "ls-files", "--unmerged");
+  assert.equal(stages.split("\n").length, 3);
+  const admin = git(s.cwd, "rev-parse", "--absolute-git-dir");
+  const index = readFileSync(join(admin, "index"));
+  const displaced = join(f.root, "displaced");
+  renameSync(s.cwd, displaced);
+
+  await f.send(s.id);
+  await until(() => !f.module().hub.rt(s.id).cwdRecovery);
+  assert.equal(f.module().hub.get(s.id).error, CWD_ERROR);
+  assert.equal(existsSync(s.cwd), false);
+  assert.equal(f.fake.calls().length, 1);
+  assert.deepEqual(readFileSync(join(admin, "index")), index);
+
+  renameSync(displaced, s.cwd);
+  assert.equal(git(s.cwd, "ls-files", "--unmerged"), stages);
+});
+
+test("resume preserves a registered switched branch and its staged changes", async t => {
+  const f = await fixture(t);
+  const s = await f.create();
+  git(s.cwd, "switch", "-qc", "fix/session-work");
+  writeFileSync(join(s.cwd, "tracked"), "switched commit\n");
+  git(s.cwd, "commit", "-qam", "switched commit");
+  const sha = git(s.cwd, "rev-parse", "HEAD");
+  writeFileSync(join(s.cwd, "tracked"), "switched staged\n");
+  git(s.cwd, "add", "tracked");
+  renameSync(s.cwd, join(f.root, "displaced"));
+
+  await f.send(s.id);
+  await until(() => !f.module().hub.rt(s.id).cwdRecovery);
+  assert.equal(f.module().hub.get(s.id).error, null);
+  await until(() => f.fake.calls().length === 2 && f.idle(s.id));
+  assert.equal(git(s.cwd, "branch", "--show-current"), "fix/session-work");
+  assert.equal(git(s.cwd, "rev-parse", "HEAD"), sha);
+  assert.equal(git(s.cwd, "diff", "--cached", "--name-only"), "tracked");
+  assert.equal(readFileSync(join(s.cwd, "tracked"), "utf8"), "switched staged\n");
+});
+
+for (const loss of ["parent directory", "Git registration"]) {
+  test(`resume restores a missing worktree after losing its ${loss}`, async t => {
+    const f = await fixture(t);
+    const s = await f.create();
+    writeFileSync(join(s.cwd, "tracked"), "session commit\n");
+    git(s.cwd, "commit", "-qam", "session commit");
+    const sha = git(s.cwd, "rev-parse", "HEAD");
+    renameSync(s.cwd, join(f.root, "displaced"));
+    if (loss === "parent directory") rmSync(dirname(s.cwd), { recursive: true });
+    else {
+      git(f.root, "worktree", "prune", "--expire=now");
+      assert.ok(!git(f.root, "worktree", "list", "--porcelain").includes(s.cwd));
+    }
+
+    await f.send(s.id);
+    await until(() => !f.module().hub.rt(s.id).cwdRecovery);
+    assert.equal(f.module().hub.get(s.id).error, null);
+    await until(() => f.fake.calls().length === 2 && f.idle(s.id));
+    assert.equal(git(s.cwd, "branch", "--show-current"), s.branch);
+    assert.equal(git(s.cwd, "rev-parse", "HEAD"), sha);
+    assert.equal(readFileSync(join(s.cwd, "tracked"), "utf8"), "session commit\n");
+  });
+}
+
+test("resume will not recreate a pruned worktree whose branch is in use or gone", async t => {
+  const f = await fixture(t);
+  const s = await f.create();
+  renameSync(s.cwd, join(f.root, "displaced"));
+  git(f.root, "worktree", "prune", "--expire=now");
+  git(f.root, "switch", "-q", s.branch);
+
+  await f.send(s.id);
+  assert.equal((await f.failed(s.id)).error, CWD_ERROR);
+  assert.equal(existsSync(s.cwd), false);
+  assert.equal(git(f.root, "branch", "--show-current"), s.branch);
+
+  git(f.root, "switch", "-q", "develop");
+  git(f.root, "branch", "-d", s.branch);
+  await f.send(s.id);
+  await until(() => !f.module().hub.rt(s.id).cwdRecovery);
+  assert.equal(f.module().hub.get(s.id).error, CWD_ERROR);
+  assert.equal(existsSync(s.cwd), false);
+  assert.equal(f.fake.calls().length, 1);
 });
