@@ -16,6 +16,11 @@ const DISPATCH_HEADERS = {
   'x-dispatch-instance': '',
   'x-dispatch-source-instance': '',
 };
+const LOGIN_URL = 'https://login.example.invalid/fixture';
+const PROVIDER_FIXTURE = {
+  installed: true, connected: true, busy: true, url: LOGIN_URL,
+  method: 'fixture-method', error: 'fixture-error', store: 'fixture-store',
+};
 const BOARD_WRITE = '/api/sessions/clear-done';
 
 async function fixture(t) {
@@ -35,7 +40,7 @@ async function fixture(t) {
   await mkdir(publicDir);
   await writeFile(join(publicDir, 'index.html'), '<!doctype html>');
 
-  return async function start(name, { port = 0, identity, register = true } = {}) {
+  return async function start(name, { port = 0, identity, register = true, providerStatus } = {}) {
     // Use only the existing built-in registry paths, under this test's HOME.
     const root = join(home, name === 'Dispatch' ? 'personal' : 'ws/physical-ai', name);
     const workspaceDir = join(root, '.dispatch');
@@ -56,6 +61,8 @@ async function fixture(t) {
         const mod = await dispatch.setup(ctx, {
           limitsFile: join(home, 'limits.json'),
           userDefaults: new UserDefaults(null),
+          issues: async () => ({ ok: true, issues: [] }),
+          ...(providerStatus && { providerStatus }),
           spawnCli: () => assert.fail('No agent CLI should start'),
         });
         if (identity !== undefined) {
@@ -300,6 +307,110 @@ test('cross-origin SSE requires actual identity headers and carries only board e
     assert.doesNotMatch(stream, /user-defaults/);
   } finally {
     await reader.cancel();
+  }
+});
+
+async function snapshotOf(service, headers) {
+  const response = await service.request('/api/state', { headers });
+  assert.equal(response.status, 200);
+  return response.json();
+}
+
+async function openStream(service, headers) {
+  const response = await service.request('/api/events', { headers, signal: AbortSignal.timeout(5_000) });
+  assert.equal(response.status, 200);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  return {
+    async read() {
+      while (!buffer.includes('\n\n')) {
+        const { value, done } = await reader.read();
+        if (done) return null;
+        buffer += decoder.decode(value, { stream: true });
+      }
+      const boundary = buffer.indexOf('\n\n');
+      const frame = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      if (frame.startsWith(':')) return { event: frame };
+      const [event, data] = frame.split('\n');
+      return { event: event.slice(7), data: JSON.parse(data.slice(6)) };
+    },
+    close: () => reader.cancel(),
+  };
+}
+
+async function readThrough(stream, event) {
+  const frames = [];
+  while (frames.at(-1)?.event !== event) {
+    const frame = await stream.read();
+    assert.ok(frame, `stream closed before ${event}`);
+    frames.push(frame);
+  }
+  return frames;
+}
+
+test('remote HTTP and SSE snapshots only expose board data while local clients keep the full contract', async t => {
+  const start = await fixture(t);
+  const source = await start('Dispatch');
+  const target = await start('sim-client', { providerStatus: async () => ({ gemini: PROVIDER_FIXTURE }) });
+  const d = target.app.ctx.modules.dispatch;
+  const headers = await connection(source, target);
+  d.setEnabled('gemini', true);
+  await d.refreshProviders();
+  await d.updateSettings({
+    guard: { five: 0.8, fable: 0.75, openai: { five: 0.7 } },
+    team: { rotateLead: 20 },
+    alerts: { workStartNotifications: true },
+  });
+
+  const localHeaders = { origin: target.base };
+  const local = await snapshotOf(target, localHeaders);
+  assert.ok(local.providers.gemini.url === LOGIN_URL);
+  assert.equal(local.settings.team.rotateLead, 20);
+  assert.equal(local.settings.workStartNotifications, true);
+  assert.ok(local.project.path);
+  assert.equal(local.settings.guard.openai.five, 0.7);
+  assert.ok(local.limits.openai && local.limits.gemini);
+
+  const expectedProvider = { gemini: { connected: true } };
+  const expectedSettings = { guard: { enabled: true, five: 0.8, seven: 0.85 } };
+  const fields = ['limits', 'models', 'perms', 'project', 'providers', 'roles', 'sessions', 'settings', 'tasks', 'tickets'];
+  function checkRemote(state) {
+    assert.deepEqual(Object.keys(state).sort(), fields);
+    assert.ok(JSON.stringify(state.providers) === JSON.stringify(expectedProvider), 'remote provider data must contain only model availability');
+    assert.deepEqual(state.project, { name: 'sim-client' });
+    assert.deepEqual(state.settings, expectedSettings);
+    assert.deepEqual(Object.keys(state.limits).sort(), ['fable', 'fableReset', 'five', 'fiveReset', 'seven', 'sevenReset']);
+    for (const key of ['models', 'perms', 'roles', 'sessions', 'tasks', 'tickets']) assert.deepEqual(state[key], local[key]);
+  }
+
+  const remote = await openStream(target, headers);
+  const sameOrigin = await openStream(target, localHeaders);
+  try {
+    await t.test('HTTP state', async () => checkRemote(await snapshotOf(target, headers)));
+    const initial = (await readThrough(remote, 'snapshot')).at(-1);
+    await t.test('initial SSE snapshot', () => checkRemote(initial.data));
+    assert.deepEqual((await readThrough(sameOrigin, 'snapshot')).at(-1).data, local);
+    const broadcast = target.app.ctx.hub.broadcast;
+    broadcast('snapshot', local);
+    broadcast('providers', local.providers);
+    broadcast('settings', local.settings);
+    broadcast('limits', { ...local.limits, private: true });
+    broadcast('tasks', []);
+    const remoteFrames = await readThrough(remote, 'tasks');
+    const localFrames = await readThrough(sameOrigin, 'tasks');
+    assert.deepEqual(remoteFrames.map(frame => frame.event), ['snapshot', 'providers', 'settings', 'limits', 'tasks']);
+    const [snapshot, providers, settings, limits] = remoteFrames.map(frame => frame.data);
+    await t.test('broadcast SSE data', () => {
+      assert.ok(JSON.stringify(providers) === JSON.stringify(expectedProvider), 'remote provider event must contain only model availability');
+      checkRemote(snapshot);
+      assert.deepEqual(settings, expectedSettings);
+      assert.deepEqual(limits, snapshot.limits);
+    });
+    assert.deepEqual(localFrames.slice(0, 4).map(frame => frame.data), [local, local.providers, local.settings, { ...local.limits, private: true }]);
+  } finally {
+    await Promise.all([remote.close(), sameOrigin.close()]);
   }
 });
 

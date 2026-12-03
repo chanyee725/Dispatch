@@ -129,10 +129,10 @@ export function adapt([method, path, fn, opts]) {
   return {
     method,
     path,
-    async handler(req, res, _ctx, match, url) {
+    async handler(req, res, _ctx, match, url, remote) {
       try {
         const body = method === "GET" ? {} : await readBody(req, opts?.maxBody);
-        send(res, 200, await fn(match.slice(1), body ?? {}, url));
+        send(res, 200, await fn(match.slice(1), body ?? {}, url, remote));
       } catch (e) {
         if (!res.headersSent) send(res, e.status || 400, {
           error: e.message,
@@ -159,7 +159,7 @@ export function routeTable(d) {
     return s;
   };
   return [
-    ["GET", /^\/api\/state$/, async () => d.snapshot()],
+    ["GET", /^\/api\/state$/, async (_, __, ___, remote) => d.snapshot(remote)],
     ["GET", /^\/api\/usage$/, async (_, __, url) => {
       // ?folder=<path>: cost and tokens of that project's sessions (the daily chart stays account-wide, see usage()).
       const p = url?.searchParams.get("folder");

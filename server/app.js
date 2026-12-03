@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHub } from './events.js';
-import { HUB_EVENTS } from './dispatch/index.js';
+import { remoteBoardEvent } from './dispatch/index.js';
 import { isRemoteBoardRoute } from './dispatch/routes.js';
 import { isInstanceId } from './dispatch/service-projects.js';
 import { serveStatic } from './static.js';
@@ -15,7 +15,8 @@ const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 /**
  * Feature module contract (see server/modules.js):
  *   export async function setup(ctx) -> { routes?: Route[], close?: () => any }
- *   Route = { method: 'GET', path: '/api/x' | RegExp, handler(req, res, ctx, match, url) }
+ *   Route = { method: 'GET', path: '/api/x' | RegExp, handler(req, res, ctx, match, url, remote) }
+ *   remote is true after the cross-origin project gate passes.
  *   match is the RegExp match (or [pathname] for a string path); url is the parsed URL.
  * Modules are closed in reverse setup order.
  * A module may also return listening(): run once the server listens (ctx.port is known then).
@@ -40,7 +41,6 @@ const BROWSER_HEADERS = new Set([
   'accept', 'accept-encoding', 'accept-language', 'cache-control', 'connection', 'content-length',
   'dnt', 'host', 'origin', 'pragma', 'priority', 'referer', 'user-agent',
 ]);
-const REMOTE_BOARD_EVENTS = new Set([...HUB_EVENTS, 'snapshot', 'settings', 'models', 'providers']);
 
 function isCrossOrigin(headers) {
   if (headers.origin !== undefined) return headers.origin !== `http://${headers.host}`;
@@ -121,7 +121,7 @@ export async function createApp(opts = {}, { publicDir = PUBLIC_DIR, moduleList 
   const base = [
     {
       method: 'GET', path: '/api/events',
-      handler: (req, res) => hub.attach(req, res, isCrossOrigin(req.headers) ? REMOTE_BOARD_EVENTS : null),
+      handler: (req, res, _ctx, _match, _url, remote) => hub.attach(req, res, remote ? remoteBoardEvent : null),
     },
     // Folder name only, never the full path.
     {
@@ -248,7 +248,8 @@ export async function createApp(opts = {}, { publicDir = PUBLIC_DIR, moduleList 
         res.setHeader('Vary', req.method === 'OPTIONS'
           ? 'Origin, Access-Control-Request-Method, Access-Control-Request-Headers'
           : 'Origin');
-        if (isCrossOrigin(req.headers)) {
+        const remote = isCrossOrigin(req.headers);
+        if (remote) {
           if (!(await authorizeProjectConnection(req, res, url, ctx.modules.dispatch))) {
             return sendJson(res, 403, { error: 'forbidden' });
           }
@@ -264,7 +265,7 @@ export async function createApp(opts = {}, { publicDir = PUBLIC_DIR, moduleList 
         for (const r of [...base, ...active.routes]) {
           if (r.method !== req.method) continue;
           const match = r.path instanceof RegExp ? url.pathname.match(r.path) : r.path === url.pathname ? [url.pathname] : null;
-          if (match) return await r.handler(req, res, ctx, match, url);
+          if (match) return await r.handler(req, res, ctx, match, url, remote);
         }
         return sendJson(res, 404, { error: 'not found' });
       }
