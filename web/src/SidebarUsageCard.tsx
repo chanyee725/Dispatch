@@ -1,21 +1,17 @@
 // Usage card for a sidebar model row (E548, #698): hovering or keyboard-focusing a provider row shows that provider's
 // usage limits. Claude: 5시간, 주간, Fable 주간; OpenAI Codex: the windows its CLI reports; Gemini: the windows agy's
-// /usage reports (#878), else whether its quota was hit. Each window shows the percent used, when it resets and the block threshold from 설정 > 사용 한도 (#676).
-// Data comes from useUsage (the same /api/limits + providers read as the home dashboard), and the thresholds from
-// GET /api/state settings plus the `settings` event, both read only while the card is open. Numbers only: no account,
-// email or token is read or kept.
+// /usage reports (#878), else whether its quota was hit. Each window shows the percent used, when it resets.
+// Data comes from useUsage (the same /api/limits + providers read as the home dashboard).
 //
 // The card is supplemental (the row's click opens 모델 연결, where the same numbers live), so it is a tooltip:
 // role="tooltip", described by the row while open, never focused, closed by Esc, by leaving the row and the card,
 // and by blur (WCAG 1.4.13: dismissible, hoverable, persistent). It sits in the top layer (popover="manual") beside
 // the row, placed from the row's box so it never covers it.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { api, type DispatchSettings } from './api';
 import { Meter } from './dispatch/parts';
-import { pct, until } from './dispatch/lib/format.ts';
+import { pct } from './dispatch/lib/format.ts';
 import { UNKNOWN_USAGE, useUsage } from './lib/usage';
-import { events } from './lib/events';
-import { lastValue } from './lib/lastValue';
+import { dateTimeLabel } from './lib/when';
 import type { ProviderMeta } from './modelConnect';
 import { cardRows, type CardRow } from './lib/usageCardRows';
 import type { UsageGroup } from './settings/model';
@@ -24,35 +20,6 @@ import type { UsageGroup } from './settings/model';
 const OPEN_MS = 250;
 const CLOSE_MS = 150;
 const GAP = 8;
-
-const keptSettings = lastValue<DispatchSettings>();
-const settingsOf = () => {
-  const s = keptSettings.get();
-  return s === 'failed' ? null : s;
-};
-
-/** Saved guard settings, read while the card is open and followed through the `settings` event; the card starts from
- *  the last read (#705) so the thresholds do not pop in on every hover. */
-function useGuardSettings(): DispatchSettings | null {
-  const [settings, setSettings] = useState<DispatchSettings | null>(settingsOf);
-  useEffect(() => {
-    let live = true;
-    const keep = (s: DispatchSettings) => {
-      keptSettings.put(s);
-      if (live) setSettings(s);
-    };
-    api.dispatchState().then(
-      (s) => s.settings && keep(s.settings),
-      () => {},
-    );
-    const off = events.subscribeJson<DispatchSettings>('settings', (s) => s?.guard && keep(s));
-    return () => {
-      live = false;
-      off();
-    };
-  }, []);
-  return settings;
-}
 
 /**
  * Open state for a row's card. Pointer hover (mouse or pen, not touch) opens it after OPEN_MS; keyboard focus
@@ -111,7 +78,6 @@ function place(row: DOMRect, card: { width: number; height: number }, vw: number
 export function SidebarUsageCard({ id, meta, anchor, statusText }: { id: string; meta: ProviderMeta; anchor: RefObject<HTMLElement | null>; statusText: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const usage = useUsage();
-  const settings = useGuardSettings();
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
   // Top layer where the Popover API exists, so the sidebar's overflow and the shell's stacking never clip it.
@@ -147,10 +113,10 @@ export function SidebarUsageCard({ id, meta, anchor, statusText }: { id: string;
       window.removeEventListener('resize', measure);
       window.removeEventListener('scroll', measure, { capture: true });
     };
-  }, [anchor, usage, settings]);
+  }, [anchor, usage]);
 
   const group = Array.isArray(usage) ? usage.find((g) => g.id === id) : undefined;
-  const rows = cardRows(id, group, settings);
+  const rows = cardRows(id, group, null);
   return (
     <div
       ref={ref}
@@ -177,22 +143,25 @@ function CardBody({ usage, group, rows, name, statusText }: { usage: ReturnType<
   if (usage === 'failed') return <p className={note}>사용량을 불러오지 못했어요.</p>;
   if (!group) return <p className={note}>{statusText}. 연결하면 사용량이 보여요.</p>;
   if (rows.length === 0) {
-    if (group.reached != null)
-      return <p className={note}>{group.reached ? `한도에 닿았어요.${group.reset ? ` ${until(group.reset)} 뒤 풀려요.` : ''}` : '한도에 닿지 않았어요.'}</p>;
+    if (group.reached != null) {
+      if (!group.reached) return <p className={note}>한도에 닿지 않았어요.</p>;
+      if (group.reset != null && group.reset <= Date.now()) return <p className={note}>초기화 전 정보예요.</p>;
+      return <p className={note}>한도에 닿았어요.{group.reset ? ` · ${dateTimeLabel(group.reset)} 초기화` : ''}</p>;
+    }
     const { id } = group;
     return <p className={note}>{id === 'openai' || id === 'gemini' ? UNKNOWN_USAGE[id] : '아직 사용량 정보가 없어요.'}</p>;
   }
   return (
     <ul className="flex flex-col gap-2.5">
       {rows.map((r, i) => {
-        const expired = group.id !== 'claude' && r.reset != null && r.reset <= Date.now();
+        const expired = r.reset != null && r.reset <= Date.now();
         return (
           <li key={i} className="grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1 text-sm">
             <span>{r.label}</span>
             <span className="tabular-nums">{pct(r.used)}</span>
             <Meter value={r.used} label={`${name} ${r.label} ${pct(r.used)}`} className="col-span-2" />
             <span className={`col-span-2 ${note}`}>
-              {[expired ? '초기화 전 숫자예요' : r.used == null ? '아직 정보가 없어요' : r.reset ? `${until(r.reset)} 뒤 풀려요` : null, r.limit != null ? `${r.limit}%에서 멈춰요` : null].filter(Boolean).join(' · ')}
+              {expired ? '초기화 전 숫자예요' : r.reset ? `${dateTimeLabel(r.reset)} 초기화` : r.used == null ? '아직 정보가 없어요' : '초기화 시각을 몰라요'}
             </span>
           </li>
         );
