@@ -194,7 +194,7 @@ export class Hub extends EventEmitter {
     for (const s of this.burn.due(this.sessions)) this.emit("session", this.publicSession(s));
   }
 
-  touch(s, patch = {}) {
+  touch(s, patch = {}, options) {
     // Classify the final question only on a status transition. Codex/Gemini can touch idle again
     // after endTurn() clears lastText. The second touch must preserve the wait.
     if (patch.status && patch.status !== s.status && !("asksUser" in patch)) {
@@ -229,7 +229,7 @@ export class Hub extends EventEmitter {
     if (patch.status === "error" && prev !== "error") this.noticeError(s);
     if (s.stuck && patch.status) this.refreshStuck(s, Date.now(), false);
     this.store.save();
-    this.emit("session", this.publicSession(s));
+    this.emit("session", this.publicSession(s), options);
     // A teammate starts or finishes a turn independently of the idle lead.
     if (workingStatus(prev) !== workingStatus(s.status) || (firstUpdate && workingStatus(s.status))) {
       const lead = s.parent && this.get(s.parent);
@@ -1144,7 +1144,10 @@ export class Hub extends EventEmitter {
       r.leadInboxHeld = true;
       r.leadInboxResume = false;
     }
-    if (pause && s.provider === "claude") r.pauseInterrupted = true;
+    if (s.provider === "claude") {
+      r.claudeInterrupted = true;
+      if (pause) r.pauseInterrupted = true;
+    }
     this.handoffOnInterrupt(s);
     if (r.agyTurn) r.agyTurn.ended = true; // agy: the [중단] note is this turn's only report
     if (s.provider === "claude") {
@@ -1169,7 +1172,7 @@ export class Hub extends EventEmitter {
     this.queueLeadReport(s, report);
   }
 
-  kill(id) {
+  kill(id, { sessionCleanup = false } = {}) {
     const s = this.get(id), r = this.live.get(id);
     if (!s) return;
     s._killed = true;
@@ -1179,14 +1182,14 @@ export class Hub extends EventEmitter {
     }
     r?.proc?.kill("SIGTERM");
     r?.perms.clear();
-    this.touch(s, { status: "done" });
+    this.touch(s, { status: "done" }, { sessionCleanup });
   }
 
   remove(id, { strict = false, info, keepWorktree = false, preserveUsageTickets = false, parked = false } = {}) {
     if (!parked) this.assertTeamNotParking(id);
     const gone = this.get(id);
     this.cancelAutoRemove(id);
-    this.kill(id);
+    this.kill(id, { sessionCleanup: strict || parked || this.live.get(id)?.replacing });
     if (gone?.canSpawn && this.tasks.some(t => t.lead === id && t.stage !== "done")) {
       (this.store.data.parkLeads ||= {})[id] = {
         settings: leadSettings(gone), commonPrompt: gone.commonPrompt, branch: gone.branch, folder: gone.folder,

@@ -149,7 +149,12 @@ export function routeTable(d) {
     ["GET", /^\/api\/projects$/, async () => ({ projects: await d.projects() })],
     ["GET", /^\/api\/service-projects$/, async () => ({ projects: await d.serviceProjects() })],
     ["POST", /^\/api\/settings$/, async (_, b) => {
-      if (b.osNotifications !== undefined && typeof b.osNotifications !== "boolean") throw fail(400, "알림 설정이 올바르지 않아요");
+      const alertPatch = {};
+      for (const key of ["osNotifications", "workStartNotifications", "workEndNotifications"]) {
+        if (b[key] === undefined) continue;
+        if (typeof b[key] !== "boolean") throw fail(400, "알림 설정이 올바르지 않아요");
+        alertPatch[key] = b[key];
+      }
       const before = { guard: store.data.settings.guard, team: store.data.settings.team };
       if (b.guard) store.data.settings.guard = patchGuard(store.data.settings.guard, b.guard);
       if (b.team) patchTeam(store, b.team, { roles: ROLES, models });
@@ -161,10 +166,11 @@ export function routeTable(d) {
         Object.assign(store.data.settings, before);
         throw e;
       }
-      if (b.osNotifications !== undefined) store.data.settings.osNotifications = b.osNotifications;
+      Object.assign(store.data.settings, alertPatch);
       store.save();
       const settings = { ...store.data.settings, team: teamSettings(store) };
-      broadcast("settings", settings, { baseline: b.osNotifications !== undefined && Object.keys(b).length === 1 });
+      const alertCount = Object.keys(alertPatch).length;
+      broadcast("settings", settings, { baseline: alertCount > 0 && alertCount === Object.keys(b).length });
       if (b.team) hub.leadCleanup.settingsChanged();
       // Role default models live in the snapshot's roles, so a model change re-sends the snapshot.
       if (b.team?.roleModels) broadcast("snapshot", await d.snapshot());

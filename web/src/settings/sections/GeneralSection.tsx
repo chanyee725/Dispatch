@@ -2,7 +2,9 @@
 // defaults from ~/.dispatch/drawing.json (UserDefaultsForm, #724) and the answer
 // style switch (a team setting, saved through POST /api/settings `team`; read-only with Dispatch off, #620).
 import { useId, useState } from 'react';
-import { api, useDispatch } from '../../dispatch/store';
+import { Switch } from '../../components/ui/switch';
+import { api, apply, getState, useDispatch } from '../../dispatch/store';
+import type { Settings } from '../../../../shared/dispatch/types';
 import { turnAlertsOff, turnAlertsOn, useAlertStatus } from '../../dispatch/lib/notify';
 import { cn } from '../../lib/utils';
 import { TOAST_CATEGORIES } from '../../activity/appEvents';
@@ -22,16 +24,61 @@ const ALERT_NOTE = {
   on: '',
 } as const;
 
+type NotificationSettingKey = 'osNotifications' | 'workStartNotifications' | 'workEndNotifications';
+
+function NotificationSetting({ setting, label, hint, ready }: {
+  setting: NotificationSettingKey;
+  label: string;
+  hint: string;
+  ready: boolean;
+}) {
+  const id = useId();
+  const hintId = useId();
+  const saved = useDispatch((s) => s.settings[setting]);
+  const [pending, setPending] = useState<boolean | null>(null);
+  const [note, setNote] = useState<{ text: string; bad?: boolean }>({ text: '' });
+
+  const save = async (checked: boolean) => {
+    setPending(checked);
+    setNote({ text: '' });
+    try {
+      const confirmed = await api<Settings>('POST', '/api/settings', { [setting]: checked });
+      apply('settings', { ...getState().settings, [setting]: confirmed[setting] });
+      setNote({ text: '저장했어요.' });
+    } catch {
+      setNote({ text: '알림 설정을 저장하지 못했어요.', bad: true });
+    } finally {
+      setPending(null);
+    }
+  };
+
+  return (
+    <div className={cn('settings-row', !ready && 'opacity-60')}>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <label htmlFor={id} className="text-sm font-medium">{label}</label>
+        <span id={hintId} className="text-xs text-muted-foreground">{hint}</span>
+        <span role="status" className={cn('text-xs', note.bad ? 'text-destructive' : 'text-muted-foreground')}>
+          {note.text}
+        </span>
+      </div>
+      <Switch
+        id={id}
+        className="h-5 w-9 border-0 p-0.5 shadow-none data-[state=unchecked]:bg-line-strong dark:data-[state=unchecked]:bg-line-strong [&>span[data-state=checked]]:translate-x-full [&>span[data-state=unchecked]]:bg-card"
+        aria-describedby={hintId}
+        checked={pending ?? (saved ?? (setting === 'osNotifications'))}
+        disabled={!ready || pending !== null}
+        onCheckedChange={(checked) => void save(checked)}
+      />
+    </div>
+  );
+}
+
 export default function GeneralSection() {
   const { load, retry } = useSettingsLoad();
   const alerts = useAlertStatus();
   const toastOff = useToastOff();
   const toastHint = useId();
   const alertsHint = useId();
-  const osHint = useId();
-  const osSaved = useDispatch((s) => s.settings.osNotifications) !== false;
-  const [osPending, setOsPending] = useState<boolean | null>(null);
-  const [osNote, setOsNote] = useState({ text: '', bad: false });
   const replyHint = useId();
   const offId = useId();
   const saved = useDispatch((s) => s.settings.team.replyStyle) !== false;
@@ -52,19 +99,6 @@ export default function GeneralSection() {
       setNote({ text: err instanceof Error ? err.message : '저장하지 못했어요.', bad: true });
     } finally {
       setPending(null);
-    }
-  };
-
-  const setOsAlerts = async (checked: boolean) => {
-    setOsPending(checked);
-    setOsNote({ text: '', bad: false });
-    try {
-      await api('POST', '/api/settings', { osNotifications: checked });
-      setOsNote({ text: '저장했어요.', bad: false });
-    } catch {
-      setOsNote({ text: '알림 설정을 저장하지 못했어요.', bad: true });
-    } finally {
-      setOsPending(null);
     }
   };
 
@@ -93,27 +127,27 @@ export default function GeneralSection() {
           />
         </div>
       </div>
-      <div className={cn('settings-row', !ready && 'opacity-60')}>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <label htmlFor="settings-os-alerts" className="text-sm font-medium">운영체제 알림 받기</label>
-          <span id={osHint} className="text-xs text-muted-foreground">
-            브라우저에 표시되지 않은 알림은 Dispatch 서버를 실행하는 컴퓨터에 보내요. 탭을 닫아도 받을 수 있어요.
-          </span>
-          <span role="status" className={cn('text-xs', osNote.bad ? 'text-destructive' : 'text-muted-foreground')}>
-            {osNote.text}
-          </span>
-        </div>
-        <input
-          id="settings-os-alerts"
-          type="checkbox"
-          role="switch"
-          {...({ switch: '' } as object)}
-          aria-describedby={osHint}
-          checked={osPending ?? osSaved}
-          disabled={!ready || osPending !== null}
-          onChange={(e) => void setOsAlerts(e.target.checked)}
+      <NotificationSetting
+        setting="osNotifications"
+        label="운영체제 알림 받기"
+        hint="브라우저에 표시되지 않은 알림은 Dispatch 서버를 실행하는 컴퓨터에 보내요. 탭을 닫아도 받을 수 있어요."
+        ready={ready}
+      />
+      <fieldset className="flex flex-col">
+        <legend className="pb-2 text-sm font-medium">작업 알림</legend>
+        <NotificationSetting
+          setting="workStartNotifications"
+          label="작업 시작 알림"
+          hint="세션이나 작업이 시작되면 브라우저 또는 운영체제에서 알려 줘요."
+          ready={ready}
         />
-      </div>
+        <NotificationSetting
+          setting="workEndNotifications"
+          label="작업 종료 알림"
+          hint="세션이나 작업이 끝나면 브라우저 또는 운영체제에서 알려 줘요."
+          ready={ready}
+        />
+      </fieldset>
       <fieldset className="flex flex-col" aria-describedby={toastHint} data-testid="settings-toast-categories">
         <legend className="text-sm font-medium">브라우저 알림 종류</legend>
         <span id={toastHint} className="pt-1 pb-2 text-xs text-muted-foreground">

@@ -187,7 +187,13 @@ export interface TeamSettings {
   autoRemoveGraceSec?: number;
   roleModels: Record<string, string>;
 }
-export interface Settings { osNotifications?: boolean; guard: { enabled: boolean; five: number; seven: number }; team: TeamSettings }
+export interface Settings {
+  osNotifications?: boolean;
+  workStartNotifications?: boolean;
+  workEndNotifications?: boolean;
+  guard: { enabled: boolean; five: number; seven: number };
+  team: TeamSettings;
+}
 
 export interface Project { name: string; path: string; branch: string | null }
 

@@ -48,7 +48,7 @@ export class Store {
     this.root = root;
     this.layout = layout;
     this.file = layout.stateFile;
-    this.data = { seq: 0, sessions: {}, daily: {}, settings: { osNotifications: true, guard: { enabled: true, five: 0.9, seven: 0.85 }, enabled: { claude: false, openai: false, gemini: false } } };
+    this.data = { seq: 0, sessions: {}, daily: {}, settings: { osNotifications: true, workStartNotifications: false, workEndNotifications: false, guard: { enabled: true, five: 0.9, seven: 0.85 }, enabled: { claude: false, openai: false, gemini: false } } };
     this.timer = null;
     this.closed = false;
     this.writing = Promise.resolve();

@@ -35,6 +35,7 @@ function trackSession(s) {
   const { id, name, role, parent, status, state, startedAt, updatedAt, stateSince, attention, stall, stuck, interrupted } = s;
   return {
     id, name, role, parent, status, state, startedAt, updatedAt, stateSince, attention, stall, stuck, interrupted,
+    turns: s.turns ?? 0,
     folder: s.folder ?? null,
     task: notificationLabel(s.task),
     pending: { length: s.pending.length },
@@ -45,7 +46,7 @@ function trackSession(s) {
 
 export function createNotificationSource({
   sessions: initialSessions, providers: initialProviders,
-  projectName, tasks, taskOwner = () => null, limits, guard, publish, now = Date.now,
+  projectName, tasks, taskOwner = () => null, limits, guard, preferences = () => ({}), publish, now = Date.now,
 }) {
   const project = notificationLabel(projectName) || 'Dispatch';
   const sessions = new Map(initialSessions.map((s) => [s.id, trackSession(s)]));
@@ -97,6 +98,8 @@ export function createNotificationSource({
   }
 
   function appAlert(event) {
+    if (event.type === 'session-started' && preferences().workStartNotifications !== true) return;
+    if (event.type === 'session-ended' && preferences().workEndNotifications !== true) return;
     const body = event.type === 'pr' && Number.isSafeInteger(event.number) && Object.hasOwn(PR_BODY, event.state)
       ? `PR #${event.number} ${PR_BODY[event.state]}`
       : APP_BODY[event.type]?.(event);
@@ -111,21 +114,38 @@ export function createNotificationSource({
 
   return {
     checkAttention,
-    observe(type, data, { baseline = false } = {}) {
+    observe(type, data, { baseline = false, turnCompleted = false, sessionCleanup = false } = {}) {
       const at = now();
       switch (type) {
         case 'session': {
           const next = trackSession(data);
           const previous = sessions.get(next.id);
-          const changes = sessionEvents(previous, next, at);
+          // A provider can publish its clean result after an idle process update.
+          const justCompleted = turnCompleted && previous && next.status === 'idle' &&
+            next.turns > previous.turns && !next.ask && !next.pending.length;
+          next.completedTurn = next.status === 'idle' && (justCompleted || previous?.completedTurn);
           sessions.set(next.id, next);
+          if (baseline) break;
+          const changes = sessionEvents(previous, next, at);
           const failed = changes.some((e) => e.type === 'session-error');
           const combined = checkAttention(at, failed ? next.id : undefined);
-          for (const e of changes) if (!combined || e.type !== 'session-error') appAlert(e);
+          for (const e of changes) {
+            if (e.type === 'session-error' && combined) continue;
+            // Stopping or removing a session can follow the same turn that already finished.
+            if (e.type === 'session-ended' && (sessionCleanup || previous?.completedTurn || previous?.status === 'error')) continue;
+            appAlert(e);
+          }
           // New sessions already get a creation alert. A permission wait or automatic resume continues the same work.
-          if (!baseline && !previous?.interrupted && (previous?.status === 'idle' || previous?.status === 'error') && next.status === 'running') {
+          const { workStartNotifications, workEndNotifications } = preferences();
+          if (workStartNotifications === true && !previous?.interrupted &&
+              (previous?.status === 'idle' || previous?.status === 'error') && next.status === 'running') {
             publish(`work-start:${next.id}:${++occurrence}`, {
               ...startCopy(ACTIVITY_BODY.start, next), background: 'activity', sessionId: next.id,
+            });
+          }
+          if (workEndNotifications === true && justCompleted) {
+            publish(`work-finish:${next.id}:${++occurrence}`, {
+              title: '에이전트 활동', body: ACTIVITY_BODY.finish, background: 'activity', sessionId: next.id,
             });
           }
           break;
@@ -151,6 +171,8 @@ export function createNotificationSource({
           break;
         case 'activity': {
           if (!isActivityEvent(data) || !Object.hasOwn(ACTIVITY_BODY, data.kind)) break;
+          if (data.kind === 'start' && preferences().workStartNotifications !== true) break;
+          if (data.kind === 'finish' && preferences().workEndNotifications !== true) break;
           const body = ACTIVITY_BODY[data.kind];
           const copy = data.kind === 'start'
             ? startCopy(body, sessions.get(data.sid), data.title)

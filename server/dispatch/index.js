@@ -113,7 +113,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
   hub.isConnected = provider => !!providers[provider]?.connected;
   hub.burn = new Burn(store); // $/h per session and the burnWarn flag, on every session object
 
-  for (const ev of HUB_EVENTS) hub.on(ev, data => broadcast(ev, data));
+  for (const ev of HUB_EVENTS) hub.on(ev, (data, options) => broadcast(ev, data, options));
 
   // Which sessions, models and accounts worked on which issue (#747), kept past session removal. A new session
   // takes the account label its provider has now; after each turn the branch its folder is on is noted (the
