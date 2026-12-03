@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import { adapt } from '../dispatch/routes.js';
 import { createDelivery } from './delivery.js';
 import { createNativeNotifier } from './native.js';
@@ -14,9 +15,11 @@ export function setup(ctx, { notify = process.env.NODE_TEST_CONTEXT ? () => {} :
     notify,
   });
   const source = createNotificationSource({
+    projectName: basename(dispatch.projectRoot ?? ''),
     sessions: hub.sessions.map((s) => hub.publicSession(s)),
     providers: dispatch.providers(),
     tasks: () => hub.tasks,
+    taskOwner: (task) => hub.ownerSession(task)?.id,
     limits: (at) => hub.currentLimits(at),
     guard: () => store.data.settings.guard,
     publish: delivery.publish,

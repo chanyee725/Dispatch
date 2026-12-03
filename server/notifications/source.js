@@ -3,8 +3,9 @@ import { alertCandidates, nextAlerts } from '../../shared/dispatch/alerts.ts';
 import { attentionItems } from '../../shared/dispatch/attention.ts';
 import { createDedupe, providerEvents, runEvents, sessionEvents, toastOf } from '../../shared/dispatch/app-events.ts';
 import { isActivityEvent } from '../../shared/dispatch/agent-activity.ts';
+import { chatRedact, MASK } from '../dispatch/chat-redact.js';
 
-// Use fixed copy on both display surfaces. Session names, paths, provider error text and questions can contain free text.
+// Only start alerts can add project and task metadata to the fixed copy.
 const APP_BODY = {
   'session-started': (e) => e.team ? '팀을 만들었어요' : '세션을 시작했어요',
   'session-ended': () => '세션이 끝났어요',
@@ -21,11 +22,20 @@ const APP_BODY = {
 const PR_BODY = { open: '열렸어요', merged: '병합됐어요', closed: '닫혔어요' };
 const ACTIVITY_BODY = { start: '에이전트가 작업을 시작했어요', finish: '에이전트가 작업을 끝냈어요', error: '에이전트가 작업 중에 멈췄어요' };
 
+function notificationLabel(value) {
+  if (typeof value !== 'string') return '';
+  const text = chatRedact(value).replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim();
+  // Reject remaining path or markup syntax before passing plain text to either display surface.
+  if (text === MASK || /[<>\\]|(?:^|[^\p{L}\p{N}])\/(?!\s|$)/u.test(text)) return '';
+  return [...text].slice(0, 80).join('').trimEnd();
+}
+
 // The attention strip needs the session label to match task owners. Only the question signature is kept for diffing.
 function trackSession(s) {
-  const { id, name, role, parent, status, state, startedAt, updatedAt, stateSince, attention, stall, stuck } = s;
+  const { id, name, role, parent, status, state, startedAt, updatedAt, stateSince, attention, stall, stuck, interrupted } = s;
   return {
-    id, name, role, parent, status, state, startedAt, updatedAt, stateSince, attention, stall, stuck,
+    id, name, role, parent, status, state, startedAt, updatedAt, stateSince, attention, stall, stuck, interrupted,
+    task: notificationLabel(s.task),
     pending: { length: s.pending.length },
     ask: s.ask ? createHash('sha256').update(s.ask).digest('hex') : null,
     rotatedFrom: s.rotatedFrom && { name: '', mtok: s.rotatedFrom.mtok },
@@ -34,8 +44,9 @@ function trackSession(s) {
 
 export function createNotificationSource({
   sessions: initialSessions, providers: initialProviders,
-  tasks, limits, guard, publish, now = Date.now,
+  projectName, tasks, taskOwner = () => null, limits, guard, publish, now = Date.now,
 }) {
+  const project = notificationLabel(projectName) || 'Dispatch';
   const sessions = new Map(initialSessions.map((s) => [s.id, trackSession(s)]));
   let providers = initialProviders;
   const openedAt = now();
@@ -71,6 +82,17 @@ export function createNotificationSource({
     return combined;
   }
 
+  function startCopy(body, session, eventTitle) {
+    let topic = notificationLabel(eventTitle) || session?.task;
+    if (!topic && session) {
+      const cards = tasks().filter((task) => task.stage !== 'done' && task.lead === (session.parent ?? session.id));
+      const assigned = cards.filter((task) => taskOwner(task) === session.id);
+      const relevant = assigned.length ? assigned : cards;
+      if (relevant.length === 1) topic = notificationLabel(relevant[0].title);
+    }
+    return { title: project, body: topic ? `${body} · ${topic}` : body };
+  }
+
   function appAlert(event) {
     const body = event.type === 'pr' && Number.isSafeInteger(event.number) && Object.hasOwn(PR_BODY, event.state)
       ? `PR #${event.number} ${PR_BODY[event.state]}`
@@ -78,7 +100,8 @@ export function createNotificationSource({
     const toast = body && toastOf(event);
     if (!toast || !appDedupe(toast.key, now())) return;
     publish(`app:${toast.key}:${++occurrence}`, {
-      title: 'Dispatch', body, background: toast.category,
+      ...(event.type === 'session-started' ? startCopy(body, sessions.get(event.id)) : { title: 'Dispatch', body }),
+      background: toast.category,
       ...(toast.target?.session && { sessionId: toast.target.session }),
     });
   }
@@ -90,11 +113,18 @@ export function createNotificationSource({
       switch (type) {
         case 'session': {
           const next = trackSession(data);
-          const changes = sessionEvents(sessions.get(next.id), next, at);
+          const previous = sessions.get(next.id);
+          const changes = sessionEvents(previous, next, at);
           sessions.set(next.id, next);
           const failed = changes.some((e) => e.type === 'session-error');
           const combined = checkAttention(at, failed ? next.id : undefined);
           for (const e of changes) if (!combined || e.type !== 'session-error') appAlert(e);
+          // New sessions already get a creation alert. A permission wait or automatic resume continues the same work.
+          if (!baseline && !previous?.interrupted && (previous?.status === 'idle' || previous?.status === 'error') && next.status === 'running') {
+            publish(`work-start:${next.id}:${++occurrence}`, {
+              ...startCopy(ACTIVITY_BODY.start, next), background: 'activity', sessionId: next.id,
+            });
+          }
           break;
         }
         case 'removed':
@@ -118,7 +148,11 @@ export function createNotificationSource({
           break;
         case 'activity': {
           if (!isActivityEvent(data) || !Object.hasOwn(ACTIVITY_BODY, data.kind)) break;
-          publish(`activity:${data.id}`, { title: '에이전트 활동', body: ACTIVITY_BODY[data.kind], background: 'activity' });
+          const body = ACTIVITY_BODY[data.kind];
+          const copy = data.kind === 'start'
+            ? startCopy(body, sessions.get(data.sid), data.title)
+            : { title: '에이전트 활동', body };
+          publish(`activity:${data.id}`, { ...copy, background: 'activity' });
           break;
         }
       }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import { createHub } from '../../server/events.js';
 import { Hub } from '../../server/dispatch/hub.js';
@@ -11,12 +12,12 @@ const session = {
   status: 'idle', state: 'resting', startedAt: now, stateSince: now,
 };
 
-function fixture(sessions = [], clock) {
+function fixture(sessions = [], clock, board = []) {
   const published = [];
   let at = now;
   const source = createNotificationSource({
-    sessions, providers: { openai: { connected: false } },
-    tasks: () => [], limits: () => null, guard: () => undefined,
+    projectName: 'Example Project', sessions, providers: { openai: { connected: false } },
+    tasks: () => board, limits: () => null, guard: () => undefined,
     publish: (key, event) => published.push([key, event]),
     now: clock ?? (() => at),
   });
@@ -75,6 +76,89 @@ test('the remaining app and activity events only deliver notification-safe metad
   for (const fragment of [session.name, run.file]) assert.ok(!JSON.stringify(published).includes(fragment));
 });
 
+test('creation uses board metadata and a later turn uses the registered session task', () => {
+  const lead = { ...session, role: 'lead', status: 'starting' };
+  const board = [
+    { id: 'board-1', lead: lead.id, title: '알림 제목 정리', stage: 'impl' },
+    { id: 'board-2', lead: lead.id, title: '지난 작업', stage: 'done' },
+    { id: 'board-3', lead: 'other-lead', title: '다른 팀 작업', stage: 'impl' },
+  ];
+  const { source, published } = fixture([], undefined, board);
+  source.observe('session', lead);
+  source.observe('session', { ...lead, status: 'running' });
+  const idle = { ...lead, status: 'idle', task: '브라우저/OS\n알림 확인' };
+  source.observe('session', idle);
+  source.observe('session', { ...idle, status: 'running' });
+  source.observe('session', { ...idle, status: 'waiting' });
+  source.observe('session', { ...idle, status: 'running' });
+  assert.deepEqual(published.map(([, e]) => [e.title, e.body, e.background]), [
+    ['Example Project', '팀을 만들었어요 · 알림 제목 정리', 'sessions'],
+    ['Example Project', '에이전트가 작업을 시작했어요 · 브라우저/OS 알림 확인', 'activity'],
+  ]);
+});
+
+test('explicit activity titles are bounded and sensitive or unrelated fields stay out of start alerts', () => {
+  const { source, published } = fixture();
+  const activity = { id: '100-1', at: now, kind: 'start', sid: session.id, name: session.name, file: '/private/document', section: 'private section fixture' };
+  source.observe('activity', { ...activity, title: '작업 '.repeat(30) });
+  source.observe('activity', { ...activity, id: '100-2', title: '/example/private' });
+  source.observe('session', {
+    ...session, prompt: 'private prompt fixture', commonPrompt: 'private brief fixture',
+    cwd: '/private/worktree', last: 'private reply fixture', ask: 'private question fixture',
+    task: 'password=fixture-only',
+  });
+  assert.deepEqual(published.map(([, e]) => [e.title, e.body]), [
+    ['Example Project', `에이전트가 작업을 시작했어요 · ${'작업 '.repeat(27).slice(0, 80)}`],
+    ['Example Project', '에이전트가 작업을 시작했어요'],
+    ['Example Project', '세션을 시작했어요 · password=[가림]'],
+  ]);
+});
+
+test('the live session path shares start copy across browser offers and native delivery', (t) => {
+  const hub = createHub();
+  const sent = [];
+  const existing = { ...session, interrupted: true };
+  const dispatchHub = Object.assign(Object.create(Hub.prototype), {
+    live: new Map(), store: { data: { sessions: { [existing.id]: existing }, settings: {} }, save() {} },
+    currentLimits: () => null,
+  });
+  const notifications = setup({ hub, modules: { dispatch: {
+    projectRoot: '/example/Widget', store: dispatchHub.store, hub: dispatchHub, providers: () => ({}),
+  } } }, { notify: (...text) => sent.push(text) });
+  t.after(notifications.close);
+  dispatchHub.on('session', (data) => hub.broadcast('session', data));
+
+  dispatchHub.touch(existing, { status: 'running', interrupted: false });
+  assert.deepEqual(sent, []);
+  dispatchHub.touch(existing, { status: 'idle' });
+  dispatchHub.setSessionTask(existing.id, '--작업 제목');
+  dispatchHub.touch(existing, { status: 'running' });
+  dispatchHub.touch(existing, { status: 'running' });
+  assert.deepEqual(sent, [['Widget', '에이전트가 작업을 시작했어요 · --작업 제목']]);
+
+  dispatchHub.touch(existing, { status: 'idle' });
+  const offers = [];
+  const req = new EventEmitter();
+  hub.attach(req, {
+    writeHead() {},
+    write(chunk) {
+      if (chunk.startsWith('event: notification-offer\n')) offers.push(JSON.parse(chunk.split('\n')[1].slice(6)));
+    },
+  });
+  t.after(() => req.emit('close'));
+  dispatchHub.touch(existing, { status: 'running' });
+  dispatchHub.touch(existing, { status: 'running' });
+  assert.equal(offers.length, 1);
+  assert.deepEqual([offers[0].title, offers[0].body], sent[0]);
+
+  const fresh = { ...session, id: 'fresh-session', status: 'starting', startedAt: Date.now() };
+  dispatchHub.store.data.sessions[fresh.id] = fresh;
+  dispatchHub.touch(fresh);
+  dispatchHub.touch(fresh, { status: 'running' });
+  assert.equal(offers.length, 2);
+  assert.deepEqual([offers[1].title, offers[1].body], ['Widget', '세션을 시작했어요']);
+  assert.equal(sent.length, 1);
+});
 
 test('the live server event path reaches the native notifier with no SSE clients', (t) => {
   const hub = createHub();
@@ -113,7 +197,7 @@ test('only the unresolved final question produces new-question and delayed OS of
     live: new Map(), store: { data: { sessions, settings: {} }, save() {} },
   });
   const { source, published } = fixture([hub.publicSession(sender)], Date.now);
-  const bodies = () => published.map(([, e]) => e.body);
+  const bodies = () => published.filter(([, e]) => e.background !== 'activity').map(([, e]) => e.body);
   hub.on('session', (s) => source.observe('session', s));
   hub.rt(sender.id).lastText = '@Bo, 확인할까요?';
   hub.touch(sender, { status: 'idle' });
