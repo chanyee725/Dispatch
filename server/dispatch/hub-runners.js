@@ -6,6 +6,7 @@ import { effectiveRoles } from "./settings.js";
 import { codexTurn } from "./codex-turn.js";
 import { isQuotaError } from "./limits.js";
 import { checkKey, ctxOver } from "./state.js";
+import { CWD_ERROR, recoverSessionCwd, sessionCwdAvailable } from "./session-cwd.js";
 import { badRequest, EFFORT_WORDS, AGY_MODES, CODEX_SANDBOX, checkPerm, checkEffort, MCP_SCRIPT, sessionEnv, clip, userContent, onJsonLines, activityOf } from "./hub-util.js";
 
 /** Bash rules the Claude CLI refuses for a role: `gh pr create` outside the PR role, `gh pr merge` outside the merge role. */
@@ -45,32 +46,60 @@ export class HubRunners {
 
   /** @this {import("./hub-util.js").HubThis} */
   start(s, prompt, images = null, onStart) {
+    if (this.live.get(s.id)?.cwdRecovery) {
+      this.push(s, { kind: "error", text: "세션 작업 폴더를 복구하고 있어요" });
+      onStart?.(false);
+      return;
+    }
     s._killed = false;
     // Turn clock and token baseline for the web "thinking" line.
     s.turnStartedAt = Date.now();
     s.turnTokensBase = s.usage.input + s.usage.output + s.usage.cacheRead + s.usage.cacheWrite;
-    // Last gate before a CLI starts: a session saved with a mode or effort that is no longer
-    // allowed (older state, a hand-edited file) stops with an error instead of running looser.
-    try {
+    const checkRun = () => {
+      // A saved mode or effort that is no longer allowed must never run with looser permissions.
       const blocked = this.runBlock(s); // refuse before any spawn
       if (blocked) throw new Error(blocked);
       checkPerm(s.provider, s.perm);
       if (s.effort) checkEffort({ efforts: this.models.find(m => m.id === s.model)?.efforts || EFFORT_WORDS }, s.effort);
-    } catch (e) {
-      this.push(s, { kind: "error", text: e.message });
-      this.touch(s, { status: "error", error: e.message });
+    };
+    const fail = (error, cwdMissing = false) => {
+      this.push(s, { kind: "error", text: error });
+      if (cwdMissing) s.cwdMissing = true;
+      else delete s.cwdMissing;
+      this.touch(s, { status: "error", error });
       onStart?.(false);
-      return;
-    }
-    try {
+    };
+    const launch = () => {
+      checkRun();
+      if (!sessionCwdAvailable(s.cwd)) return fail(CWD_ERROR, true);
+      delete s.cwdMissing;
       if (s.provider === "claude") this.startClaude(s, prompt, images, onStart);
       else if (s.provider === "gemini") this.startGemini(s, prompt, onStart);
       else this.startCodex(s, prompt, onStart);
+    };
+    try {
+      if (s.worktree && (s.cwdMissing || !sessionCwdAvailable(s.cwd))) {
+        checkRun();
+        const runtime = this.rt(s.id);
+        const { cwd, branch } = s;
+        const alreadyPaused = this.pausedFor(s);
+        const recovery = { cancelled: false };
+        const stillCurrent = () => !recovery.cancelled && this.get(s.id) === s && !s._killed && !this.stopping &&
+          !runtime.proc && s.cwd === cwd && s.branch === branch;
+        runtime.cwdRecovery = recovery;
+        void recoverSessionCwd(this.root, { cwd, branch, worktree: true }, stillCurrent).then(restored => {
+          runtime.cwdRecovery = false;
+          if (!stillCurrent()) return onStart?.(false);
+          if (!restored) return fail(CWD_ERROR, true);
+          if (!alreadyPaused && this.pausedFor(s)) return fail("사용량 한도로 일시정지 중이에요. 초기화되면 다시 보낼 수 있어요.");
+          try { launch(); } catch (e) { fail(e.message); }
+        });
+        return;
+      }
+      launch();
     } catch (e) {
       // spawnCli refused (not an allowed CLI, or a real CLI under npm test): nothing started.
-      this.push(s, { kind: "error", text: e.message });
-      this.touch(s, { status: "error", error: e.message });
-      onStart?.(false);
+      fail(e.message);
     }
   }
 
@@ -92,7 +121,11 @@ export class HubRunners {
     proc.on("error", e => {
       if (r.proc !== proc) return;
       r.proc = null;
-      this.touch(s, { status: "error", error: e.code === "ENOENT" ? "CLI를 찾을 수 없어요" : e.message });
+      // The cwd can disappear after the preflight. Node reports ENOENT for either path.
+      const cwdMissing = e.code === "ENOENT" && !sessionCwdAvailable(s.cwd);
+      if (cwdMissing) s.cwdMissing = true;
+      const error = cwdMissing ? CWD_ERROR : e.code === "ENOENT" ? "CLI를 찾을 수 없어요" : e.message;
+      this.touch(s, { status: "error", error });
       settleStart(false);
     });
     proc.on(exitEvent, code => {

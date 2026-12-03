@@ -27,6 +27,7 @@ import { SharedLimits } from "./limits.js";
 import { codexModels, staticModels } from "./models.js";
 import { PERMS, ROLES } from "./roles.js";
 import { adapt, routeTable } from "./routes.js";
+import { CWD_ERROR, refreshSessionCwds } from "./session-cwd.js";
 import { patchProfiles, profileGrid, readStored, resolveProfile } from "./mode-profiles.js";
 import { effectiveRoles, teamSettings } from "./settings.js";
 import { UserDefaults } from "../user-defaults.js";
@@ -66,6 +67,9 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
   // Per-project copies saved by an older version: merged into the shared file above, then dropped.
   if ("limits" in store.data || "geminiQuota" in store.data) { delete store.data.limits; delete store.data.geminiQuota; store.save(); }
   const hub = new Hub({ root, store, models, roles: ROLES, port, limits, workspaceDir, spawnCli: dep.spawnCli });
+  for (const s of hub.sessions) {
+    if (s.status === "error" && s.cwdMissing === true) s.error = CWD_ERROR;
+  }
 
   // A provider counts as connected only after the user connects it here, even if its CLI is already
   // logged in on this machine (`cliLoggedIn` keeps the CLI's own state). Until one is connected no
@@ -253,6 +257,14 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
     routes: routeTable(d).map(adapt),
     /** Runs once the server listens (the Hub needs the port for MCP and hook URLs). */
     async listening() {
+      let checkingCwds = false;
+      const checkCwds = async () => {
+        if (checkingCwds) return;
+        checkingCwds = true;
+        try { await refreshSessionCwds(hub); } finally { checkingCwds = false; }
+      };
+      every(5_000, "session cwd", checkCwds);
+      checkCwds().catch(e => console.error("dispatch session cwd:", e.code ?? e.name));
       every(30_000, "teams", () => {
         hub.checkTeams();
         hub.leadCleanup.reconcile();
