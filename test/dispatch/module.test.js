@@ -534,6 +534,22 @@ test('lead finish uses the saved setting, lead-only MCP and one SSE event per re
     [{ id: 'lead', reason: 'explicit' }, { id: 'auto', reason: 'automatic' }]);
   assert.deepEqual(events.filter((e) => e.event === 'removed').map((e) => e.data.id), ['child', 'lead', 'auto']);
   assert.equal(hub.store.data.tasks[card.id].stage, 'done', 'verified cards remain on the board');
+
+  await t.test('MCP inbox tools return delivery status and retry IDs', async () => {
+    sessions.inbox = { id: 'inbox', canSpawn: true, provider: 'claude', status: 'running', turns: 0 };
+    sessions.sender = { id: 'sender', parent: 'inbox', status: 'idle' };
+    const sender = cli({ DISPATCH_SELF: 'sender', DISPATCH_MODE: 'child' });
+    const call = async (client, name, args) => result(await client('tools/call', { name, arguments: args }));
+    const report = { text: 'queued report', message_id: 'report-1' };
+    assert.deepEqual(await call(sender, 'message_lead', report),
+      { ok: true, delivered: false, message_id: 'report-1' });
+
+    const instruction = { session_id: 'inbox', text: 'queued instruction', message_id: 'instruction-1' };
+    const send = () => call(leadMcp, 'send_message', instruction);
+    assert.deepEqual(await send(), { ok: true, delivered: false, message_id: 'instruction-1' });
+    assert.deepEqual(await send(), { ok: true, delivered: false, duplicate: true, message_id: 'instruction-1' });
+    assert.equal(hub.publicSession(sessions.inbox).leadInboxCount, 2);
+  });
 });
 
 test('work notification settings default off and persist independent partial updates', async () => {
