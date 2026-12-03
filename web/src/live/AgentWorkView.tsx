@@ -3,6 +3,7 @@
 // with +/− counts, the newest one unfolded. A file link from 진행 (`reveal`, #905) switches to this view, unfolds that
 // file and focuses its row; a file the session did not change has no diff to show.
 // File contents stay in memory only; nothing is stored or logged.
+import { projectTransport } from '../lib/projectTransport.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { LiveFile } from '../../../shared/dispatch/live.ts';
@@ -42,9 +43,10 @@ function useSessionDiff(sid: string, shown: boolean) {
   useEffect(() => {
     if (!shown || !visible) return;
     const ctl = new AbortController();
+    const scope = projectTransport.scope();
     let timer = 0;
     const tick = () => {
-      void fetch(`/api/sessions/${encodeURIComponent(sid)}/diff`, { signal: ctl.signal })
+      void scope.fetch(`/api/sessions/${encodeURIComponent(sid)}/diff`, { signal: ctl.signal })
         .then(async (r) => {
           if (!r.ok) throw new Error(String(r.status));
           const d = (await r.json()) as DiffAnswer;

@@ -84,7 +84,7 @@ test('the sidebar preserves its state during same-server navigation', {
   const sidebarFor = (page) => page.getByRole('navigation', { name: '사이드바', exact: true });
   const scrollerFor = (sidebar) => sidebar.locator('[data-slot="sidebar-content"]');
   const row = (sidebar, id) => sidebar.locator(`[data-nav="${id}"]`);
-  const currentProject = (sidebar) => sidebar.getByRole('link', { name: 'repo', exact: true });
+  const currentProject = (sidebar) => sidebar.getByRole('button', { name: 'repo', exact: true });
   const heading = (page, name) => page.locator('[data-session-board]').getByRole('heading', { name, exact: true });
   const scrollTop = (scroller) => scroller.evaluate((node) => node.scrollTop);
   async function scroll(scroller, top) {
@@ -142,8 +142,9 @@ test('the sidebar preserves its state during same-server navigation', {
     await page.close();
   });
 
-  await t.test('the current project link keeps the document and query when returning to the board', async () => {
-    const page = await open({ width: 1280, height: 640 }, '/?fixture=1#board=branches');
+  await t.test('reselecting the current project preserves its view, address and sidebar', async () => {
+    const path = '/?fixture=1#board=branches';
+    const page = await open({ width: 1280, height: 640 }, path);
     const sidebar = sidebarFor(page);
     const project = currentProject(sidebar);
     await project.waitFor();
@@ -151,18 +152,11 @@ test('the sidebar preserves its state during same-server navigation', {
     const scroller = scrollerFor(sidebar);
     await scroll(scroller, 60);
     const original = await sidebar.elementHandle();
-    await sidebar.evaluate((node) => { window.sidebarBeforeNavigation = node; });
     await project.press('Enter');
-    await heading(page, '세션 보드').waitFor();
-    assert.ok(await sidebar.evaluate((node) => node === window.sidebarBeforeNavigation), 'the sidebar stays in the same document');
-    assert.equal(new URL(page.url()).search, '?fixture=1');
+    await heading(page, '브랜치').waitFor();
+    assert.equal(page.url(), base + path);
     assert.ok(await sidebar.evaluate((node, saved) => node === saved, original));
     assert.equal(await scrollTop(scroller), 60);
-    await page.goBack();
-    await heading(page, '브랜치').waitFor();
-    await page.goForward();
-    await heading(page, '세션 보드').waitFor();
-    assert.ok(await sidebar.evaluate((node, saved) => node === saved, original));
     await page.close();
   });
 

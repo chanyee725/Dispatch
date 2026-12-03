@@ -4,14 +4,22 @@ import { Power, Square, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { askConfirm } from '../appDialog';
 import { api, useDispatch } from '../dispatch/store';
+import { useProjectScope } from '../root/ProjectScope';
 import { FOCUS_RING } from '../lib/focus';
 import { cn } from '../lib/utils';
 
 export default function SessionActions({ sid, onRemoved }: { sid: string; onRemoved: () => void }) {
+  const { signal } = useProjectScope();
   const s = useDispatch((st) => st.sessions.find((x) => x.id === sid));
   if (!s) return null;
   const id = encodeURIComponent(s.id);
-  const run = (path: string, then?: () => void) => api('POST', `/api/sessions/${id}/${path}`).then(then, (e: Error) => void toast.error(e.message));
+  const run = (path: string, then?: () => void) => {
+    if (signal.aborted) return;
+    void api('POST', `/api/sessions/${id}/${path}`).then(
+      () => { if (!signal.aborted) then?.(); },
+      (e: Error) => { if (!signal.aborted) toast.error(e.message); },
+    );
+  };
   const done = s.status === 'done';
   return (
     <>

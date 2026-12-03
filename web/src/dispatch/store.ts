@@ -1,6 +1,7 @@
 // Dispatch screen state: one external store fed by the /api/events stream, read with useDispatch(selector).
 // Transcripts stay in this tab's memory; nothing here writes to storage.
 import { useSyncExternalStore } from 'react';
+import { projectTransport } from '../lib/projectTransport.ts';
 import { events } from '../lib/events.ts';
 import type { DispatchState, BoardTask, Ticket } from './types';
 import type { Entry, Limits, Provider, ProviderStatus, Session, Settings, Snapshot } from '../../../shared/dispatch/types.ts';
@@ -27,18 +28,26 @@ export function useDispatch<T>(select: (s: DispatchState) => T): T {
   return useSyncExternalStore(subscribe, () => select(state));
 }
 export const getState = () => state;
-/** Tests only: back to the empty state. */
-export const resetState = () => { state = initial(); gone.clear(); loading.clear(); pending = null; };
+export function resetState() {
+  state = initial();
+  gone.clear();
+  loading.clear();
+  pending = null;
+  listeners.forEach(l => l());
+}
 
 /** JSON request to the Dispatch API. Writes carry x-drawing: 1 (server/app.js rejects them otherwise). */
 export async function api<T = unknown>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(url, {
+  const scope = projectTransport.scope();
+  const res = await scope.fetch(url, {
     method,
     signal,
     headers: { 'content-type': 'application/json', ...(method === 'GET' ? {} : { 'x-drawing': '1' }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
+  scope.signal.throwIfAborted();
+  signal?.throwIfAborted();
   // `status` lets a caller tell a missing session (404) from a passing failure.
   if (!res.ok) throw Object.assign(new Error((data as { error?: string }).error || `HTTP ${res.status}`), { status: res.status });
   return data as T;

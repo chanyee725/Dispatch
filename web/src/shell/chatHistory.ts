@@ -1,6 +1,8 @@
+import { projectTransport } from '../lib/projectTransport.ts';
+
 /** Clears saved chats when explicitly requested from Settings. */
 export async function clearChats(): Promise<number> {
-  const res = await fetch('/api/chats', {
+  const res = await projectTransport.shellFetch('/api/chats', {
     method: 'DELETE',
     headers: { 'x-drawing': '1', 'x-drawing-client': 'app' },
   });

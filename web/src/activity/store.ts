@@ -1,55 +1,62 @@
-// The page's activity log (E537, #654): GET /api/activity once, then SSE `activity` (one new event); a
-// reconnect loads it again. New events go to the listeners
-// (browser notifications) only after the first load, so history never pops up. Memory only.
+// Read the current project's activity history, then offer only the live events after that first read.
 import { parseActivityLog } from '../../../shared/dispatch/agent-activity.ts';
 import { events } from '../lib/events';
+import { projectTransport, type ProjectScope } from '../lib/projectTransport.ts';
 import { addEvent, type ActivityEvent, type ActivityLog } from './activity';
 
-let log: ActivityLog = { events: [] };
-let loaded = false;
-let started = false;
-const fresh = new Set<(e: ActivityEvent) => void>();
-const set = (next: ActivityLog) => {
-  if (next === log) return;
-  log = next;
-};
+type Listener = (event: ActivityEvent) => void;
 
-function load() {
-  void fetch('/api/activity')
-    .then((r) => (r.ok ? r.json() : null))
-    .then((d) => {
-      if (!d) return;
-      const got = parseActivityLog(d);
-      // Keep events that came over the stream while the request ran.
-      let next: ActivityLog = { events: got.events };
-      for (const e of log.events) next = addEvent(next, e);
-      loaded = true;
-      set(next);
-    })
-    .catch(() => {});
-}
-
-function start() {
-  if (started) return;
-  started = true;
-  events.subscribeJson<unknown>('activity', (e) => {
-    const next = addEvent(log, e);
-    if (next === log) return;
-    set(next);
-    if (loaded) for (const f of fresh) f(e as ActivityEvent);
-  });
+function watchActivity(scope: ProjectScope) {
+  let log: ActivityLog = { events: [] };
+  let loaded = false;
   let first = true;
-  events.onConnection((online) => {
+  const listeners = new Set<Listener>();
+
+  function load() {
+    void scope.fetch('/api/activity')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!d || scope.signal.aborted) return;
+        let next = parseActivityLog(d);
+        for (const event of log.events) next = addEvent(next, event);
+        log = next;
+        loaded = true;
+      })
+      .catch(() => {});
+  }
+
+  const offActivity = events.subscribeJson<unknown>('activity', (event) => {
+    const next = addEvent(log, event);
+    if (next === log) return;
+    log = next;
+    if (loaded) for (const listener of listeners) listener(event as ActivityEvent);
+  });
+  const offConnection = events.onConnection((online) => {
     if (!online) return;
-    if (first) first = false;
-    else load();
+    if (!first) load();
+    first = false;
   });
   load();
+
+  return {
+    subscribe(listener: Listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size) return;
+        offActivity();
+        offConnection();
+        stores.delete(scope);
+      };
+    },
+  };
 }
 
-/** fn(event) for each event that comes in after the first load. */
-export function onNewActivity(fn: (e: ActivityEvent) => void) {
-  start();
-  fresh.add(fn);
-  return () => void fresh.delete(fn);
+const stores = new WeakMap<ProjectScope, ReturnType<typeof watchActivity>>();
+
+export function onNewActivity(fn: Listener) {
+  const scope = projectTransport.scope();
+  let store = stores.get(scope);
+  if (!store) stores.set(scope, store = watchActivity(scope));
+  return store.subscribe(fn);
 }

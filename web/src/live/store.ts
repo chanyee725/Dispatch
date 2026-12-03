@@ -136,6 +136,15 @@ export function holdForSheet(): () => void {
 
 export const useSheetOpen = () => useSyncExternalStore(subscribe, readSheets, readSheets);
 
+/** Clear the project panel without changing the shell hash or restoring focus to its old row. */
+export function clearLiveTarget() {
+  target = null;
+  trigger = null;
+  trail = [];
+  chatRequest = null;
+  notify();
+}
+
 /** Tests only. */
 export function resetLiveStore() {
   target = null;

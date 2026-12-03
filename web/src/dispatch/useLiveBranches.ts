@@ -1,6 +1,7 @@
 // Live branch rows (#792) from GET /api/branches/live and the commit tree (#877) from GET /api/branches/tree: polled
 // while the page is visible and reloaded soon after any session event (a commit, a switch, a finished turn), so the
 // view moves without a page reload.
+import { projectTransport } from '../lib/projectTransport.ts';
 import { useEffect, useState } from 'react';
 import { events } from '../lib/events';
 import { pollWhileVisible } from '../home/model';
@@ -14,8 +15,9 @@ function useLive<T>(url: string, valid: (d: T) => boolean): T | 'failed' | null 
   const [data, setData] = useState<T | 'failed' | null>(null);
   useEffect(() => {
     const ctl = new AbortController();
+    const scope = projectTransport.scope();
     const load = () =>
-      void fetch(url, { signal: ctl.signal })
+      void scope.fetch(url, { signal: ctl.signal })
         .then((r) => (r.ok ? (r.json() as Promise<T>) : null), () => null)
         .then((d) => {
           if (ctl.signal.aborted) return;

@@ -2,12 +2,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { AGENT_CLIS, FAKE_MARKER, which } from '../../server/dispatch/cli.js';
 import { fakeCliBin, until } from '../fixtures/fake-cli/index.mjs';
 
 const enabled = process.env.DRAW_E2E === '1' && process.env.CHROME && process.env.PLAYWRIGHT_CORE;
@@ -17,7 +18,11 @@ async function startProject(root, env) {
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { env });
   git('init', '-b', 'develop', '-q');
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'init');
-  return execFileSync('bash', ['plugin/scripts/start.sh', root], { env, encoding: 'utf8' }).trim();
+  const address = new URL(execFileSync('bash', ['plugin/scripts/start.sh', root], { env, encoding: 'utf8' }).trim());
+  assert.equal(address.protocol, 'http:');
+  assert.equal(address.hostname, '127.0.0.1');
+  assert.ok(Number(address.port) > 1023 && !['4000', '4330', '36693'].includes(address.port));
+  return address.href;
 }
 
 test('the sidebar counts open sessions per service and marks the current project', { skip: !enabled, timeout: 30_000 }, async (t) => {
@@ -28,9 +33,12 @@ test('the sidebar counts open sessions per service and marks the current project
     { type: 'result', subtype: 'success' },
   ] });
   const env = {
-    ...process.env, ...fake.env, HOME: home, PATH: `${fake.dir}:${process.env.PATH}`,
+    ...fake.env, HOME: home, PATH: `${fake.dir}:${dirname(process.execPath)}:${dirname(which('git'))}:/bin`,
+    GIT_CONFIG_NOSYSTEM: '1', NODE_TEST_CONTEXT: 'child',
     DRAWING_HOME: process.cwd(), DRAWING_USER_DEFAULTS: '', DISPATCH_PORT: '0', DRAW_PORT: '0',
   };
+  await access(join(fake.dir, FAKE_MARKER));
+  for (const cli of AGENT_CLIS) assert.equal(which(cli, env.PATH), join(fake.dir, cli));
   const root = join(home, 'personal', 'Dispatch');
   const peerRoot = join(home, 'ws', 'physical-ai', 'sim-client');
   const keeperRoot = join(home, 'ws', 'physical-ai', 'keeper2-bridge');
@@ -98,22 +106,23 @@ test('the sidebar counts open sessions per service and marks the current project
 
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: 'light' });
-  await page.route('**/*', (route) => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
+  const scratchOrigins = new Set([new URL(base).origin, new URL(peer).origin]);
+  await page.route('**/*', (route) => scratchOrigins.has(new URL(route.request().url()).origin) ? route.continue() : route.abort());
   await page.clock.install();
   await page.goto(`${base}#board`);
 
   const sidebar = page.getByLabel('사이드바', { exact: true });
   const projects = sidebar.getByRole('navigation', { name: '프로젝트', exact: true });
-  const project = (name) => projects.getByRole('link', { name, exact: true });
+  const project = (name) => projects.getByRole('button', { name, exact: true });
   const current = projects.locator('[aria-current="location"]');
   const count = (name) => project(name).locator('[data-slot="sidebar-menu-badge"]');
   const waitCount = (name, value) => count(name).filter({ hasText: new RegExp(`^${value}$`) }).waitFor();
   const dispatch = project('Dispatch');
-  const link = project('Sim Client');
+  const peerRow = project('Sim Client');
   await waitCount('Sim Client', 2);
   assert.equal(await dispatch.getAttribute('aria-current'), 'location');
   assert.equal(await current.count(), 1);
-  assert.equal(await projects.getByRole('link').count(), 4);
+  assert.equal(await projects.getByRole('button').count(), 4);
   assert.equal(await projects.getByText('4', { exact: true }).count(), 1);
   for (const name of ['Dispatch', 'Keeper2 Bridge', 'Sim Studio']) await waitCount(name, 0);
   assert.equal(forgedRequests, 0);
@@ -141,19 +150,42 @@ test('the sidebar counts open sessions per service and marks the current project
   await post(`/api/sessions/${member.id}/kill`);
   await page.clock.fastForward(16_000);
   await waitCount('Sim Client', 1);
-  await link.focus();
+  const scroller = sidebar.locator('[data-slot="sidebar-content"]');
+  await scroller.evaluate((node) => { node.style.maxHeight = '160px'; });
+  await peerRow.focus();
+  const scroll = await scroller.evaluate((node) => node.scrollTop);
+  assert.ok(scroll > 0);
+  const address = page.url();
+  const originalSidebar = await sidebar.elementHandle();
+  const originalPeer = await peerRow.elementHandle();
+  const selected = () => peerRow.getAttribute('aria-current');
+  const apiRequest = (endpoint, origin) => page.waitForRequest((request) => request.url() === new URL(endpoint, origin).href);
+  const requests = Promise.all([apiRequest('/api/events', peer), apiRequest('/api/state', peer)]);
   await page.keyboard.press('Enter');
-  await page.waitForURL(`${peer}#board`);
-  await waitCount('Sim Client', 1);
-  assert.equal(await link.getAttribute('aria-current'), 'location');
+  const [stream] = await requests;
+  assert.equal(await stream.headerValue('x-dispatch'), '1');
+  await until(async () => await selected() === 'location');
+  await page.locator(`button[data-session="${lead.id}"]`).waitFor();
   assert.equal(await dispatch.getAttribute('aria-current'), null);
+  assert.equal(page.url(), address);
+  assert.ok(await sidebar.evaluate((node, previous) => node === previous, originalSidebar));
+  assert.equal(await scroller.evaluate((node) => node.scrollTop), scroll);
 
   await post(`/api/sessions/${lead.id}/kill`);
   await waitCount('Sim Client', 0);
+  await page.clock.fastForward(16_000);
+  assert.ok(await peerRow.evaluate((node, previous) => node === previous, originalPeer));
+
+  const shellRequests = Promise.all([apiRequest('/api/events', base), apiRequest('/api/state', base)]);
+  await dispatch.click();
+  await shellRequests;
+  await until(async () => await dispatch.getAttribute('aria-current') === 'location');
+  assert.equal(page.url(), address);
+  assert.ok(await sidebar.evaluate((node, previous) => node === previous, originalSidebar));
 
   stop(peerRoot);
   started.delete(peerRoot);
-  await page.goto(`${base}#board`);
+  await page.clock.fastForward(16_000);
+  await peerRow.waitFor({ state: 'detached' });
   await waitCount('Dispatch', 0);
-  assert.equal(await link.count(), 0);
 });

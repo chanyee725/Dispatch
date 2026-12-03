@@ -2,10 +2,18 @@
 // the agent live panel, dialogs and toasts over them. The address picks the board's tab and scope
 // (`#board…`, projectNav.ts).
 import { lazy, Suspense, useCallback, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { toast } from 'sonner';
+import { projectTransport, type Selection } from './lib/projectTransport';
+import { ProjectScopeContext } from './root/ProjectScope';
+import { useServiceProjects } from './root/useServiceProjects';
+import { cancelDialogs } from './appDialog';
+import { resetState } from './dispatch/store';
+import { clearIssueTarget } from './live/issueStore';
 import { Sidebar } from './Sidebar';
 import { SidebarInset, SidebarProvider } from './components/ui/sidebar';
 import { ActivityAlerts } from './activity/ActivityAlerts';
-import { openAgentLive } from './live/store';
+import { clearLiveTarget, openAgentLive } from './live/store';
 import type { NotificationOffer } from '../../shared/dispatch/notification.ts';
 import { AgentLiveHost } from './live/AgentLivePanel';
 import { Toaster } from './components/ui/sonner';
@@ -37,9 +45,29 @@ export function App() {
   // A session to open on the board, from a toast (`n` makes each request new).
   const [boardOpen, setBoardOpen] = useState<{ id: string; n: number } | null>(null);
 
+  const [scope, setScope] = useState(projectTransport.scope);
+  const [selectedPort, setSelectedPort] = useState<number | null>(null);
+  const selectProject = useCallback(({ project, remote }: Selection) => {
+    const active = projectTransport.scope().remote;
+    if (active?.origin === remote?.origin && active?.instanceId === remote?.instanceId) return;
+    flushSync(() => {
+      setScope(projectTransport.activate(remote));
+      resetState();
+      cancelDialogs();
+      clearLiveTarget();
+      clearIssueTarget();
+      toast.dismiss();
+      setSelectedPort(remote ? project.port : null);
+      setBoardOpen(null);
+      setBoardExtra(null);
+      setSection(s => ({ kind: 'board', tab: s.tab }));
+    });
+  }, []);
+  const origin = window.location.origin;
+  const services = useServiceProjects(origin, selectProject);
+
   useStartup(setProjectName);
   useHashNavigation({ setSection, setBoardExtra });
-  useWorkspaceEvents();
 
   const showSection = useCallback(
     (s: BoardSection) => {
@@ -72,19 +100,30 @@ export function App() {
   }, []);
   const dark = theme === 'dark';
   return (
-    <SidebarProvider openMobile={navOpen} onOpenMobileChange={setNavOpen}>
-      <Sidebar project={projectName} section={section} onSection={showSection} themePref={themePref} onThemePref={setThemePref} systemTheme={systemTheme} />
-      <ActivityAlerts onSession={openBoardSession} />
+    <ProjectScopeContext.Provider value={scope}>
+      <SidebarProvider openMobile={navOpen} onOpenMobileChange={setNavOpen}>
+        <Sidebar project={projectName} origin={origin} services={services} selectedPort={selectedPort} section={section} onSection={showSection} themePref={themePref} onThemePref={setThemePref} systemTheme={systemTheme} />
+        <ProjectOverlays key={scope.generation} onSession={openBoardSession} />
+        <Toaster dark={dark} />
+        <SidebarInset>
+          <LazyBoundary key={scope.generation}>
+            <Suspense fallback={<p className="p-6 text-sm text-muted-foreground">불러오는 중이에요…</p>}>
+              <SessionBoard tab={section.tab} folder={section.folder} onRoute={routeBoard} openRequest={boardOpen} extra={boardExtra} onExtraDone={extraDone} narrow={narrow} />
+            </Suspense>
+          </LazyBoundary>
+        </SidebarInset>
+      </SidebarProvider>
+    </ProjectScopeContext.Provider>
+  );
+}
+
+function ProjectOverlays({ onSession }: { onSession: (id: string, offer: NotificationOffer) => void }) {
+  useWorkspaceEvents();
+  return (
+    <>
+      <ActivityAlerts onSession={onSession} />
       <AgentLiveHost />
       <AppDialogHost />
-      <Toaster dark={dark} />
-      <SidebarInset>
-        <LazyBoundary>
-          <Suspense fallback={<p className="p-6 text-sm text-muted-foreground">불러오는 중이에요…</p>}>
-            <SessionBoard tab={section.tab} folder={section.folder} onRoute={routeBoard} openRequest={boardOpen} extra={boardExtra} onExtraDone={extraDone} narrow={narrow} />
-          </Suspense>
-        </LazyBoundary>
-      </SidebarInset>
-    </SidebarProvider>
+    </>
   );
 }

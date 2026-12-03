@@ -1,6 +1,7 @@
 // Live data for the project dashboard (#686): the project's sessions, their branches against develop, and the PRs
 // of those branches. Everything is metadata the server already exposes (GET /api/state, /api/branches, /api/prs);
 // nothing is stored. Sessions follow the `session` / `removed` events; branches and PRs poll while the page shows.
+import { projectTransport, type ProjectScope } from '../lib/projectTransport.ts';
 import { useEffect, useMemo, useState } from 'react';
 import { events } from '../lib/events';
 import { isOpen } from '../dispatch/lib/format.ts';
@@ -13,9 +14,9 @@ import type { BoardTask } from '../dispatch/types.ts';
 
 export type Feed<T> = T | 'failed' | null;
 
-const get = <T,>(url: string, signal: AbortSignal): Promise<T | null> => fetch(url, { signal })
+const get = <T,>(scope: ProjectScope, url: string, signal: AbortSignal): Promise<T | null> => scope.fetch(url, { signal })
     .then((r) => (r.ok ? (r.json() as Promise<T>) : null))
-    .catch(() => null); // an abort can land while the body is read, not only in fetch()
+    .catch(() => null); // an abort can land while the body is read, not only before headers arrive
 
 const SESSIONS_POLL_MS = 15_000;
 const SESSION_EVENT_GAP_MS = 1_500;
@@ -32,9 +33,10 @@ export function useProjectState(folder: string): { sessions: Feed<Session[]>; ta
   const [state, setState] = useState<{ sessions: Feed<Session[]>; tasks: readonly BoardTask[] }>({ sessions: null, tasks: [] });
   useEffect(() => {
     const ctl = new AbortController();
+    const scope = projectTransport.scope();
     setState({ sessions: null, tasks: [] });
     const load = () =>
-      void get<{ sessions?: Session[]; tasks?: BoardTask[] }>('/api/state', ctl.signal).then((d) => {
+      void get<{ sessions?: Session[]; tasks?: BoardTask[] }>(scope, '/api/state', ctl.signal).then((d) => {
         if (ctl.signal.aborted) return;
         // A failed reload keeps the list already shown.
         setState((old) =>
@@ -71,8 +73,9 @@ export function useBranches(key: string): Feed<Branches> {
   const [data, setData] = useState<Feed<Branches>>(null);
   useEffect(() => {
     const ctl = new AbortController();
+    const scope = projectTransport.scope();
     const load = () =>
-      void get<{ base: string; tips?: BranchTip[] }>('/api/branches', ctl.signal).then((d) => {
+      void get<{ base: string; tips?: BranchTip[] }>(scope, '/api/branches', ctl.signal).then((d) => {
         if (ctl.signal.aborted) return;
         setData((old) => (d ? { base: d.base, tips: new Map((d.tips ?? []).map((t) => [t.branch, t])) } : old && old !== 'failed' ? old : 'failed'));
       });
@@ -111,8 +114,9 @@ export function usePrs(branches: readonly string[], on: boolean | null): Feed<Re
       return;
     }
     const ctl = new AbortController();
+    const scope = projectTransport.scope();
     const load = () =>
-      void get<{ prs?: Record<string, PrAnswer> }>(`/api/prs?branches=${encodeURIComponent(key)}`, ctl.signal).then((d) => {
+      void get<{ prs?: Record<string, PrAnswer> }>(scope, `/api/prs?branches=${encodeURIComponent(key)}`, ctl.signal).then((d) => {
         if (ctl.signal.aborted) return;
         setData((old) => (d ? new Map(Object.entries(d.prs ?? {})) : old && old !== 'failed' ? old : 'failed'));
       });
@@ -148,8 +152,9 @@ export function useIssues(on: boolean | null): Feed<IssuesAnswer> {
     }
     if (on === null) return;
     const ctl = new AbortController();
+    const scope = projectTransport.scope();
     const load = () =>
-      void get<IssuesAnswer>('/api/issues', ctl.signal).then((d) => {
+      void get<IssuesAnswer>(scope, '/api/issues', ctl.signal).then((d) => {
         if (ctl.signal.aborted) return;
         // A failed reload keeps the list already shown.
         setData((old) => (d ?? (old && old !== 'failed' ? old : 'failed')));

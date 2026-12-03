@@ -30,3 +30,9 @@ export function closeIssueTeam(): void {
 const subscribe = (f: () => void) => (subs.add(f), () => void subs.delete(f));
 const read = () => target;
 export const useIssueTeamTarget = () => useSyncExternalStore(subscribe, read, read);
+
+export function clearIssueTarget(): void {
+  target = null;
+  trigger = null;
+  notify();
+}

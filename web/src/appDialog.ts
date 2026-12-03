@@ -71,6 +71,11 @@ export const askConfirm = (o: Omit<ConfirmRequest, 'kind'>) => ask({ kind: 'conf
 export const askText = (o: Omit<TextRequest, 'kind'>) => ask({ kind: 'text', ...o });
 export const showNotice = (o: Omit<NoticeRequest, 'kind'>) => ask({ kind: 'notice', ...o });
 
+/** Discard pending project actions and release the awaiting callers as cancelled. */
+export function cancelDialogs(): void {
+  for (const entry of queue) settleDialog(entry.id, undefined);
+}
+
 /** Tests only: drop every open request without answering. */
 export function resetDialogsForTest(): void {
   queue = [];

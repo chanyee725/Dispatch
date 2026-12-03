@@ -16,6 +16,8 @@ import { MODELS_CHANGED } from './settings/context';
 import { SettingsModal, closeTo } from './settings/SettingsEntry';
 import { pollLogins } from './settings/model';
 import { createModelsStore } from './settings/modelsStore';
+import { useProjectScope } from './root/ProjectScope';
+import type { ProjectScope } from './lib/projectTransport';
 import { SidebarUsageCard, useUsageCard } from './SidebarUsageCard';
 
 const DOT: Record<RowTone, string> = { ok: 'bg-ok', warn: 'bg-warn', bad: 'bg-destructive', off: 'bg-muted-foreground' };
@@ -29,34 +31,45 @@ export type Models = {
 };
 
 // One shared subscription for every reader (#616): the first reader starts it, the last one stops it.
-const store = createModelsStore({
-  dispatch: api.dispatch,
-  providers: api.providers,
-  limits: api.limits,
-  onProviders: (fn) => events.subscribeJson<Record<string, ProviderState>>('providers', fn),
-  onLimits: (fn) => events.subscribe('limits', fn),
-  onConnection: (fn) => events.onConnection(fn),
-  onChanged: (fn) => {
-    window.addEventListener(MODELS_CHANGED, fn);
-    return () => window.removeEventListener(MODELS_CHANGED, fn);
-  },
-  every: (fn, ms) => {
-    const t = setInterval(fn, ms);
-    return () => clearInterval(t);
-  },
-  // Fallback while a CLI login runs: check back every 2 s, give up after 10 minutes.
-  pollLogins: (load) => pollLogins(load, () => {}),
-});
+const stores = new WeakMap<ProjectScope, ReturnType<typeof createModelsStore>>();
+
+function createScopedModels(scope: ProjectScope) {
+  const scoped = <T,>(load: () => Promise<T>) => async () => {
+    scope.signal.throwIfAborted();
+    return load();
+  };
+  return createModelsStore({
+    dispatch: scoped(api.dispatch),
+    providers: scoped(api.providers),
+    limits: scoped(api.limits),
+    onProviders: (fn) => events.subscribeJson<Record<string, ProviderState>>('providers', fn),
+    onLimits: (fn) => events.subscribe('limits', fn),
+    onConnection: (fn) => events.onConnection(fn),
+    onChanged: (fn) => {
+      window.addEventListener(MODELS_CHANGED, fn);
+      return () => window.removeEventListener(MODELS_CHANGED, fn);
+    },
+    every: (fn, ms) => {
+      const t = setInterval(fn, ms);
+      return () => clearInterval(t);
+    },
+    // Fallback while a CLI login runs: check back every 2 s, give up after 10 minutes.
+    pollLogins: (load) => pollLogins(load, () => {}),
+  });
+}
 
 /** Provider state and usage. Live through the `providers` event; reloads on reconnect, on MODELS_CHANGED and every minute. */
 export function useModels(): Models {
-  const snap = useSyncExternalStore(store.subscribe, store.get);
-  return useMemo(() => ({ ...snap, reload: store.reload }), [snap]);
+  const scope = useProjectScope();
+  let store = stores.get(scope);
+  if (!store) stores.set(scope, store = createScopedModels(scope));
+  const { subscribe, get, reload } = store;
+  const snap = useSyncExternalStore(subscribe, get);
+  return useMemo(() => ({ ...snap, reload }), [snap, reload]);
 }
 
 export function SidebarModels() {
   const models = useModels();
-  if (!models.status) return null;
   return (
     // One sunken well under the nav (#889 refresh): the rows sit a step below the sidebar paper.
     <div className="rounded-card bg-sunken p-1">
@@ -71,7 +84,9 @@ export function SidebarModels() {
 }
 
 function ModelRow({ meta, models }: { meta: ProviderMeta; models: Models }) {
-  const [open, setOpen] = useState(false);
+  const { generation } = useProjectScope();
+  const [openedIn, setOpenedIn] = useState<number | null>(null);
+  const open = openedIn === generation;
   const trigger = useRef<HTMLButtonElement>(null);
   const s = rowStatus(meta, models.providers[meta.id], !!models.status?.enabled, models.limits);
   // Usage card on hover and keyboard focus (#698); the click still opens 모델 연결.
@@ -83,6 +98,7 @@ function ModelRow({ meta, models }: { meta: ProviderMeta; models: Models }) {
   //   frame after closeTo's own focus frame;
   // - pointer: a pointer resting on the row gets a synthetic pointerenter after the layout change, so hover counts only
   //   once the pointer really moves over the row (a pointermove with movement).
+  useEffect(() => { card.close(); }, [generation, card.close]);
   const focusGate = useRef(false);
   const pointerGate = useRef(false);
   const frame = useRef(0);
@@ -123,7 +139,7 @@ function ModelRow({ meta, models }: { meta: ProviderMeta; models: Models }) {
           cancelAnimationFrame(frame.current);
           focusGate.current = true;
           pointerGate.current = true;
-          setOpen(true);
+          setOpenedIn(generation);
         }}
         className="max-md:h-11"
       >
@@ -137,13 +153,13 @@ function ModelRow({ meta, models }: { meta: ProviderMeta; models: Models }) {
           {s.text}
         </span>
       </SidebarMenuButton>
-      {card.open && !open && <SidebarUsageCard id={meta.id} meta={meta} anchor={trigger} statusText={s.text} />}
+      {card.open && !open && <SidebarUsageCard key={generation} id={meta.id} meta={meta} anchor={trigger} statusText={s.text} />}
       {open &&
         createPortal(
           <SettingsModal
             section="providers"
             onClose={() => {
-              closeTo(trigger, () => setOpen(false))();
+              closeTo(trigger, () => setOpenedIn(null))();
               cancelAnimationFrame(frame.current);
               frame.current = requestAnimationFrame(() => {
                 focusGate.current = false;
