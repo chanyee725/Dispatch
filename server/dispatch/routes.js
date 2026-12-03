@@ -3,6 +3,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { resolveTaskLead, resolveTaskOwner } from "../../shared/dispatch/task-assignment.ts";
 import { agentsSummary } from "./agents-summary.js";
 import { createChatStore } from "./chat-store.js";
 import { branchGraph, diff } from "./git.js";
@@ -136,8 +137,16 @@ export function routeTable(d) {
     if (!s) throw fail(404, "세션이 없어요");
     return s;
   };
+  const taskWithOwner = (task, sessions, field = "name") => {
+    const owner = resolveTaskOwner(task, sessions)?.[field] ?? null;
+    return task.owner === owner ? task : { ...task, owner };
+  };
   return [
-    ["GET", /^\/api\/state$/, async () => d.snapshot()],
+    ["GET", /^\/api\/state$/, async () => {
+      const snapshot = await d.snapshot();
+      const sessions = hub.sessions;
+      return { ...snapshot, tasks: snapshot.tasks.map(task => taskWithOwner(task, sessions)) };
+    }],
     ["GET", /^\/api\/usage$/, async (_, __, url) => {
       // ?folder=<path>: cost and tokens of that project's sessions (the daily chart stays account-wide, see usage()).
       const p = url?.searchParams.get("folder");
@@ -203,13 +212,17 @@ export function routeTable(d) {
     ["POST", /^\/api\/sessions\/clear-done$/, async () => ({ removed: hub.clearDone() })],
     ["GET", /^\/api\/limits$/, async () => d.providerLimits()],
     ["GET", /^\/api\/timeline$/, async () => hub.timeline()],
-    ["GET", /^\/api\/tasks$/, async () => ({ tasks: hub.tasks })],
+    ["GET", /^\/api\/tasks$/, async () => {
+      const sessions = hub.sessions;
+      return { tasks: hub.tasks.map(task => taskWithOwner(task, sessions)) };
+    }],
     // Compact read-only summary for the Claude Code mod pane (#755): usage windows, leads with their task board and
     // team, issue/PR numbers. Metadata only (agents-summary.js). PRs come from the cached issue list; ?pr=0 skips it.
     ["GET", /^\/api\/agents\/summary$/, async (_, __, url) => {
       const issues = url?.searchParams.get("pr") === "0" || !d.issues ? null : await d.issues().catch(() => null);
+      const sessions = hub.sessions;
       return agentsSummary({ project: { name: root ? path.basename(root) : "" }, limits: hub.currentLimits(),
-        sessions: hub.sessions.map(s => hub.publicSession(s)), tasks: hub.tasks, issues });
+        sessions: sessions.map(s => hub.publicSession(s)), tasks: hub.tasks.map(task => taskWithOwner(task, sessions, "id")), issues });
     }],
     ["GET", /^\/api\/branches$/, async () => branchGraph(root, { active: hub.sessions.filter(x => x.status !== "done" && x.branch).map(x => x.branch) })],
     // One row per session branch (#792): owner sessions, issue, ahead/behind, last commit, dirty flag, PR phase.
@@ -249,8 +262,25 @@ export function routeTable(d) {
       return { ...(await d.postAccounts({ pr, issue, summary: a.summary })), summary: a.summary };
     }],
     ["POST", /^\/api\/tasks$/, async (_, b) => {
-      const isNew = !b?.id;
-      const t = await hub.setTask(b?.lead || null, b || {});
+      const isNew = !b.id;
+      const lead = b.lead || null;
+      const existing = isNew ? null : store.data.tasks?.[b.id];
+      if (!isNew && existing?.id !== b.id) throw fail(404, "작업이 없어요");
+      if (existing && lead !== null && existing.lead !== lead) throw fail(409, "현재 작업 관리자만 갱신할 수 있어요");
+      const sessions = hub.sessions;
+      if (isNew && lead !== null && !resolveTaskLead({ lead }, sessions)) {
+        throw fail(409, "이 서버에서 작업을 맡을 수 있는 관리자 세션을 찾지 못했어요");
+      }
+      if (b.owner) {
+        const assignment = { lead: existing ? existing.lead : lead, folder: existing?.folder };
+        const owner = resolveTaskOwner({ ...assignment, owner: b.owner }, sessions);
+        // The hub stores a name. The selected session must still resolve when stored in that form.
+        if (!owner || resolveTaskOwner({ ...assignment, owner: owner.name }, sessions)?.id !== owner.id) {
+          throw fail(409, "이 프로젝트의 담당 세션을 확인할 수 없어요");
+        }
+        b = { ...b, owner: owner.name };
+      }
+      const t = taskWithOwner(await hub.setTask(lead, b), hub.sessions);
       // Creating by title: show the lead what is already open so a renamed copy of the same work stands out.
       // A new task also gets the ETA of past runs in its lane, so the lead's estimate starts from real numbers.
       return isNew && t.lead ? { ...t, open: hub.openTasks(t.lead, t.id), etaHint: hub.etaHint(t.lane) } : t;
