@@ -184,6 +184,19 @@ test("a reopened card ends the old grace period even if the card closes again be
   assert.deepEqual(events, [{ id: "L", reason: "automatic" }]);
 });
 
+test("automatic cleanup rechecks merge evidence at expiry when a card becomes commitless", () => {
+  const { lead, tasks, sessions, cleanup, events } = fixture();
+  cleanup.reconcile();
+  assert.equal(cleanup.scheduled(lead), true);
+
+  // Expiry must read the live card even without a board event.
+  Object.assign(tasks.T, { commit: null, mergeCheck: { ok: null, commit: null, base: null } });
+  mock.timers.tick(120_000);
+
+  assert.equal(sessions.L, lead);
+  assert.deepEqual(events, []);
+});
+
 test("turning off the setting during grace preserves an automatically scheduled lead", () => {
   const { team, sessions, cleanup, events } = fixture();
   cleanup.reconcile();
@@ -352,7 +365,7 @@ function scratchGit(t) {
 }
 
 for (const automatic of [true, false]) {
-  test(`${automatic ? "automatic cleanup" : "explicit finish"} accepts a card closed without a commit`, async t => {
+  test(`${automatic ? "automatic cleanup preserves the lead" : "explicit finish removes the lead"} with a card closed without a commit`, async t => {
     const { root, git } = scratchGit(t);
     const bin = fakeCliBin({ scenario: [{ event: "result", result: { status: "OK", response: "Work complete." } }] });
     t.after(() => bin.cleanup());
@@ -367,7 +380,8 @@ for (const automatic of [true, false]) {
     const closed = once(hub.rt(lead.id).proc, "close");
     await hub.setTask(lead.id, { id: card.id, stage: "done", ...(automatic ? {} : { commit: null }) });
     assert.equal(card.stage, "done");
-    assert.equal(card.mergeCheck.ok, null);
+    const { ok, commit, base } = card.mergeCheck;
+    assert.deepEqual({ ok, commit, base }, { ok: null, commit: null, base: null });
     const result = automatic ? null : cleanup.request(lead.id);
     assert.deepEqual(await closed, [0, null]);
     assert.equal(lead.last, "Work complete.");
@@ -377,8 +391,8 @@ for (const automatic of [true, false]) {
     mock.timers.tick(119_999);
     assert.equal(sessions.L, lead);
     mock.timers.tick(1);
-    assert.deepEqual(events, [{ id: lead.id, reason: automatic ? "automatic" : "explicit" }]);
-    assert.equal(sessions.L, undefined);
+    assert.equal(sessions.L, automatic ? lead : undefined);
+    assert.deepEqual(events, automatic ? [] : [{ id: lead.id, reason: "explicit" }]);
     assert.equal(tasks[card.id], card);
     assert.equal(git("rev-parse", "HEAD"), head);
   });
