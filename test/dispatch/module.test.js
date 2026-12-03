@@ -534,6 +534,34 @@ test('lead finish uses the saved setting, lead-only MCP and one SSE event per re
     [{ id: 'lead', reason: 'explicit' }, { id: 'auto', reason: 'automatic' }]);
   assert.deepEqual(events.filter((e) => e.event === 'removed').map((e) => e.data.id), ['child', 'lead', 'auto']);
   assert.equal(hub.store.data.tasks[card.id].stage, 'done', 'verified cards remain on the board');
+
+  await t.test('MCP inbox tools return delivery status, backpressure, and retry IDs', async () => {
+    sessions.inbox = { id: 'inbox', canSpawn: true, provider: 'claude', status: 'running', turns: 0 };
+    sessions.sender = { id: 'sender', parent: 'inbox', status: 'idle' };
+    assert.equal((await post('/api/settings', { team: { maxLeadInbox: 2 } })).status, 200);
+    const sender = cli({ DISPATCH_SELF: 'sender', DISPATCH_MODE: 'child' });
+    const call = (client, name, args) => client('tools/call', { name, arguments: args });
+    const report = { text: 'queued report', message_id: 'report-1' };
+    assert.deepEqual(result(await call(sender, 'message_lead', report)),
+      { ok: true, delivered: false, message_id: 'report-1' });
+
+    const instruction = { session_id: 'inbox', text: 'queued instruction', message_id: 'instruction-1' };
+    const send = (args = instruction) => call(leadMcp, 'send_message', args);
+    const accepted = await send();
+    assert.equal(accepted.result.isError, undefined);
+    assert.deepEqual(result(accepted), { ok: true, delivered: false, message_id: 'instruction-1' });
+    assert.deepEqual(result(await send()), { ok: true, delivered: false, duplicate: true, message_id: 'instruction-1' });
+
+    const full = { ok: false, code: 'lead_inbox_full', waiting: 2, limit: 2 };
+    const rejectedReport = await call(sender, 'message_lead', { ...report, message_id: 'report-2' });
+    assert.equal(rejectedReport.result.isError, undefined);
+    assert.deepEqual(result(rejectedReport), { ...full, message_id: 'report-2' });
+
+    const rejectedInstruction = await send({ ...instruction, message_id: 'instruction-2' });
+    assert.deepEqual(result(rejectedInstruction), { ...full, message_id: 'instruction-2' });
+    assert.equal(hub.publicSession(sessions.inbox).leadInboxCount, 2);
+    assert.equal(rejectedInstruction.result.isError, true);
+  });
 });
 
 test('work notification settings default off and persist independent partial updates', async () => {

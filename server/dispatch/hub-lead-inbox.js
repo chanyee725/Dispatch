@@ -9,7 +9,7 @@ function leadMessageId(id = randomUUID()) {
   return id;
 }
 
-// User instructions, session questions and teammate reports share one FIFO. All queued text stays in memory.
+// All queued text and delivery receipts stay in memory.
 export class HubLeadInbox {
   /** @this {import("./hub-util.js").HubThis} */
   messageSession(id, text, { images = null, messageId } = {}) {
@@ -22,17 +22,22 @@ export class HubLeadInbox {
     if (images?.length && lead.provider !== "claude") throw Object.assign(new Error("이미지는 Claude 세션에만 보낼 수 있어요"), { status: 400 });
     const r = this.rt(id);
     const key = leadMessageId(messageId);
-    if (r.acceptedLeadInstructions?.has(key)) return { ok: true, duplicate: true };
+    const accepted = r.acceptedLeadInstructions?.get(key);
+    if (accepted) return { ok: true, ...accepted, duplicate: true };
     // A fresh instruction explicitly resumes a cancelled or failed turn. Give the oldest accepted item
     // the turn even if the inbox is full, so a full inbox can still be resumed.
     const resume = r.leadInboxHeld || lead.asksUser || lead.status === "error";
     this.checkLeadInboxSpace(lead, { resume });
-    r.leadInbox.push({ text, images, order: ++this.leadReportSeq });
-    (r.acceptedLeadInstructions ||= new Set()).add(key);
+    const receipt = { delivered: false };
+    const item = { text, images, receipt, order: ++this.leadReportSeq, priority: false };
+    r.leadInbox.push(item);
+    (r.acceptedLeadInstructions ||= new Map()).set(key, receipt);
     if (resume) r.leadInboxResume = true;
-    this.emit("session", this.publicSession(lead));
+    const session = this.publicSession(lead);
+    item.priority = session.state === "waiting-teammate";
+    this.emit("session", session);
     this.drainLeadInbox(lead);
-    return { ok: true };
+    return { ok: true, ...receipt };
   }
 
   /** @this {import("./hub-util.js").HubThis} */
@@ -43,14 +48,16 @@ export class HubLeadInbox {
     if (!String(text).trim()) throw Object.assign(new Error("보낼 내용이 없어요"), { status: 400 });
     const key = leadMessageId(messageId);
     const out = this.rt(id);
-    if (out.acceptedLeadMessages?.has(key)) return { ok: true, duplicate: true };
+    const accepted = out.acceptedLeadMessages?.get(key);
+    if (accepted) return { ok: true, ...accepted, duplicate: true };
     const lead = sender.parent && this.get(sender.parent);
     if (!lead || lead.status === "done") throw Object.assign(new Error("연결된 관리자가 없어요"), { status: 400 });
     this.checkLeadInboxSpace(lead);
     const heading = `[${sender.name}(${sender.roleName}) 메시지${sender.branch ? ` · ${sender.branch}` : ""}]`;
-    (out.acceptedLeadMessages ||= new Set()).add(key);
-    this.queueLeadReport(sender, `${heading}\n${clip(redact(String(text)), 4000)}`, { board: false, messageId: key });
-    return { ok: true };
+    const receipt = { delivered: false };
+    (out.acceptedLeadMessages ||= new Map()).set(key, receipt);
+    this.queueLeadReport(sender, `${heading}\n${clip(redact(String(text)), 4000)}`, { board: false, receipt });
+    return { ok: true, ...receipt };
   }
 
   /** @this {import("./hub-util.js").HubThis} */
@@ -65,9 +72,9 @@ export class HubLeadInbox {
   }
 
   /** @this {import("./hub-util.js").HubThis} */
-  queueLeadReport(sender, text, { board = true, tellsLong = false, messageId, review } = {}) {
+  queueLeadReport(sender, text, { board = true, tellsLong = false, receipt, review } = {}) {
     this.rt(sender.id).pendingReports.push({
-      sender: sender.id, text: redact(text), board, tellsLong, messageId, review, order: ++this.leadReportSeq,
+      sender: sender.id, text: redact(text), board, tellsLong, receipt, review, order: ++this.leadReportSeq,
     });
     const lead = sender.parent && this.get(sender.parent);
     if (!lead || lead.status === "done") return;
@@ -147,7 +154,17 @@ export class HubLeadInbox {
     for (const pending of this.leadInboxQueues(lead)) {
       if (!queue || pending[0].order < queue[0].order) queue = pending;
     }
-    const item = queue?.[0];
+    let item = queue?.[0];
+    const own = r?.leadInbox;
+    // Retain priority for instructions accepted during a teammate wait, even if the teammate
+    // finishes before the lead can take its next turn. Select the oldest operator instruction.
+    if (own?.length && (lead.state === "waiting-teammate" || own.some(pending => pending.priority))) {
+      const instruction = own.find(pending => pending.receipt);
+      if (instruction) {
+        queue = own;
+        item = instruction;
+      }
+    }
     if (!item || item.dispatching || this.pausedFor(lead) || this.holdTeam?.(lead.id) || this.runBlock(lead)) return;
     // The replacement's handoff runs first. Keep the item in the queue that moves to the successor.
     if (this.replaceDue(lead) && this.replaceSession(lead)) return;
@@ -188,6 +205,7 @@ export class HubLeadInbox {
     const pending = sender ? this.rt(sender.id).pendingReports : queue;
     const index = pending.indexOf(item);
     if (index >= 0) pending.splice(index, 1);
+    if (item.receipt) item.receipt.delivered = true;
     if (!sender) return;
     // The length guard may replace a teammate on its next turn after its lead has heard the warning.
     if (item.tellsLong && sender.longRun) {

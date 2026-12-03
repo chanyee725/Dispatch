@@ -2,12 +2,13 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { which } from "../../server/dispatch/cli.js";
 import { Hub } from "../../server/dispatch/hub.js";
 import { patchTeam, teamSettings } from "../../server/dispatch/settings.js";
+import { fakeCliBin, fakeSpawner } from "../fixtures/fake-cli/index.mjs";
 
 function fixture({ automatic = true, status = "idle", card = true, root = "/tmp" } = {}) {
   const lead = { id: "L", canSpawn: true, provider: "openai", status: "idle" };
@@ -83,11 +84,20 @@ const blockers = [
   ["open ticket", "ticket", ({ tickets }) => { tickets.R = { lead: "L", status: "open" }; }],
   ["unfinished card", "board", ({ tasks }) => { tasks.T.stage = "merge"; }],
   ["unverified card", "board", ({ tasks }) => { delete tasks.T.mergeCheck; }],
+  ["named candidate with a skipped check", "board", ({ tasks }) => {
+    tasks.T.mergeCheck = { ok: null, commit: null, base: null };
+  }],
+  ["commitless card with invalidated proof", "board", ({ tasks }) => {
+    Object.assign(tasks.T, { commit: null, mergeCheck: null });
+  }],
   ["proof for a different SHA", "board", ({ tasks }) => { tasks.T.commit = "b".repeat(7); }],
   ["issue-linked PR without evidence for the named candidate", "board", ({ tasks }) => {
     Object.assign(tasks.T.mergeCheck, { via: "pr", candidate: tasks.T.commit, issue: 23 });
   }],
-  ["closed issue without merge evidence", "board", ({ tasks }) => { tasks.T.mergeCheck.via = "issue"; }],
+  ["closed issue without merge evidence", "board", ({ tasks }) => {
+    delete tasks.T.commit;
+    tasks.T.mergeCheck = { ok: true, via: "issue", candidate: null, commit: null, base: null };
+  }],
   ["active teammate", "team", ({ sessions }) => { sessions.K = { id: "K", parent: "L", status: "idle" }; }],
   ["active descendant behind a stopped teammate", "team", ({ sessions }) => {
     sessions.K = { id: "K", parent: "L", status: "done" };
@@ -172,6 +182,19 @@ test("a reopened card ends the old grace period even if the card closes again be
   assert.ok(sessions.L);
   mock.timers.tick(90_000);
   assert.deepEqual(events, [{ id: "L", reason: "automatic" }]);
+});
+
+test("automatic cleanup rechecks merge evidence at expiry when a card becomes commitless", () => {
+  const { lead, tasks, sessions, cleanup, events } = fixture();
+  cleanup.reconcile();
+  assert.equal(cleanup.scheduled(lead), true);
+
+  // Expiry must read the live card even without a board event.
+  Object.assign(tasks.T, { commit: null, mergeCheck: { ok: null, commit: null, base: null } });
+  mock.timers.tick(120_000);
+
+  assert.equal(sessions.L, lead);
+  assert.deepEqual(events, []);
 });
 
 test("turning off the setting during grace preserves an automatically scheduled lead", () => {
@@ -339,6 +362,40 @@ function scratchGit(t) {
   git("switch", "-q", "develop");
   git("merge", "-q", "--ff-only", "fix/candidate");
   return { root, git, commit };
+}
+
+for (const automatic of [true, false]) {
+  test(`${automatic ? "automatic cleanup preserves the lead" : "explicit finish removes the lead"} with a card closed without a commit`, async t => {
+    const { root, git } = scratchGit(t);
+    const bin = fakeCliBin({ scenario: [{ event: "result", result: { status: "OK", response: "Work complete." } }] });
+    t.after(() => bin.cleanup());
+    const { hub, lead, cleanup, sessions, tasks, events } = fixture({ root, automatic, card: false });
+    t.after(() => hub.stopAll());
+    hub.spawnCli = fakeSpawner(bin);
+    Object.assign(lead, { provider: "gemini", model: "gemini-fake-flash", perm: "auto", cwd: root, turns: 0 });
+    const head = git("rev-parse", "HEAD");
+    const card = await hub.setTask(lead.id, { title: "Work without a commit" });
+
+    hub.startGemini(lead, "Finish the work.");
+    const closed = once(hub.rt(lead.id).proc, "close");
+    await hub.setTask(lead.id, { id: card.id, stage: "done", ...(automatic ? {} : { commit: null }) });
+    assert.equal(card.stage, "done");
+    const { ok, commit, base } = card.mergeCheck;
+    assert.deepEqual({ ok, commit, base }, { ok: null, commit: null, base: null });
+    const result = automatic ? null : cleanup.request(lead.id);
+    assert.deepEqual(await closed, [0, null]);
+    assert.equal(lead.last, "Work complete.");
+    assert.ok(bin.calls().some(call => call.bin === "agy" && call.cwd === root));
+    if (!automatic) assert.deepEqual(result, { ok: true });
+
+    mock.timers.tick(119_999);
+    assert.equal(sessions.L, lead);
+    mock.timers.tick(1);
+    assert.equal(sessions.L, automatic ? lead : undefined);
+    assert.deepEqual(events, automatic ? [] : [{ id: lead.id, reason: "explicit" }]);
+    assert.equal(tasks[card.id], card);
+    assert.equal(git("rev-parse", "HEAD"), head);
+  });
 }
 
 for (const automatic of [true, false]) {

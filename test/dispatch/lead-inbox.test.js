@@ -107,8 +107,8 @@ test("Codex and Gemini wait for the old process to close before starting the nex
 
 test("full requests are explicit, sender reports stay pending in cross-sender order, and retries are idempotent", () => {
   const { hub, store, lead, a, b, done, report, inboxCount, messages } = fixture({ limit: 1 });
-  assert.deepEqual(hub.messageLead(a.id, "same text", "one"), { ok: true });
-  assert.deepEqual(hub.messageLead(a.id, "same text", "one"), { ok: true, duplicate: true });
+  assert.deepEqual(hub.messageLead(a.id, "same text", "one"), { ok: true, delivered: false });
+  assert.deepEqual(hub.messageLead(a.id, "same text", "one"), { ok: true, delivered: false, duplicate: true });
   assert.throws(() => hub.messageLead(a.id, "same text", "two"), e => e.status === 429 && e.code === "lead_inbox_full" && e.waiting === 1 && e.limit === 1);
   report(b, "private-pending report B");
   report(a, "private-pending report A");
@@ -120,8 +120,8 @@ test("full requests are explicit, sender reports stay pending in cross-sender or
   assert.deepEqual(messages(), ["same text", "private-pending report B", "private-pending report A"]);
   assert.equal(hub.rt(b.id).pendingReports.length, 0);
   assert.equal(inboxCount(), 0);
-  assert.deepEqual(hub.messageLead(a.id, "same text", "one"), { ok: true, duplicate: true });
-  assert.deepEqual(hub.messageLead(a.id, "same text", "two"), { ok: true });
+  assert.deepEqual(hub.messageLead(a.id, "same text", "one"), { ok: true, delivered: true, duplicate: true });
+  assert.deepEqual(hub.messageLead(a.id, "same text", "two"), { ok: true, delivered: false });
   done();
   assert.deepEqual(messages(), ["same text", "private-pending report B", "private-pending report A", "same text"]);
 });
@@ -274,7 +274,7 @@ test("handoff replaces only a queued finding confirmed resolved on a previous ca
   }
   done(next);
   assert.equal(hub.transcript(next.id).filter(e => e.kind === "user").length, 7);
-  assert.deepEqual(hub.messageLead(a.id, "Explicit report", "report-1"), { ok: true, duplicate: true });
+  assert.deepEqual(hub.messageLead(a.id, "Explicit report", "report-1"), { ok: true, delivered: true, duplicate: true });
 });
 
 for (const [name, abbreviated] of [
@@ -435,7 +435,7 @@ test("accepted explicit messages follow a reparent ahead of newer items even whe
   const { hub, lead, a, b, add, attach, done, report, inboxCount, work } = fixture({ limit: 2 });
   const next = add("next");
   attach(next);
-  assert.deepEqual(hub.messageLead(a.id, "same", "first"), { ok: true });
+  assert.deepEqual(hub.messageLead(a.id, "same", "first"), { ok: true, delivered: false });
   report(a, "report between");
   hub.setParent(a.id, null);
   assert.equal(hub.rt(a.id).pendingReports.length, 2);
@@ -444,7 +444,7 @@ test("accepted explicit messages follow a reparent ahead of newer items even whe
   hub.setParent(b.id, next.id);
   report(b, "new lead report");
   hub.setParent(a.id, next.id);
-  assert.deepEqual(hub.messageLead(a.id, "same", "first"), { ok: true, duplicate: true });
+  assert.deepEqual(hub.messageLead(a.id, "same", "first"), { ok: true, delivered: false, duplicate: true });
   assert.throws(() => hub.messageLead(a.id, "same", "second"), { status: 429, code: "lead_inbox_full" });
   done(lead);
   assert.deepEqual(work, []);
@@ -670,8 +670,8 @@ test("lead replacement moves the queue with its teammates and board tasks, and r
   assert.equal(work.length, 1);
   assert.match(work[0], /이전 세션/);
   assert.doesNotMatch(work[0], /first|second|user instruction/);
-  assert.deepEqual(hub.messageLead(a.id, "first", "one"), { ok: true, duplicate: true });
-  assert.deepEqual(hub.messageSession(successor.id, "user instruction", { messageId: "user-1" }), { ok: true, duplicate: true });
+  assert.deepEqual(hub.messageLead(a.id, "first", "one"), { ok: true, delivered: false, duplicate: true });
+  assert.deepEqual(hub.messageSession(successor.id, "user instruction", { messageId: "user-1" }), { ok: true, delivered: false, duplicate: true });
   done(successor);
   done(successor);
   done(successor);
@@ -684,7 +684,7 @@ test("lead replacement moves the queue with its teammates and board tasks, and r
 test("the HTTP route returns structured backpressure with no payload, and retries the same ID safely", async () => {
   const { hub, a, done } = fixture({ limit: 1 });
   const post = messagePost(hub, `/api/sessions/${a.id}/to-lead`);
-  assert.deepEqual(await post({ text: "queued", messageId: "one" }), { status: 200, body: { ok: true } });
+  assert.deepEqual(await post({ text: "queued", messageId: "one" }), { status: 200, body: { ok: true, delivered: false } });
   const full = await post({ text: "keep at sender", messageId: "two" });
   assert.equal(full.status, 429);
   assert.equal(full.body.code, "lead_inbox_full");
@@ -692,16 +692,16 @@ test("the HTTP route returns structured backpressure with no payload, and retrie
   assert.equal(full.body.limit, 1);
   assert.doesNotMatch(JSON.stringify(full.body), /keep at sender/);
   done();
-  assert.deepEqual(await post({ text: "keep at sender", messageId: "two" }), { status: 200, body: { ok: true } });
-  assert.deepEqual(await post({ text: "keep at sender", messageId: "two" }), { status: 200, body: { ok: true, duplicate: true } });
+  assert.deepEqual(await post({ text: "keep at sender", messageId: "two" }), { status: 200, body: { ok: true, delivered: false } });
+  assert.deepEqual(await post({ text: "keep at sender", messageId: "two" }), { status: 200, body: { ok: true, delivered: false, duplicate: true } });
 });
 
 test("busy lead HTTP user requests share report FIFO and backpressure while guards hold delivery", async () => {
   const { hub, lead, a, done, report, inboxCount, work } = fixture({ limit: 3 });
   const post = messagePost(hub, `/api/sessions/${lead.id}/message`);
   const postUser = messageId => post({ text: "same instruction", messageId });
-  const accepted = { status: 200, body: { ok: true } };
-  const duplicate = { status: 200, body: { ok: true, duplicate: true } };
+  const accepted = { status: 200, body: { ok: true, delivered: false } };
+  const duplicate = { status: 200, body: { ok: true, delivered: false, duplicate: true } };
   assert.deepEqual(await postUser("user-1"), accepted);
   report(a, "teammate report");
   assert.deepEqual(await postUser("user-2"), accepted);
@@ -718,7 +718,7 @@ test("busy lead HTTP user requests share report FIFO and backpressure while guar
   hub.checkTeams();
   assert.deepEqual(work, ["same instruction"]);
   assert.deepEqual(await postUser("user-3"), accepted);
-  assert.deepEqual(await postUser("user-1"), duplicate);
+  assert.deepEqual(await postUser("user-1"), { status: 200, body: { ok: true, delivered: true, duplicate: true } });
   done();
   assert.match(work.at(-1), /\nteammate report$/);
   done();
@@ -733,6 +733,62 @@ test("busy lead HTTP user requests share report FIFO and backpressure while guar
   const busy = await messagePost(worker.hub, `/api/sessions/${worker.a.id}/message`)({ text: "worker instruction" });
   assert.equal(busy.status, 400);
   assert.deepEqual(worker.hub.transcript(worker.a.id), []);
+});
+
+test("waiting-teammate delivers operator instructions FIFO before older reports once the hold clears", async () => {
+  const { hub, lead, a, b, done, report, inboxCount, work } = fixture({ limit: 4 });
+  const post = messagePost(hub, `/api/sessions/${lead.id}/message`);
+  hub.touch(b, { status: "running" });
+  hub.pausedFor = () => true;
+  report(a, "older report");
+  await post({ text: "first instruction", messageId: "user-1" });
+  done();
+  assert.equal(hub.publicSession(lead).state, "waiting-teammate");
+
+  await post({ text: "second instruction", messageId: "user-2" });
+  assert.deepEqual(work, []);
+  assert.equal(inboxCount(), 3);
+
+  const perms = hub.rt(lead.id).perms;
+  perms.set("permission", { requestId: "permission", tool: "Bash" });
+  hub.pausedFor = () => false;
+  hub.checkTeams();
+  assert.deepEqual(work, []);
+  perms.clear();
+  hub.checkTeams();
+  assert.deepEqual(work, ["first instruction"]);
+  hub.touch(b, { status: "idle" });
+  done();
+  assert.deepEqual(work, ["first instruction", "second instruction"]);
+  done();
+  assert.match(work[2], /older report$/);
+  assert.equal(inboxCount(), 0);
+});
+
+test("lead HTTP responses distinguish acceptance, delivery and retries", async () => {
+  const { hub, lead, a, proc, done, work } = fixture();
+  const toLead = messagePost(hub, `/api/sessions/${a.id}/to-lead`);
+  const toSession = messagePost(hub, `/api/sessions/${lead.id}/message`);
+  const report = { text: "report", messageId: "report" };
+  const instruction = { text: "instruction", messageId: "instruction" };
+
+  assert.deepEqual(await toLead(report), { status: 200, body: { ok: true, delivered: false } });
+  done();
+  assert.deepEqual(await toLead(report), { status: 200, body: { ok: true, delivered: true, duplicate: true } });
+  done();
+
+  const write = proc.stdin.write;
+  let confirm;
+  proc.stdin.write = (line, callback) => { confirm = () => write(line, callback); };
+  assert.deepEqual(await toSession(instruction), { status: 200, body: { ok: true, delivered: false } });
+  assert.deepEqual(await toSession(instruction), { status: 200, body: { ok: true, delivered: false, duplicate: true } });
+  confirm();
+  assert.deepEqual(await toSession(instruction), { status: 200, body: { ok: true, delivered: true, duplicate: true } });
+  assert.equal(work.length, 2);
+  proc.stdin.write = write;
+  done();
+  assert.deepEqual(await toSession({ text: "immediate" }), { status: 200, body: { ok: true, delivered: true } });
+  assert.deepEqual(await toLead(instruction), { status: 200, body: { ok: true, delivered: false } });
 });
 
 test("repeated quota interrupts of one teammate turn enqueue one handoff", () => {
