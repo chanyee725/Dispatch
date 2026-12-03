@@ -46,10 +46,11 @@ export function App() {
   const [boardOpen, setBoardOpen] = useState<{ id: string; n: number } | null>(null);
 
   const [scope, setScope] = useState(projectTransport.scope);
-  const [selectedPort, setSelectedPort] = useState<number | null>(null);
-  const selectProject = useCallback(({ project, remote }: Selection) => {
+  const selectedPort = scope.remote ? Number(new URL(scope.remote.origin).port) : null;
+  const selectProject = useCallback(({ remote }: Selection) => {
     const active = projectTransport.scope().remote;
-    if (active?.origin === remote?.origin && active?.instanceId === remote?.instanceId) return;
+    if (active?.origin === remote?.origin && active?.target.instanceId === remote?.target.instanceId &&
+        active?.source.instanceId === remote?.source.instanceId) return;
     flushSync(() => {
       setScope(projectTransport.activate(remote));
       resetState();
@@ -57,7 +58,6 @@ export function App() {
       clearLiveTarget();
       clearIssueTarget();
       toast.dismiss();
-      setSelectedPort(remote ? project.port : null);
       setBoardOpen(null);
       setBoardExtra(null);
       setSection(s => ({ kind: 'board', tab: s.tab }));

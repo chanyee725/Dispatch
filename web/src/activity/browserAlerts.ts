@@ -8,7 +8,8 @@ export function watchBrowserAlerts(
   accepts: (offer: NotificationOffer) => boolean,
   open: (id: string, offer: NotificationOffer) => void,
 ) {
-  const { signal, generation } = projectTransport.scope();
+  const { signal, generation, remote } = projectTransport.scope();
+  if (remote) return () => {};
   let watching = true;
   const shown = new Set<Notification>();
   const eligible = (offer: NotificationOffer) => watching && !signal.aborted && alertsOn() && accepts(offer);

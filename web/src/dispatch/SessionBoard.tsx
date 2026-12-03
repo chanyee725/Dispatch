@@ -217,7 +217,7 @@ function BoardMenu({ onCreate, disabled }: { onCreate: () => void; disabled: boo
   const { note, status } = useStatusLine();
   const { pr, toggle, broken } = usePrTracking(status, '');
   const [said, setSaid] = useState('');
-  const { signal } = useProjectScope();
+  const { signal, remote } = useProjectScope();
   const clear = async (all: boolean) => {
     if (all && !(await askConfirm({ title: `세션 ${sessions.length}개를 모두 정리할까요?`, body: '실행 중인 세션도 멈춰요.', ok: '모두 정리', danger: true }))) return;
     if (signal.aborted) return;
@@ -250,7 +250,11 @@ function BoardMenu({ onCreate, disabled }: { onCreate: () => void; disabled: boo
             모든 세션 정리
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuCheckboxItem
+          {remote ? (
+            <DropdownMenuItem asChild>
+              <a href={new URL('/#board', remote.origin).href}>기존 주소에서 PR·CI 추적 설정</a>
+            </DropdownMenuItem>
+          ) : <DropdownMenuCheckboxItem
             checked={pr === true}
             disabled={pr === null || pr === 'unsupported'}
             title={pr === 'unsupported' ? '이 서버에선 바꿀 수 없어요' : prNote || '이 워크스페이스에서 gh로 PR과 CI 상태를 확인해요.'}
@@ -258,7 +262,7 @@ function BoardMenu({ onCreate, disabled }: { onCreate: () => void; disabled: boo
             onCheckedChange={toggle}
           >
             PR·CI 추적
-          </DropdownMenuCheckboxItem>
+          </DropdownMenuCheckboxItem>}
         </DropdownMenuContent>
       </DropdownMenu>
       <span role="status" className="sr-only">

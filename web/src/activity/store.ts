@@ -56,6 +56,7 @@ const stores = new WeakMap<ProjectScope, ReturnType<typeof watchActivity>>();
 
 export function onNewActivity(fn: Listener) {
   const scope = projectTransport.scope();
+  if (scope.remote) return () => {};
   let store = stores.get(scope);
   if (!store) stores.set(scope, store = watchActivity(scope));
   return store.subscribe(fn);

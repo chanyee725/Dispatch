@@ -1,4 +1,3 @@
-import { useProjectScope } from '../../root/ProjectScope';
 // 설정 > 모델 연결 (#624): one row per provider (Claude, OpenAI Codex, Gemini; PROVIDERS in modelConnect.ts) with its
 // mark (#621), state, CLI line and one action that follows the state (연결 → 취소 → 해제, 다시 확인 when the CLI is
 // missing), inline in the 설정 modal (the sidebar model rows open it here). Codex can
@@ -70,18 +69,6 @@ function useAccounts(models: Models): Record<string, string | null> | undefined 
 }
 
 export default function ProvidersSection() {
-  const { remote } = useProjectScope();
-  if (remote) {
-    return (
-      <SectionFrame title="모델 연결" hint="프로젝트의 기존 주소에서 모델 연결을 관리해요." testId="settings-section-providers">
-        <a className="text-sm underline underline-offset-2" href={new URL('/#board=settings', remote.origin).href}>기존 주소에서 설정 열기</a>
-      </SectionFrame>
-    );
-  }
-  return <LocalProvidersSection />;
-}
-
-function LocalProvidersSection() {
   const models = useModels();
   const accounts = useAccounts(models);
   const { load } = useSettingsLoad();

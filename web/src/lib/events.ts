@@ -214,10 +214,33 @@ export function fetchEventSource(request: (signal: AbortSignal) => Promise<Respo
   return source;
 }
 
-function eventClient(scope: ReturnType<typeof projectTransport.scope>) {
-  return createEventsClient(() => typeof window === 'undefined' ? null : fetchEventSource((signal) =>
-    scope.fetch('/api/events', { headers: { accept: 'text/event-stream' }, cache: 'no-store', signal }),
-  ), { signal: scope.signal });
+function openEvents(request: typeof projectTransport.shellFetch) {
+  return typeof window === 'undefined' ? null : fetchEventSource(signal =>
+    request('/api/events', { headers: { accept: 'text/event-stream' }, cache: 'no-store', signal }),
+  );
+}
+
+/** Shell events, including shared preferences, always follow the document server. */
+export const shellEvents: EventsClient = createEventsClient(() => openEvents(projectTransport.shellFetch));
+
+function eventClient(scope: ReturnType<typeof projectTransport.scope>): EventsClient {
+  if (scope.remote) return createEventsClient(() => openEvents(scope.fetch), { signal: scope.signal });
+  // Reuse the document stream for the local board, but release its handlers when the board changes project.
+  const scoped = (subscribe: () => () => void) => {
+    if (scope.signal.aborted) return () => {};
+    const off = subscribe();
+    const release = () => {
+      scope.signal.removeEventListener('abort', release);
+      off();
+    };
+    scope.signal.addEventListener('abort', release, { once: true });
+    return release;
+  };
+  return {
+    subscribe: (type, fn) => scoped(() => shellEvents.subscribe(type, fn)),
+    subscribeJson: (type, fn) => scoped(() => shellEvents.subscribeJson(type, fn)),
+    onConnection: (fn) => scoped(() => shellEvents.onConnection(fn)),
+  };
 }
 
 let scope = projectTransport.scope();

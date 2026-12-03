@@ -1,49 +1,57 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { api, projectsApi } from '../../web/src/api.ts';
+import { api as boardApi } from '../../web/src/dispatch/store.ts';
 import { clearChats } from '../../web/src/shell/chatHistory.ts';
-import { createProjectPicker, createProjectTransport, serviceAddress, serviceProjects, verifyProject, projectTransport, type ServiceProject } from '../../web/src/lib/projectTransport.ts';
+import { createProjectPicker, createProjectTransport, projectTransport, serviceAddress, serviceProjects, verifyProject } from '../../web/src/lib/projectTransport.ts';
 
 const shell = 'http://localhost:4101';
-const local = { name: 'shell', port: 4101, current: true, instanceId: 'local' };
-const peer = { name: 'peer', port: 4102, current: false, instanceId: 'peer' };
-const other = { name: 'other', port: 4103, current: false, instanceId: 'other' };
+const identity = (n: number) => ({ version: '1.2.3', protocol: 1, instanceId: `12345678-abcd-4321-9234-123456789ab${n}` });
+const local = { name: 'shell', port: 4101, current: true, identity: identity(1) };
+const peer = { name: 'peer', port: 4102, current: false, identity: identity(2) };
+const other = { name: 'other', port: 4103, current: false, identity: identity(3) };
+const remote = { origin: 'http://localhost:4102', target: peer.identity, source: local.identity };
 
-test('project destinations use only integer registry ports and the shell loopback hostname', () => {
+test('project destinations use only integer registry ports and supported shell loopback hostnames', () => {
   assert.equal(serviceAddress(shell, peer), 'http://localhost:4102/#board');
-  assert.equal(serviceAddress('http://[::1]:4101', peer), 'http://[::1]:4102/#board');
+  assert.equal(serviceAddress('http://127.0.0.1:4101', peer), 'http://127.0.0.1:4102/#board');
+  assert.equal(serviceAddress('http://[::1]:4101', peer), null);
   assert.equal(serviceAddress('https://localhost:4101', peer), null);
   assert.equal(serviceAddress('http://example.test:4101', peer), null);
   assert.equal(serviceAddress(shell, { ...peer, port: 65536 }), null);
   assert.equal(serviceAddress(shell, { ...local, port: peer.port }), null);
   assert.deepEqual(serviceProjects({ projects: [peer, peer, local, { ...other, port: '4103' }] }).map(p => p.port), [local.port]);
+  const [valid, legacy, invalid] = serviceProjects({ projects: [local, { ...peer, identity: undefined }, { ...other, identity: {} }] });
+  assert.deepEqual(valid.identity, local.identity);
+  assert.equal(legacy.identity, undefined);
+  assert.equal(invalid.identity, null);
 });
 
 test('unknown, superseded and replaced registrations cannot change the selection', async () => {
   let registry = [local, peer, other];
-  const verify = new Map<number, (value: 'verified') => void>();
-  const picker = createProjectPicker(shell, () => registry, (project) => new Promise(resolve => verify.set(project.port, resolve)));
+  const handshakes = new Map<string, (value: boolean) => void>();
+  const picker = createProjectPicker(shell, () => registry, ({ target }) => new Promise(resolve => handshakes.set(target.instanceId, resolve)));
   assert.deepEqual(await picker.pick(9999), { kind: 'ignored' });
   const first = picker.pick(peer.port);
   const second = picker.pick(other.port);
-  verify.get(peer.port)?.('verified');
+  handshakes.get(peer.identity.instanceId)?.(true);
   assert.deepEqual(await first, { kind: 'ignored' });
-  registry = [local, peer, { ...other, instanceId: 'replacement' }];
-  verify.get(other.port)?.('verified');
-  assert.deepEqual(await second, { kind: 'ignored' });
-  assert.deepEqual(await picker.pick(local.port), { kind: 'selected', project: local, remote: null });
+  registry = [local, peer, { ...other, identity: identity(4) }];
+  handshakes.get(other.identity.instanceId)?.(true);
+  assert.deepEqual(await second, { kind: 'unavailable', href: 'http://localhost:4103/#board' });
+  assert.deepEqual(await picker.pick(local.port), { kind: 'selected', remote: null });
 });
 
-test('incompatible and unavailable selections only return a registered fallback', async () => {
-  const picker = createProjectPicker(shell, () => [local, peer, other], async (project) => {
-    if (project === other) throw new Error('offline');
-    return 'incompatible';
-  });
+test('legacy and unavailable peers keep the selection and return their verified registry link', async () => {
+  let checked = 0;
+  const picker = createProjectPicker(shell, () => [local, { ...peer, identity: undefined }, other],
+    async () => { checked++; throw new Error('offline'); });
   assert.deepEqual(await picker.pick(peer.port), { kind: 'incompatible', href: 'http://localhost:4102/#board' });
   assert.deepEqual(await picker.pick(other.port), { kind: 'unavailable', href: 'http://localhost:4103/#board' });
+  assert.equal(checked, 1, 'a legacy peer is never contacted from the browser');
 });
 
-test('only the active scope can send project requests and remote routing keeps guard headers', async () => {
+test('only the active scope can send project requests and remote routing keeps only contract headers', async () => {
   const calls: { url: string; init?: RequestInit }[] = [];
   const transport = createProjectTransport(async (url, init) => {
     calls.push({ url: String(url), init });
@@ -51,49 +59,49 @@ test('only the active scope can send project requests and remote routing keeps g
   });
   const old = transport.scope();
   await old.fetch('/api/state');
-  const picker = createProjectPicker(shell, () => [peer], async () => 'verified');
-  const result = await picker.pick(peer.port);
-  assert.equal(result.kind, 'selected');
-  if (result.kind !== 'selected') return;
-  transport.activate(result.remote);
+  transport.activate(remote);
   await assert.rejects(old.fetch('/api/sessions/one/kill', { method: 'POST' }), { name: 'AbortError' });
-  await transport.scope().fetch('/api/sessions/one/message', { method: 'POST', headers: { 'x-drawing': '1' } });
+  await transport.scope().fetch('/api/sessions/one/message', {
+    method: 'POST', body: JSON.stringify({ text: 'fixture' }), headers: { 'x-drawing': '1', 'x-drawing-client': 'app' },
+  });
   await transport.shellFetch('/api/service-projects');
   await assert.rejects(transport.scope().fetch('/api/../api/providers/accounts'), TypeError);
+  await assert.rejects(transport.scope().fetch('/api/workspace/pr-tracking', { method: 'POST' }), TypeError);
+  await assert.rejects(transport.scope().fetch('/api/settings', { method: 'POST' }), TypeError);
   await assert.rejects(transport.scope().fetch('http://localhost:4103/api/state'), TypeError);
   assert.deepEqual(calls.map(({ url }) => url), ['/api/state', 'http://localhost:4102/api/sessions/one/message', '/api/service-projects']);
   assert.equal(calls[1].init?.credentials, 'omit');
   assert.equal(calls[1].init?.redirect, 'error');
-  const headers = new Headers(calls[1].init?.headers);
-  assert.equal(headers.get('x-dispatch'), '1');
-  assert.equal(headers.get('x-dispatch-instance'), 'peer');
-  assert.equal(headers.get('x-drawing'), '1');
+  assert.deepEqual(Object.fromEntries(new Headers(calls[1].init?.headers)), {
+    'content-type': 'application/json',
+    'x-dispatch': '1',
+    'x-dispatch-version': '1.2.3',
+    'x-dispatch-protocol': '1',
+    'x-dispatch-instance': remote.target.instanceId,
+    'x-dispatch-source-instance': remote.source.instanceId,
+  });
 });
 
-test('the provisional handshake compares app and protocol versions, protection and instance', async (t) => {
-  const hello = { protocol: 1, appVersion: '1.2.3', protected: true };
-  let peerResponse = { ...hello, instanceId: peer.instanceId };
-  let requestedPeer = 0;
+test('the protected state read must accept both instances and return board data before selection', async (t) => {
+  let requested = 0;
+  let response = () => Response.json({ sessions: [] });
   t.mock.method(globalThis, 'fetch', async (url, init) => {
-    assert.equal(new Headers(init?.headers).get('x-dispatch'), '1');
-    if (url === '/api/project-switch') return Response.json({ ...hello, instanceId: local.instanceId });
-    assert.equal(url, 'http://localhost:4102/api/project-switch');
-    assert.equal(init?.credentials, 'omit');
-    assert.equal(init?.redirect, 'error');
-    requestedPeer++;
-    return Response.json(peerResponse);
+    assert.equal(url, 'http://localhost:4102/api/state');
+    assert.equal(init?.method, 'GET');
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get('x-dispatch-instance'), peer.identity.instanceId);
+    assert.equal(headers.get('x-dispatch-source-instance'), local.identity.instanceId);
+    requested++;
+    return response();
   });
-
-  const picker = (project: ServiceProject = peer) => createProjectPicker(shell, () => [project], verifyProject).pick(project.port);
-  assert.equal((await picker()).kind, 'selected');
-  peerResponse = { ...hello, instanceId: 'reused-port' };
-  assert.equal((await picker()).kind, 'unavailable');
-  peerResponse = { ...hello, protected: false, instanceId: peer.instanceId };
-  assert.equal((await picker()).kind, 'unavailable');
-  peerResponse = { ...hello, protocol: 2, instanceId: peer.instanceId };
-  assert.equal((await picker()).kind, 'incompatible');
-  assert.equal((await picker({ ...peer, appVersion: '1.0.0' })).kind, 'incompatible');
-  assert.equal(requestedPeer, 4, 'a registered app version mismatch needs no cross-origin request');
+  const pick = (destination = peer) => createProjectPicker(shell, () => [local, destination], verifyProject).pick(peer.port);
+  assert.equal((await pick()).kind, 'selected');
+  response = () => Response.json({ sessions: [] }, { status: 403 });
+  assert.equal((await pick()).kind, 'unavailable');
+  response = () => Response.json({ status: 'unexpected' });
+  assert.equal((await pick()).kind, 'unavailable');
+  assert.equal((await pick({ ...peer, identity: { ...peer.identity, version: '1.0.0' } })).kind, 'incompatible');
+  assert.equal(requested, 3);
 });
 
 test('a fetch that resolves after its scope was left cannot publish a response', async () => {
@@ -111,20 +119,16 @@ test('body APIs switch projects while shell metadata, theme and history stay on 
     calls.push({ url: String(url), method: init?.method, instance: new Headers(init?.headers).get('x-dispatch-instance') });
     return Response.json({ projects: [], removed: 0 });
   });
-  const picker = createProjectPicker(shell, () => [peer], async () => 'verified');
-  const selected = await picker.pick(peer.port);
-  assert.equal(selected.kind, 'selected');
-  if (selected.kind !== 'selected') return;
-  projectTransport.activate(selected.remote);
+  projectTransport.activate(remote);
   t.after(() => projectTransport.activate(null));
   await projectsApi.projects();
-  await api.setPrTracking(false);
+  await boardApi('POST', '/api/sessions/clear-done');
   await api.shellInfo();
   await api.setUserDefaults({ theme: 'dark' });
   await clearChats();
   assert.deepEqual(calls, [
-    { url: 'http://localhost:4102/api/workspace/projects', method: 'GET', instance: 'peer' },
-    { url: 'http://localhost:4102/api/workspace/pr-tracking', method: 'POST', instance: 'peer' },
+    { url: 'http://localhost:4102/api/workspace/projects', method: 'GET', instance: remote.target.instanceId },
+    { url: 'http://localhost:4102/api/sessions/clear-done', method: 'POST', instance: remote.target.instanceId },
     { url: '/api/info', method: 'GET', instance: null },
     { url: '/api/user-defaults', method: 'POST', instance: null },
     { url: '/api/chats', method: 'DELETE', instance: null },

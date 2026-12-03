@@ -1,6 +1,6 @@
 // The browser paints the first frame. Shared preferences then update the theme across project servers.
 import { api, type UserDefaultsStatus } from './api';
-import { events } from './lib/events';
+import { shellEvents } from './lib/events';
 import { themeStore, setThemePref, type ThemePref } from './theme';
 
 type Client = Pick<typeof api, 'userDefaults' | 'setUserDefaults'>;
@@ -27,7 +27,7 @@ export function startThemeSync(client: Client = api) {
       setThemePref('system');
     }
   };
-  const stopEvents = events.subscribeJson<UserDefaultsStatus>('user-defaults', (r) => {
+  const stopEvents = shellEvents.subscribeJson<UserDefaultsStatus>('user-defaults', (r) => {
     streamed = true;
     apply(r);
   });

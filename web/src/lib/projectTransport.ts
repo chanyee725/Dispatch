@@ -1,18 +1,24 @@
+type ConnectionIdentity = { version: string; protocol: number; instanceId: string };
+
 export type ServiceProject = {
   name: string;
   port: number;
   current: boolean;
   sessionCount?: number | null;
-  instanceId?: string;
-  protocol?: number;
-  appVersion?: string;
+  identity?: ConnectionIdentity | null;
 };
 
 const validPort = (port: unknown): port is number =>
   typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535;
 
-const validInstance = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(id);
-const validProtocol = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+function parseIdentity(value: unknown): ConnectionIdentity | null {
+  if (!value || typeof value !== 'object') return null;
+  const { version, protocol, instanceId } = value as Partial<ConnectionIdentity>;
+  if (typeof version !== 'string' || !/^[\w.+-]+$/.test(version) ||
+      typeof protocol !== 'number' || !Number.isSafeInteger(protocol) || protocol < 1 ||
+      typeof instanceId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(instanceId)) return null;
+  return { version, protocol, instanceId };
+}
 
 export function serviceProjects(value: unknown): ServiceProject[] {
   const projects = (value as { projects?: unknown } | null)?.projects;
@@ -25,9 +31,7 @@ export function serviceProjects(value: unknown): ServiceProject[] {
       port: p.port,
       current: p.current,
       sessionCount: Number.isSafeInteger(p.sessionCount) && p.sessionCount >= 0 ? p.sessionCount : null,
-      instanceId: validInstance(p.instanceId) ? p.instanceId : undefined,
-      protocol: validProtocol(p.protocol) ? p.protocol : undefined,
-      appVersion: typeof p.appVersion === 'string' ? p.appVersion : undefined,
+      identity: p.identity === undefined ? undefined : parseIdentity(p.identity),
     });
   }
   return [...byPort.values()].filter(p => p !== null);
@@ -38,77 +42,108 @@ export function serviceAddress(shellOrigin: string, project: ServiceProject): st
   if (!validPort(project.port)) return null;
   const shellPort = Number(shell.port || (shell.protocol === 'https:' ? 443 : 80));
   if (project.current) return project.port === shellPort ? new URL('/#board', shell).href : null;
-  if (shell.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(shell.hostname) || project.port === shellPort) return null;
+  if (shell.protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(shell.hostname) ||
+      !shell.port || project.port === 80 || project.port === shellPort) return null;
   shell.port = String(project.port);
-  shell.hash = 'board';
-  return shell.href;
+  return new URL('/#board', shell).href;
 }
 
-type Remote = { origin: string; instanceId: string };
-type Verification = 'verified' | 'incompatible' | 'unavailable';
-type Verify = (project: ServiceProject, origin: string, signal: AbortSignal) => Promise<Verification>;
-export type Selection = { kind: 'selected'; project: ServiceProject; remote: Remote | null };
+type Remote = { origin: string; target: ConnectionIdentity; source: ConnectionIdentity };
+type Verify = (remote: Remote, signal: AbortSignal) => Promise<boolean>;
+export type Selection = { kind: 'selected'; remote: Remote | null };
 type Pick = Selection | { kind: 'ignored' } | { kind: 'incompatible' | 'unavailable'; href: string };
+
+const sameVersion = (a: ConnectionIdentity, b: ConnectionIdentity) => a.version === b.version && a.protocol === b.protocol;
+const sameIdentity = (a?: ConnectionIdentity | null, b?: ConnectionIdentity | null) =>
+  a && b && sameVersion(a, b) && a.instanceId === b.instanceId;
 
 export function createProjectPicker(shellOrigin: string, registered: () => readonly ServiceProject[], verify: Verify) {
   let pending: AbortController | undefined;
+  const shellPort = Number(new URL(shellOrigin).port);
   const cancel = () => { pending?.abort(); pending = undefined; };
   return {
     cancel,
     async pick(port: number): Promise<Pick> {
       cancel();
-      const project = registered().find(p => p.port === port);
+      const entries = registered();
+      const project = entries.find(p => p.port === port);
       const href = project && serviceAddress(shellOrigin, project);
       if (!project || !href) return { kind: 'ignored' };
-      if (project.current) return { kind: 'selected', project, remote: null };
+      if (project.current) return { kind: 'selected', remote: null };
+      const target = project.identity;
+      if (target === undefined) return { kind: 'incompatible', href };
+      const source = entries.find(p => p.current && p.port === shellPort)?.identity;
+      if (!source || !target || source.instanceId === target.instanceId) return { kind: 'unavailable', href };
+      if (!sameVersion(source, target)) return { kind: 'incompatible', href };
 
+      const remote = { origin: new URL(href).origin, target, source };
       const request = pending = new AbortController();
-      const origin = new URL(href).origin;
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5_000)]);
-      let outcome: Verification;
+      let verified = false;
       try {
-        outcome = await verify(project, origin, signal);
-        signal.throwIfAborted();
+        verified = await verify(remote, signal) && !signal.aborted;
       } catch {
-        outcome = 'unavailable';
+        // A failed CORS request can mean an unavailable server or a replaced registration.
       }
       if (request.signal.aborted) return { kind: 'ignored' };
       pending = undefined;
-      const fresh = registered().find(p => p.port === port);
-      if (!fresh || fresh.current || fresh.name !== project.name || fresh.instanceId !== project.instanceId ||
-          fresh.protocol !== project.protocol || fresh.appVersion !== project.appVersion) return { kind: 'ignored' };
-      if (outcome === 'verified' && project.instanceId) {
-        return { kind: 'selected', project, remote: { origin, instanceId: project.instanceId } };
-      }
-      return { kind: outcome === 'incompatible' ? 'incompatible' : 'unavailable', href };
+      const fresh = registered();
+      const destination = fresh.find(p => !p.current && p.port === port && p.name === project.name);
+      if (!destination) return { kind: 'ignored' };
+      const document = fresh.find(p => p.current && p.port === shellPort);
+      return verified && sameIdentity(destination.identity, target) && sameIdentity(document?.identity, source)
+        ? { kind: 'selected', remote }
+        : { kind: 'unavailable', href };
     },
   };
 }
 
-const dispatchHeader = 'x-dispatch';
-const instanceHeader = 'x-dispatch-instance';
-const crossOrigin = { credentials: 'omit', redirect: 'error', cache: 'no-store' } as const;
+// The matching server table in server/dispatch/routes.js remains the authority.
+const remoteRoutes: Record<string, readonly RegExp[]> = {
+  GET: [
+    /^\/api\/(info|dispatch|state|events|tasks|tickets|timeline|usage|limits|branches|prs|issues)$/,
+    /^\/api\/branches\/(live|tree)$/,
+    /^\/api\/workspace\/(projects|pr-tracking)$/,
+    /^\/api\/sessions\/[\w-]+\/(messages|live|diff)$/,
+  ],
+  POST: [
+    /^\/api\/sessions(\/(clear|clear-done))?$/,
+    /^\/api\/sessions\/[\w-]+\/(message|interrupt|kill|remove|permission)$/,
+    /^\/api\/tasks\/[\w-]+\/park$/,
+    /^\/api\/tickets\/[\w-]+\/resume$/,
+  ],
+};
 
-// Provisional wire contract. The registry is the authority for which instance a row represents.
-const handshakePath = '/api/project-switch';
-type Handshake = { protocol?: unknown; appVersion?: unknown; instanceId?: unknown; protected?: unknown };
+const fetchRequest: typeof fetch = (input, init) => fetch(input, init);
+function fetchRemote(request: typeof fetch, remote: Remote, path: string, init?: RequestInit) {
+  const url = new URL(path, remote.origin);
+  const method = init?.method ?? 'GET';
+  if (!path.startsWith('/api/') || url.origin !== remote.origin ||
+      !Object.hasOwn(remoteRoutes, method) || !remoteRoutes[method].some(route => route.test(url.pathname))) {
+    throw new TypeError('Route is unavailable in a remote project');
+  }
+  const headers = new Headers({
+    'x-dispatch': '1',
+    'x-dispatch-version': remote.target.version,
+    'x-dispatch-protocol': String(remote.target.protocol),
+    'x-dispatch-instance': remote.target.instanceId,
+    'x-dispatch-source-instance': remote.source.instanceId,
+  });
+  const accept = new Headers(init?.headers).get('accept');
+  if (accept) headers.set('accept', accept);
+  if (init?.body != null) headers.set('content-type', 'application/json');
+  return request(url.href, {
+    method, headers, body: init?.body, signal: init?.signal,
+    mode: 'cors', credentials: 'omit', redirect: 'error', cache: 'no-store',
+  });
+}
 
-export const verifyProject: Verify = async (project, origin, signal) => {
-  const headers = { [dispatchHeader]: '1' };
-  const shell = await fetch(handshakePath, { headers, cache: 'no-store', redirect: 'error', signal });
-  if (!shell.ok) return 'unavailable';
-  const local: Handshake | null = await shell.json();
-  if (!local || !validProtocol(local.protocol) || typeof local.appVersion !== 'string' || !local.appVersion) return 'unavailable';
-  if ((project.protocol !== undefined && project.protocol !== local.protocol) ||
-      (project.appVersion !== undefined && project.appVersion !== local.appVersion)) return 'incompatible';
-
-  const response = await fetch(origin + handshakePath, { ...crossOrigin, headers, signal });
-  if (response.status === 404 || response.status === 426) return 'incompatible';
-  if (!response.ok) return 'unavailable';
-  const peer: Handshake | null = await response.json();
-  if (!peer || !validProtocol(peer.protocol) || typeof peer.appVersion !== 'string' || !peer.appVersion) return 'unavailable';
-  if (peer.protocol !== local.protocol || peer.appVersion !== local.appVersion) return 'incompatible';
-  return peer.protected === true && validInstance(peer.instanceId) && peer.instanceId === project.instanceId ? 'verified' : 'unavailable';
+/** The board state GET passes the same origin and instance gates as remote actions and SSE. */
+export const verifyProject: Verify = async (remote, signal) => {
+  const response = await fetchRemote(fetchRequest, remote, '/api/state', { signal });
+  if (!response.ok) return false;
+  const snapshot: { sessions?: unknown } | null = await response.json();
+  return Array.isArray(snapshot?.sessions);
 };
 
 export type ProjectScope = {
@@ -117,8 +152,6 @@ export type ProjectScope = {
   readonly signal: AbortSignal;
   fetch: (path: string, init?: RequestInit) => Promise<Response>;
 };
-
-const fetchRequest: typeof fetch = (input, init) => fetch(input, init);
 
 export function createProjectTransport(request: typeof fetch = fetchRequest) {
   let controller: AbortController;
@@ -131,20 +164,9 @@ export function createProjectTransport(request: typeof fetch = fetchRequest) {
       async fetch(path, init) {
         const combined = init?.signal ? AbortSignal.any([signal, init.signal]) : signal;
         combined.throwIfAborted();
-        if (!remote) {
-          const result = await request(path, { ...init, signal: combined });
-          combined.throwIfAborted();
-          return result;
-        }
-        const url = new URL(path, remote.origin);
-        if (!path.startsWith('/api/') || url.origin !== remote.origin ||
-            !url.pathname.startsWith('/api/') || /^\/api\/(providers|user-defaults|chats|service-projects)(\/|$)/.test(decodeURIComponent(url.pathname))) {
-          throw new TypeError('Route is unavailable in a remote project');
-        }
-        const headers = new Headers(init?.headers);
-        headers.set(dispatchHeader, '1');
-        headers.set(instanceHeader, remote.instanceId);
-        const result = await request(url.href, { ...init, ...crossOrigin, headers, signal: combined });
+        const result = remote
+          ? await fetchRemote(request, remote, path, { ...init, signal: combined })
+          : await request(path, { ...init, signal: combined });
         combined.throwIfAborted();
         return result;
       },

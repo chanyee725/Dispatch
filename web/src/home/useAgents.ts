@@ -17,8 +17,12 @@ export function useAgents(): { agents: AgentsState; retry: () => void } {
     setAttempt((n) => n + 1);
   }, []);
   useEffect(() => {
+    const scope = projectTransport.scope();
+    if (scope.remote) {
+      setAgents('off');
+      return;
+    }
     const ctl = new AbortController();
-      const scope = projectTransport.scope();
     let streamed = false; // an event already came in: a late GET answer must not roll it back
     const load = () =>
       void scope.fetch('/api/workspace/agents', { signal: ctl.signal })
