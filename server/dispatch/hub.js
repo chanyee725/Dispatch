@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import { spawnCli } from "./cli.js";
+import { conflictingTaskOwner, resolveTaskLead, resolveTaskOwner } from "../../shared/dispatch/task-assignment.ts";
 import { redact } from "./redact.js";
 import { permissionResponse } from "./permission-response.js";
 import { branchStatus, dropWorktree, integrationBranch, prepareWorkdir, verifyMerged } from "./git.js";
@@ -32,7 +33,7 @@ export { AGY_MODES, CODEX_SANDBOX, PROVIDERS, PROVIDER_NAMES, UNSUPPORTED_MODEL,
 // Compare the fields that identify what was checked and who owns the card.
 function sameTaskCandidate(tasks, task, snapshot) {
   return tasks[snapshot.id] === task &&
-    ["id", "lead", "folder", "owner", "title", "commit", "stage"].every(key => task[key] === snapshot[key]);
+    ["id", "lead", "folder", "owner", "ownerId", "title", "commit", "stage"].every(key => task[key] === snapshot[key]);
 }
 
 const workingStatus = status => status === "starting" || status === "running";
@@ -114,9 +115,16 @@ export class Hub extends EventEmitter {
       if (s.folder === undefined) { s.folder = deriveFolder(s, store.data.pipelines); colored = true; }
     }
     // Backfill cards while the saved lead still gives us the original project.
+    const sessions = this.sessions;
     for (const t of Object.values(store.data.tasks || {})) {
       const folder = t.lead == null ? undefined : this.get(t.lead)?.folder;
       if (t.folder === undefined && folder !== undefined) { t.folder = folder; colored = true; }
+      if (t.owner && t.ownerId === undefined) {
+        const owner = resolveTaskOwner(t, sessions);
+        t.ownerId = (owner ?? conflictingTaskOwner(t, sessions))?.id ?? null;
+        if (owner) t.owner = owner.name;
+        colored = true;
+      }
       if (!taskUsesEta(t) && (t.etaAt != null || t.etaSetAt != null || t.etaEstimated || t.etaRefreshNeeded || t.stuck?.reason === "over-eta")) {
         clearTaskEta(t);
         colored = true;
@@ -230,7 +238,10 @@ export class Hub extends EventEmitter {
     if (patch.status === "running" && patch.status !== prev) { const r = this.live.get(s.id); if (r) r.lastEventAt = Date.now(); }
     // A new turn, a permission request or a stop ends the auto-remove grace period.
     if (patch.status && patch.status !== "idle") this.cancelAutoRemove(s.id);
-    if (s.parent && isOpenStatus(prev) !== isOpenStatus(s.status)) this.refreshTeamEtas(s.parent);
+    if (isOpenStatus(prev) !== isOpenStatus(s.status)) {
+      const emitted = s.parent && this.refreshTeamEtas(s.parent);
+      if (!emitted && (s.canSpawn || this.hasAssignedTasks(s.id))) this.emit("tasks", this.tasks);
+    }
     if (patch.status === "error" && prev !== "error") this.noticeError(s);
     if (s.stuck && patch.status) this.refreshStuck(s, Date.now(), false);
     this.store.save();
@@ -303,12 +314,9 @@ export class Hub extends EventEmitter {
     } else if (next) Object.assign(s.stuck, next);
   }
 
-  /** The session a task's owner names ("Juno" or "Juno(구현자)"), preferring an open one under the task's lead. */
+  /** The live session assigned to the card in its lead's project. */
   ownerSession(t) {
-    const name = t.owner && String(t.owner).split(/[\s(·,/]/)[0];
-    if (!name) return null;
-    const hits = this.sessions.filter(x => x.name === name);
-    return hits.find(x => x.parent === t.lead && isOpenStatus(x.status)) || hits.find(x => isOpenStatus(x.status)) || hits[0] || null;
+    return resolveTaskOwner(t, this.sessions);
   }
 
   taskStuckOf(t, now = Date.now()) {
@@ -388,9 +396,25 @@ export class Hub extends EventEmitter {
 
   get tasks() {
     const cut = Date.now() - 6 * 3600_000; // finished work drops off after six hours
+    const sessions = this.sessions;
     return Object.values(this.store.data.tasks ||= {})
       .filter(t => !this.get(t.lead)?.pendingParkTicket && (t.stage !== "done" || t.updatedAt > cut))
-      .sort((a, b) => a.createdAt - b.createdAt);
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map(t => this.publicTask(t, sessions));
+  }
+
+  publicTask(task, sessions = this.sessions) {
+    const owner = resolveTaskOwner(task, sessions);
+    if (owner && task.owner === owner.name) return task;
+    if (!owner && !task.owner && !task.ownerId && task.stuck?.reason !== "stage-mismatch") return task;
+    // Keep the recorded lead available to explicit handoff, while withholding a conflicting board label.
+    const lead = !owner && conflictingTaskOwner(task, sessions) ? null : task.lead;
+    const stuck = !owner && task.stuck?.reason === "stage-mismatch" ? null : task.stuck;
+    return { ...task, lead, owner: owner?.name ?? null, ...(task.ownerId !== undefined && { ownerId: owner?.id ?? null }), stuck };
+  }
+
+  hasAssignedTasks(id) {
+    return Object.values(this.store.data.tasks || {}).some(task => task.ownerId === id);
   }
 
   invalidateTeamEtas(...leads) {
@@ -402,10 +426,10 @@ export class Hub extends EventEmitter {
   }
 
   refreshTeamEtas(lead) {
-    if (this.invalidateTeamEtas(lead)) {
-      this.store.save();
-      this.emit("tasks", this.tasks);
-    }
+    if (!this.invalidateTeamEtas(lead)) return false;
+    this.store.save();
+    this.emit("tasks", this.tasks);
+    return true;
   }
 
   taskCommits(task) {
@@ -417,7 +441,7 @@ export class Hub extends EventEmitter {
    * `commit` (hash or branch) first checks the commit is on the integration branch; if not, the
    * task stays open and `mergeCheck` says why. Closing without a commit (abandoned work) skips it.
    */
-  async setTask(lead, input) {
+  async setTask(lead, input, { validateAssignment = false } = {}) {
     const STAGES = ["plan", "impl", "review", "test", "merge", "done", "blocked"];
     const all = (this.store.data.tasks ||= {});
     const owner = lead && this.get(lead);
@@ -438,6 +462,17 @@ export class Hub extends EventEmitter {
     }
     if (input.id && !t) throw Object.assign(new Error("작업이 없어요"), { status: 404 });
     if (t) this.assertTaskNotParking(t.id);
+    const assignment = { lead: t ? t.lead : lead, folder: t?.folder };
+    const sessions = this.sessions;
+    let assignedOwner = input.owner ? resolveTaskOwner({ ...assignment, owner: input.owner }, sessions) : null;
+    if (validateAssignment) {
+      if (!t && lead !== null && !resolveTaskLead(assignment, sessions)) {
+        throw Object.assign(new Error("이 서버에서 작업을 맡을 수 있는 관리자 세션을 찾지 못했어요"), { status: 409 });
+      }
+      if (input.owner && !assignedOwner) {
+        throw Object.assign(new Error("이 프로젝트의 담당 세션을 확인할 수 없어요"), { status: 409 });
+      }
+    }
     const blockedReason = input.stage === "blocked" || input.blocked_reason !== undefined
       ? waitingReason(input.blocked_reason ?? input.note ?? t?.blockedReason, "대기 사유") : undefined;
     if (!t) {
@@ -467,6 +502,7 @@ export class Hub extends EventEmitter {
           throw Object.assign(new Error("병합을 확인하는 동안 작업이 바뀌었어요. 현재 카드로 다시 시도하세요"), { status: 409 });
         }
         this.assertTaskNotParking(t.id);
+        if (assignedOwner) assignedOwner = resolveTaskOwner({ ...assignment, ownerId: assignedOwner.id }, this.sessions);
         t.mergeCheck = { ...check, candidate: commit, at: Date.now() };
         if (!check.ok) stage = null; // stays open; the attention strip shows mergeCheck
       } else {
@@ -493,7 +529,11 @@ export class Hub extends EventEmitter {
     }
     if (step !== undefined) t.step = step;
     const previousOwner = t.owner;
-    if (input.owner !== undefined) t.owner = input.owner ? String(input.owner).slice(0, 60) : null;
+    const previousOwnerId = t.ownerId;
+    if (input.owner !== undefined) {
+      t.owner = assignedOwner?.name ?? (!validateAssignment && input.owner ? String(input.owner).slice(0, 60) : null);
+      t.ownerId = assignedOwner?.id ?? null;
+    }
     if (!taskUsesEta(t) || input.eta_minutes !== undefined) {
       clearTaskEta(t);
       if (taskUsesEta(t) && input.eta_minutes != null) {
@@ -502,7 +542,7 @@ export class Hub extends EventEmitter {
         t.etaSetAt = now;
       }
     } else {
-      if (stage || previousOwner !== t.owner) invalidateTaskEta(t);
+      if (stage || previousOwner !== t.owner || previousOwnerId !== t.ownerId) invalidateTaskEta(t);
       if ((stage || created) && !t.etaRefreshNeeded) defaultEta(t, Object.values(all));
     }
     // Editing a closed card's commit invalidates its old merge proof.
@@ -1144,6 +1184,12 @@ export class Hub extends EventEmitter {
     const moved = old.canSpawn ? " 팀원과 작업 보드는 이 세션으로 옮겨졌다." : "";
     const note = `[Dispatch] 이전 세션 ${old.name}이(가) 누적 ${mtok}M 토큰을 넘어 같은 설정의 새 세션인 너로 바꿨다.${moved} 이전 대화는 이 세션에 없다. 필요한 상태는 작업 폴더·브랜치·git log·docs로 다시 확인하라.\n\n[직전 응답]\n${prev || "(없음)"}${team}\n\n[이어서 할 일]\n${next}`;
     this.store.data.sessions[s.id] = s;
+    for (const task of Object.values(this.store.data.tasks || {})) {
+      if (task.ownerId === old.id) {
+        task.ownerId = s.id;
+        task.owner = s.name;
+      }
+    }
     // Teammates, the board, limit tickets and plans follow the lead; the old id is gone after remove().
     for (const c of this.sessions) if (c.parent === old.id) c.parent = s.id;
     for (const bag of [this.store.data.tasks, this.store.data.tickets, this.store.data.pipelines])
@@ -1221,7 +1267,8 @@ export class Hub extends EventEmitter {
     const gone = this.get(id);
     this.cancelAutoRemove(id);
     this.kill(id, { sessionCleanup: strict || parked || this.live.get(id)?.replacing });
-    if (gone?.canSpawn && this.tasks.some(t => t.lead === id && t.stage !== "done")) {
+    if (gone?.canSpawn && !gone.pendingParkTicket &&
+        Object.values(this.store.data.tasks || {}).some(t => t.lead === id && t.stage !== "done")) {
       (this.store.data.parkLeads ||= {})[id] = {
         settings: leadSettings(gone), commonPrompt: gone.commonPrompt, branch: gone.branch, folder: gone.folder,
       };
@@ -1318,7 +1365,7 @@ export class Hub extends EventEmitter {
     const etaChanged = previousParent !== nextParent && isOpenStatus(s.status) &&
       this.invalidateTeamEtas(previousParent, nextParent);
     this.touch(s, { parent: nextParent });
-    if (etaChanged) this.emit("tasks", this.tasks);
+    if (etaChanged || (previousParent !== nextParent && this.hasAssignedTasks(id))) this.emit("tasks", this.tasks);
     this.refreshParentInboxes(previous, next);
   }
 
