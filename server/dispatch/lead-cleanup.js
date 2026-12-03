@@ -1,10 +1,13 @@
 import { isCommitSha, resolveBranchTip } from "./git.js";
 import { taskIssue } from "./task-close.js";
 
-function hasCurrentMergeProof(card) {
+function isFinishedCard(card) {
+  if (card.stage !== "done") return false;
   const proof = card.mergeCheck;
-  if (proof?.ok !== true || proof.via === "issue") return false;
   const candidate = card.commit ?? null;
+  // setTask records a skipped check when it closes work without a candidate.
+  if (candidate === null && proof?.ok === null && proof.commit === null && proof.base === null) return true;
+  if (proof?.ok !== true || proof.via === "issue") return false;
   if (proof.via === "pr") {
     // An issue-linked PR can close the card, but cannot prove a named commit or branch merged.
     return candidate === null && proof.candidate === null && proof.issue != null && proof.issue === taskIssue(card);
@@ -48,7 +51,7 @@ export class LeadCleanup {
     if (Object.values(hub.store.data.tickets || {}).some(t => t.lead === lead.id && t.status === "open")) return "ticket";
 
     const cards = this.cards(lead.id);
-    if (cards.some(t => t.stage !== "done" || !hasCurrentMergeProof(t))) return "board";
+    if (!cards.every(isFinishedCard)) return "board";
     // Explicit finish can close a lead whose work did not require a board card.
     if (!explicit && !cards.length) return "board";
     const sessions = hub.sessions;
