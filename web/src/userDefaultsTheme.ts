@@ -1,6 +1,6 @@
-// Keeps the theme in ~/.dispatch/drawing.json (E555, #724). The browser's own copy (theme.ts, localStorage) still paints
-// the first frame; the file then wins once it answers, and a theme picked here is written back to it.
-import { api } from './api';
+// The browser paints the first frame. Shared preferences then update the theme across project servers.
+import { api, type UserDefaultsStatus } from './api';
+import { events } from './lib/events';
 import { themeStore, setThemePref, type ThemePref } from './theme';
 
 type Client = Pick<typeof api, 'userDefaults' | 'setUserDefaults'>;
@@ -12,12 +12,29 @@ export function startThemeSync(client: Client = api) {
   let last: ThemePref | null = null;
   let stopped = false;
   let unsub: (() => void) | null = null;
+  let streamed = false;
+  let hadSharedTheme = false;
+  const apply = (r: UserDefaultsStatus) => {
+    if (r.sharedFile ? r.sharedError : r.error) return;
+    const saved = r.values.theme;
+    if (saved && FILE_THEMES.has(saved)) {
+      hadSharedTheme = true;
+      last = saved;
+      setThemePref(saved);
+    } else if (hadSharedTheme) {
+      hadSharedTheme = false;
+      last = 'system';
+      setThemePref('system');
+    }
+  };
+  const stopEvents = events.subscribeJson<UserDefaultsStatus>('user-defaults', (r) => {
+    streamed = true;
+    apply(r);
+  });
   void client
     .userDefaults()
     .then((r) => {
-      if (stopped || r.error) return; // a broken file: keep the browser's choice; 설정 shows the error
-      const saved = r.values.theme;
-      if (saved && FILE_THEMES.has(saved)) setThemePref(saved);
+      if (!stopped && !streamed) apply(r);
     })
     .catch(() => {})
     .finally(() => {
@@ -32,6 +49,7 @@ export function startThemeSync(client: Client = api) {
     });
   return () => {
     stopped = true;
+    stopEvents();
     unsub?.();
   };
 }

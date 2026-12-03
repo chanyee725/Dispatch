@@ -1,5 +1,5 @@
 // 설정 > 일반 (#624): the theme, browser notifications (this browser only, work with Dispatch off), the user's
-// defaults from ~/.dispatch/drawing.json (UserDefaultsForm, #724) and the answer
+// startup and shared defaults (UserDefaultsForm, #724) and the answer
 // style switch (a team setting, saved through POST /api/settings `team`; read-only with Dispatch off, #620).
 import { useId, useState } from 'react';
 import { Switch } from '../../components/ui/switch';
