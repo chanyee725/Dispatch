@@ -114,7 +114,7 @@ async function fixture(t) {
   };
   const lead = await start("claude", "manual", claudeText("준비됐어요."));
   await until(() => hub.get(lead).status === "idle");
-  return { base, hub, lead, inputs, offers, start, post, put, root };
+  return { base, hub, lead, inputs, offers, start, post, put, root, store };
 }
 
 test("fake providers route supported structured questions and a teammate's plain question to the original session", async t => {
@@ -219,6 +219,49 @@ test("a Codex request ID replay cannot answer a new process that reuses the wire
   assert.equal(replies().length, 1);
   assert.equal((await reply(second)).status, 200);
   assert.deepEqual(replies()[1].message, { id: 0, result: { answers: { second: { answers: [CHOICE] } } } });
+});
+
+test("a full lead inbox leaves the web question waiting and drains reports in order after the answer", async t => {
+  const { hub, inputs, post, put, root, start, store } = await fixture(t);
+  store.data.settings.team.maxLeadInbox = 1;
+  const gate = join(root, "ask-after-reports");
+  const lead = await start("openai", "plan", [
+    { $waitFor: gate },
+    { method: "item/completed", params: { ...codexIds, item: { type: "agentMessage", id: "ask", text: QUESTION } } },
+    codexCompleted,
+  ]);
+  const turns = () => inputs.filter(input => input.id === lead && input.message?.method === "turn/start")
+    .map(input => input.message.params.input[0].text);
+  const first = "First queued report.";
+  const second = "Second queued report.";
+  for (const text of [first, second]) {
+    const worker = await start("claude", "auto", claudeText(text), lead);
+    await until(() => hub.rt(worker).pendingReports.length === 1);
+  }
+  assert.equal(hub.leadInboxSize(hub.get(lead)), 1);
+  writeFileSync(gate, "");
+  await until(() => hub.get(lead).asksUser && !hub.rt(lead).proc);
+  assert.equal(hub.publicSession(hub.get(lead)).state, "waiting");
+  assert.equal(turns().length, 1);
+
+  put("openai", [codexCompleted]);
+  const route = `/api/sessions/${lead}/message`;
+  const answer = { text: CHOICE, messageId: "web-answer" };
+  const holdTeam = hub.holdTeam;
+  hub.holdTeam = id => id === lead || holdTeam?.(id);
+  assert.deepEqual(await post(route, answer), { status: 200, body: { ok: true, delivered: false } });
+  assert.deepEqual(await post(route, answer), { status: 200, body: { ok: true, delivered: false, duplicate: true } });
+  assert.equal((await post(route, { ...answer, messageId: "second-answer" })).status, 409);
+  assert.equal(turns().length, 1);
+  assert.equal(hub.publicSession(hub.get(lead)).state, "waiting");
+
+  hub.holdTeam = holdTeam;
+  hub.drainLeadInbox(hub.get(lead));
+  await until(() => turns().length === 4 && !hub.rt(lead).proc);
+  assert.equal(turns()[1], CHOICE);
+  assert.ok(turns()[2].includes(first));
+  assert.ok(turns()[3].includes(second));
+  assert.equal(hub.leadInboxSize(hub.get(lead)), 0);
 });
 
 const browserEnabled = process.env.DRAW_E2E === "1" && process.env.CHROME && process.env.PLAYWRIGHT_CORE;
