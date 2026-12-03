@@ -23,18 +23,24 @@ export function asksUser(text) {
 /** The question a final answer ends with, for the session's `ask` (#886); "" when it asks nothing. */
 export const askOf = text => (text ? askLineOf(text) : "");
 
+const ADDRESSEE = /^(?:@(?<mention>[\p{L}\p{N}-]+)(?=\s|[,，:：]|$)|(?<name>[\p{L}\p{N}-]+?)(?:(?<honorific>님)\s*[,，:：]|[:：]))/u;
+
 /** Resolve a leading addressee against active sessions in the sender's project. */
 export function questionRecipientOf(sender, text, sessions) {
   const line = askLineOf(text, Infinity).replace(/^질문\s+\d+\s*\/\s*\d+\s*[:：]\s*/, "");
-  const explicit = /^@([\p{L}\p{N}-]+)(?:\s|[,，:：]|$)/u.exec(line)
-    ?? /^([\p{L}\p{N}-]+?)(?:님\s*[,，:：]|[:：])/u.exec(line);
+  const explicit = ADDRESSEE.exec(line);
   if (!explicit) return null;
-  const rest = line.slice(explicit[0].length);
-  if (/^\s*[,，:：]?\s*(?:(?:및|또는|or|and|[&/])\s*)?@/i.test(rest)) return null;
-  const name = explicit[1].toLowerCase();
-  const matches = sessions.filter(s => s.id !== sender.id && !s._killed &&
-    s.status !== "done" && s.status !== "error" && (s.folder ?? null) === (sender.folder ?? null) &&
-    s.name?.toLowerCase() === name);
+  const rest = line.slice(explicit[0].length)
+    .replace(/^\s*[,，:：]?\s*(?:(?:및|또는|or\b|and\b|[&/])\s*)?/i, "");
+  const second = ADDRESSEE.exec(rest)?.groups;
+  if (rest.startsWith("@") || second?.honorific) return null;
+  const available = sessions.filter(s => s.id !== sender.id && !s._killed &&
+    s.status !== "done" && s.status !== "error" && (s.folder ?? null) === (sender.folder ?? null));
+  // A bare "Name:" can also be a topic heading. Only a known session makes it another addressee.
+  const secondName = second?.name?.toLowerCase();
+  if (secondName && available.some(s => s.name?.toLowerCase() === secondName)) return null;
+  const name = (explicit.groups.mention ?? explicit.groups.name).toLowerCase();
+  const matches = available.filter(s => s.name?.toLowerCase() === name);
   if (matches.length !== 1) return null;
   return { id: matches[0].id, name: matches[0].name };
 }

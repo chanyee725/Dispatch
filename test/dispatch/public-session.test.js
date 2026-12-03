@@ -153,6 +153,10 @@ test("an explicitly addressed final question waits on the named teammate and que
 
   hub.touch(lead, { status: "running" });
   assert.equal(hub.publicSession(lead).waitingTeammate, null);
+
+  hub.rt(lead.id).lastText = "@Bo: 경로: 어느 쪽으로 할까요?";
+  hub.touch(lead, { status: "idle" });
+  assert.equal(hub.publicSession(lead).waitingTeammate, "Bo");
 });
 
 test("a teammate question to its own lead uses the existing report queue once", () => {
@@ -173,6 +177,9 @@ test("unresolved recipients keep the old person question behavior", () => {
     ["@Bo, 어느 쪽으로 할까요?", [session({ id: "x", name: "Bo", status: "done" })]],
     ["@Bo, 어느 쪽으로 할까요?", [session({ id: "x", name: "Bo" }), session({ id: "y", name: "Bo" })]],
     ["@Bo, @Jae, 어느 쪽으로 할까요?", [session({ id: "x", name: "Bo" }), session({ id: "y", name: "Jae" })]],
+    ["@Bo, Jae님: 어느 쪽으로 할까요?", [session({ id: "x", name: "Bo" }), session({ id: "y", name: "Jae" })]],
+    ["@Bo 또는 Jae: 어느 쪽으로 할까요?", [session({ id: "x", name: "Bo" }), session({ id: "y", name: "Jae" })]],
+    ["Bo님, @Jae: 어느 쪽으로 할까요?", [session({ id: "x", name: "Bo" }), session({ id: "y", name: "Jae" })]],
     ["Bo의 작업부터 확인할까요?", [session({ id: "x", name: "Bo" })]],
     ["@Bo, 어느 쪽으로 할까요?", [session({ id: "x", name: "Bo", folder: "other" })]],
   ]) {
