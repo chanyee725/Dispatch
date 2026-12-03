@@ -91,13 +91,13 @@ Dispatch 1.0 is the app that was called Atelier, under the Dispatch name. Nothin
 
 ## 🧭 How a team runs
 
-Send the lead a short instruction through the `dispatch-session` skill.
+Send each request about managed work once to its current lead through the [dispatch-session skill](plugin/skills/dispatch-session/SKILL.md#route-managed-work). This includes adding teammates, pausing, resuming, stopping, changing scope and checking progress or success.
 
-1. The lead adds teammates and assigns the work.
-2. Implementers work in git worktrees, reviewers check the changes, and the lead merges reviewed PRs.
-3. Follow sessions and tasks on the session board.
+1. Identify the lead for the issue or task. If the work has no owner, start with the [dispatch-team skill](plugin/skills/dispatch-team/SKILL.md).
+2. Ask the lead to act. The lead applies the latest instruction it receives, runs the team, verifies results and updates the task board.
+3. Use the lead’s report to confirm what happened. If instructions cannot be delivered or a decision needs your approval, the main session brings it to you.
 
-Check the lead’s card or live view for **메시지 N건 대기** when messages are queued. A lead takes user instructions, teammate messages and automatic reports in arrival order, one per turn. Set the waiting limit per lead in **Settings → 관리자와 팀 → 관리자 메시지 최대 대기** (default 20, range 1–100). The displayed count is capped at this limit.
+Check the lead’s card or live view for **메시지 N건 대기** when messages are queued. The in-memory inbox delivers user instructions, teammate messages and automatic reports in arrival order, one per turn. A queued pause or stop takes effect when the lead receives and acts on it. Set the waiting limit per lead in **Settings → 관리자와 팀 → 관리자 메시지 최대 대기** (default 20, range 1–100). The displayed count is capped at this limit.
 
 When automatic replacement switches a lead to a fresh session, the handoff, teammates, task board and queued messages follow. For a manual handoff, use `POST /api/tasks/:id/handoff` to transfer a task card and selected teammates to another lead in the same project. The card’s ID and stage history stay with it.
 

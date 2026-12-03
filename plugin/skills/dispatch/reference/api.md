@@ -78,7 +78,7 @@ Reuse the same `messageId` when retrying a request to either inbox route. IDs ar
 
 User instructions, explicit teammate messages and automatic turn reports share one in-memory queue. An available lead works through it in arrival order, one item per turn. An item leaves the queue when it is handed to the CLI. Automatic reports stay pending in the teammate’s memory even at the limit and can follow a teammate to a new lead. Waiting entries are lost on server restart.
 
-Permission or user prompts and team or provider holds pause delivery. A fresh user instruction can resume the queue after an interruption or error. If the queue is full, that request can resume the oldest item and still return 429 for the new instruction.
+Steering follows the same arrival order as other messages. The inbox has no per-message cancellation. HTTP 200 records acceptance for delivery. The lead reports when it has applied a pause, stop or scope change. Permission or user prompts and team or provider holds pause delivery. A fresh user instruction can resume the queue after an interruption or error. If the queue is full, that request can resume the oldest item and still return 429 for the new instruction.
 
 ## Task board
 
