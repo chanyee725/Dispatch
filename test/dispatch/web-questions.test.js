@@ -264,6 +264,74 @@ test("a full lead inbox leaves the web question waiting and drains reports in or
   assert.equal(hub.leadInboxSize(hub.get(lead)), 0);
 });
 
+for (const limit of [1, 4]) {
+  for (const retry of [true, false]) {
+    test(`a web answer survives CLI startup failure with inbox limit ${limit} and ${retry ? "the same ID" : "a new request"}`, async t => {
+      const { hub, inputs, post, put, root, start, store } = await fixture(t);
+      store.data.settings.team.maxLeadInbox = limit;
+      const gate = join(root, "pending-question");
+      const id = await start("openai", "plan", [
+        { $waitFor: gate },
+        { method: "item/completed", params: { ...codexIds, item: { type: "agentMessage", id: "ask", text: QUESTION } } },
+        codexCompleted,
+      ]);
+      const lead = hub.get(id);
+      const turns = () => inputs.filter(input => input.id === id && input.message?.method === "turn/start")
+        .map(input => input.message.params.input[0].text);
+      const reports = ["First synthetic report.", "Second synthetic report."];
+      for (const report of reports) {
+        const worker = await start("claude", "auto", claudeText(report), id);
+        await until(() => hub.rt(worker).pendingReports.length === 1);
+      }
+      assert.equal(hub.leadInboxSize(lead), Math.min(limit, reports.length));
+      writeFileSync(gate, "");
+      await until(() => lead.asksUser && !hub.rt(id).proc);
+
+      const route = `/api/sessions/${id}/message`;
+      const answer = { text: CHOICE, messageId: "answer" };
+      const accepted = { status: 200, body: { ok: true, delivered: false } };
+      const cwd = lead.cwd;
+      lead.cwd = join(root, "missing-workdir");
+      assert.deepEqual(await post(route, answer), accepted);
+      assert.equal(lead.status, "error");
+      assert.equal(lead.asksUser, false);
+      assert.equal(turns().length, 1);
+      assert.deepEqual(await post(route, answer), {
+        status: 200, body: { ok: true, delivered: false, duplicate: true },
+      });
+      assert.equal(lead.status, "error");
+
+      lead.cwd = cwd;
+      put("openai", [codexCompleted]);
+      const instruction = { text: "Synthetic resume instruction.", messageId: "resume" };
+      const recovery = await post(route, retry ? answer : instruction);
+      if (retry) {
+        assert.equal(recovery.status, 200);
+        assert.equal(recovery.body.duplicate, true);
+      } else if (limit === 1) {
+        assert.equal(recovery.status, 429);
+        assert.equal(recovery.body.code, "lead_inbox_full");
+      } else {
+        assert.equal(recovery.status, 200);
+      }
+      assert.notEqual(lead.status, "error");
+      await until(() => turns().length >= 2);
+      assert.equal(turns()[1], CHOICE);
+      const instructionAccepted = !retry && limit > 1;
+      const expectedCount = instructionAccepted ? 5 : 4;
+      await until(() => turns().length >= expectedCount && !hub.rt(id).proc);
+      assert.deepEqual(turns().slice(1).map(text => text.split("\n").at(-1)), [
+        CHOICE, ...reports, ...(instructionAccepted ? [instruction.text] : []),
+      ]);
+      assert.deepEqual(await post(route, answer), {
+        status: 200, body: { ok: true, delivered: true, duplicate: true },
+      });
+      assert.equal(hub.leadInboxSize(lead), 0);
+      assert.equal(turns().length, expectedCount);
+    });
+  }
+}
+
 const browserEnabled = process.env.DRAW_E2E === "1" && process.env.CHROME && process.env.PLAYWRIGHT_CORE;
 test("headless: notifications open the exact web question and submit into the asking session", { skip: !browserEnabled }, async t => {
   const { base, hub, lead, inputs, put, start } = await fixture(t);

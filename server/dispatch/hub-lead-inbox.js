@@ -13,7 +13,7 @@ function activeLeadAnswer(lead, inbox) {
   const index = inbox?.findIndex(item => item.answerTurn !== undefined) ?? -1;
   if (index < 0) return;
   const answer = inbox[index];
-  if (lead.asksUser && answer.answerTurn === lead.turns) return answer;
+  if (lead.asksUser ? answer.answerTurn === lead.turns : answer.retryAnswer) return answer;
   inbox.splice(index, 1);
 }
 
@@ -22,10 +22,13 @@ export class HubLeadInbox {
   /** @this {import("./hub-util.js").HubThis} */
   messageSession(id, text, { images = null, messageId } = {}) {
     const lead = this.get(id);
+    const runtime = this.live.get(id);
+    const accepted = runtime?.acceptedLeadInstructions?.get(messageId);
+    const recoveringAnswer = runtime?.leadInbox.find(item => item.retryAnswer);
     const answer = lead?.status === "idle" && !!lead.asksUser && !!lead.ask;
     // A per-turn CLI can publish its final question just before its process exits.
-    const closingTurn = answer && lead.provider !== "claude" && this.live.get(id)?.proc;
-    if (!lead?.canSpawn && !closingTurn) {
+    const closingTurn = answer && lead.provider !== "claude" && runtime?.proc;
+    if (!lead || (!lead.canSpawn && !closingTurn && !accepted && !recoveringAnswer)) {
       this.send(id, text, { images });
       return { ok: true };
     }
@@ -33,8 +36,13 @@ export class HubLeadInbox {
     if (images?.length && lead.provider !== "claude") throw Object.assign(new Error("이미지는 Claude 세션에만 보낼 수 있어요"), { status: 400 });
     const r = this.rt(id);
     const key = leadMessageId(messageId);
-    const accepted = r.acceptedLeadInstructions?.get(key);
-    if (accepted) return { ok: true, ...accepted, duplicate: true };
+    if (accepted) {
+      if (recoveringAnswer?.receipt === accepted && !recoveringAnswer.dispatching) {
+        r.leadInboxResume = true;
+        this.drainLeadInbox(lead);
+      }
+      return { ok: true, ...accepted, duplicate: true };
+    }
     // A fresh instruction explicitly resumes a cancelled or failed turn. Give the oldest accepted item
     // the turn even if the inbox is full, so a full inbox can still be resumed.
     const resume = r.leadInboxHeld || answer || lead.status === "error";
@@ -205,6 +213,8 @@ export class HubLeadInbox {
           const sender = item.sender && this.get(item.sender);
           if (delivered) this.finishLeadDelivery(item, sender, queue);
           else {
+            // A failed launch clears asksUser, but the accepted answer still owns the next turn.
+            if (item === answer) item.retryAnswer = true;
             r.leadInboxHeld = true;
             r.leadInboxResume = false;
           }
