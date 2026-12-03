@@ -1,6 +1,6 @@
 // App sidebar: board navigation, running Dispatch services, model status, settings and theme.
 import { ChartColumn, FolderClosed, GitBranch, LayoutGrid } from 'lucide-react';
-import { useEffect, useId, useState, type ComponentType } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ComponentType } from 'react';
 import {
   Sidebar as SidebarRoot,
   SidebarContent,
@@ -17,7 +17,7 @@ import {
 import { isOpen } from './dispatch/lib/format';
 import { api, useDispatch } from './dispatch/store';
 import { cn } from './lib/utils';
-import type { BoardTab, Section } from './projectNav';
+import { boardHash, type BoardTab, type Section } from './projectNav';
 import { SettingsEntry } from './settings/SettingsEntry';
 import { SidebarModels } from './SidebarModels';
 import { ThemeSwitch } from './ThemeSwitch';
@@ -80,6 +80,13 @@ function useServiceProjects(online: boolean) {
 
 export function Sidebar(p: Props) {
   const { isMobile, setOpenMobile } = useSidebar();
+  const mobileScrollTop = useRef(0);
+  // The mobile Sheet unmounts its content after closing. The desktop scroller stays mounted.
+  const restoreMobileScroll = useCallback((node: HTMLDivElement | null) => {
+    if (!isMobile || !node) return;
+    node.scrollTop = mobileScrollTop.current;
+    return () => { mobileScrollTop.current = node.scrollTop; };
+  }, [isMobile]);
   const ready = useDispatch((state) => state.ready);
   const online = useDispatch((state) => state.online);
   const unavailable = useDispatch((state) => state.unavailable);
@@ -94,7 +101,7 @@ export function Sidebar(p: Props) {
       <SidebarHeader className="gap-0 pt-[9px]">
         <ProjectName name={p.project} />
       </SidebarHeader>
-      <SidebarContent>
+      <SidebarContent ref={restoreMobileScroll}>
         <SidebarMenu>
           <Row id="board" label="세션 보드" icon={LayoutGrid} current={(s.tab === 'sessions' || s.tab === 'timeline') && s.folder === undefined} onClick={() => board('sessions')} />
           <Row id="branches" label="브랜치" icon={GitBranch} current={s.tab === 'branches'} onClick={() => board('branches')} />
@@ -125,7 +132,7 @@ export function Sidebar(p: Props) {
                           'forced-colors:aria-[current=location]:before:border-[Highlight]',
                         )}
                       >
-                        <a href={current ? '/#board' : `http://127.0.0.1:${port}/#board`} aria-describedby={countId} onClick={() => { if (isMobile) setOpenMobile(false); }}>
+                        <a href={current ? boardHash({ tab: 'sessions' }) : `http://127.0.0.1:${port}/#board`} aria-describedby={countId} onClick={() => { if (isMobile) setOpenMobile(false); }}>
                           <FolderClosed aria-hidden />
                           <span className={NAME} title={label}>{label}</span>
                           <SidebarMenuBadge aria-hidden className={count ? 'text-sidebar-foreground' : undefined}>{count ?? '—'}</SidebarMenuBadge>

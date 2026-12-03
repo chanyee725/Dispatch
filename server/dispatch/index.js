@@ -6,7 +6,8 @@
 // git project, or another server already uses the project's state folder (project.js, E13): the
 // drawing tool works on its own and GET /api/dispatch says why.
 import path from "node:path";
-import { accountUsage, cachedCodexUsage, codexAccountUsage } from "./account-usage.js";
+import { ownGitEnv, runCli } from "./cli.js";
+import { accountUsage, cachedCodexUsage, codexAccountUsage, readClaudeUsage, supportsClaudeUsage } from "./account-usage.js";
 import { cancelLogin, claudeAccount, login, loginWithKey, logout, PROVIDER_IDS, providerStatus, publicStatus } from "./auth.js";
 import { Burn } from "./burn.js";
 import { Store } from "./dispatch-store.js";
@@ -46,7 +47,7 @@ const UNCHECKED = Object.fromEntries(PROVIDER_IDS.map(id => [id, { installed: nu
  * `deps.globalSettings` is the server's shared settings store. Direct Hub tests keep project settings in memory.
  */
 export async function createDispatch({ root, broadcast, port, workspaceDir, layout, deps = {} }) {
-  const dep = { providerStatus, claudeAccount, codexModels, login, loginWithKey, logout, cancelLogin, ...deps };
+  const dep = { providerStatus, claudeAccount, codexModels, readClaudeUsage, login, loginWithKey, logout, cancelLogin, ...deps };
   const store = new Store(root, ...(layout ? [layout] : []));
   await store.load();
   const userDefaults = dep.userDefaults ?? new UserDefaults(null);
@@ -86,6 +87,15 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
   // Set by close(): a login that ends later must not save state or broadcast on a closed server.
   let closed = false;
   let codexLoaded = false;
+  const pollClaude = () => {
+    const provider = providers.claude;
+    if (closed || !supportsClaudeUsage(provider)) return;
+    return limits.pollClaude(async () => {
+      if (closed || !supportsClaudeUsage(providers.claude)) return {};
+      const windows = await dep.readClaudeUsage();
+      return !closed && supportsClaudeUsage(providers.claude) ? windows : {};
+    });
+  };
   async function refreshProviders({ baseline = false } = {}) {
     if (closed) return;
     const next = decorate(await dep.providerStatus());
@@ -93,6 +103,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
       readCodexUsage = newCodexUsage();
     }
     providers = next;
+    pollClaude()?.catch(e => console.error("dispatch Claude usage:", e.code ?? e.name));
     // Codex publishes its model list through its own CLI: asked once, only after OpenAI Codex is connected here.
     // An empty answer (codex failed) is asked again on the next refresh.
     if (providers.openai?.connected && !codexLoaded) {
@@ -313,6 +324,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
       every(60_000, "burn", () => hub.refreshBurn());
       // Another server may have written newer limits; the Hub broadcasts a "limits" event when it did.
       every(5_000, "limits", () => limits.refresh());
+      every(5_000, "Claude usage", pollClaude);
       // Tasks whose work already landed move to done (#930): once now (clears what piled up), then every minute.
       const autoClose = () => hub.autoCloseTasks(d.issues);
       every(60_000, "auto-close", autoClose);

@@ -1,7 +1,7 @@
 import os from "node:os";
 import { runCli, spawnCli } from "./cli.js";
 import { onJsonLines } from "./hub-util.js";
-import { GEMINI_USAGE_MS, geminiUsageResult } from "./limits.js";
+import { CLAUDE_USAGE_TIMEOUT_MS, GEMINI_USAGE_MS, geminiUsageResult } from "./limits.js";
 
 const empty = status => ({ status, windows: [] });
 const finite = value => typeof value === "number" && Number.isFinite(value);
@@ -86,6 +86,52 @@ function claudeAccountUsage(limits) {
     : windows.filter(window => window.label !== "Fable 주간").length < 2 || windows.some(window => window.reset == null)
       ? "partial" : "available";
   return { status, windows };
+}
+
+const CLAUDE_TOKEN_FIELDS = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"];
+
+/** Older CLI versions may send an unsupported slash command to a model. */
+export function supportsClaudeUsage(provider) {
+  if (!provider?.connected || provider.method !== "구독 계정 (claude.ai)") return false;
+  const version = /^(\d+)\.(\d+)\.(\d+)(?:\s|$)/.exec(provider.cli ?? "");
+  if (!version) return false;
+  const [major, minor, patch] = version.slice(1).map(Number);
+  return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 335)));
+}
+
+/** The CLI handles its own authentication; only verified numeric usage meters leave this function. */
+export async function readClaudeUsage(run = runCli) {
+  const env = { ...process.env, CLAUDE_CODE_SKIP_PROMPT_HISTORY: "1" };
+  delete env.CLAUDECODE;
+  const { stdout } = await run("claude", [
+    "-p", "--verbose", "--output-format", "stream-json", "--no-session-persistence",
+    "--model", "haiku", "--effort", "low", "--max-turns", "1", "--strict-mcp-config",
+    "--setting-sources", "", "--system-prompt", "Respond with OK only.", "--tools", "", "--", "/usage",
+  ], { cwd: os.tmpdir(), env, timeout: CLAUDE_USAGE_TIMEOUT_MS, maxBuffer: 1024 * 1024 });
+  let rows;
+  let zeroUsage = false;
+  for (const line of stdout.split("\n")) {
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    if (event?.type === "assistant" && event.usage_report) rows = event.usage_report.rate_limits?.limits;
+    if (event?.type === "result") {
+      zeroUsage = event.subtype === "success" && event.is_error === false && event.total_cost_usd === 0
+        && CLAUDE_TOKEN_FIELDS.every(field => event.usage?.[field] === 0);
+    }
+  }
+  const windows = {};
+  if (!zeroUsage || !Array.isArray(rows)) return windows;
+  for (const row of rows) {
+    if (!finite(row?.percent) || row.percent < 0 || row.percent > 100 || row.scope?.surface != null) continue;
+    const model = row.scope?.model?.display_name;
+    const slot = row.kind === "session" && row.scope?.model == null ? "five"
+      : row.kind === "weekly_all" && row.scope?.model == null ? "seven"
+      : row.kind === "weekly_scoped" && typeof model === "string" && /\bfable\b/i.test(model) ? "fable" : null;
+    if (!slot || Object.hasOwn(windows, slot)) continue;
+    const reset = typeof row.resets_at === "string" ? timestamp(Date.parse(row.resets_at)) : null;
+    windows[slot] = { utilization: row.percent / 100, resetsAt: reset == null ? null : reset / 1000 };
+  }
+  return windows;
 }
 
 export async function accountUsage(id, { providers, hub }, { codex = codexAccountUsage, gemini = () => geminiUsageResult(runCli), now = Date.now } = {}) {

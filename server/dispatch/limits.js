@@ -152,6 +152,9 @@ const EMPTY_CLAUDE = () => ({
   updatedAt: null,
 });
 const num = v => (typeof v === "number" && Number.isFinite(v) ? v : null);
+export const CLAUDE_USAGE_MS = 5 * 60_000;
+export const CLAUDE_USAGE_TIMEOUT_MS = 20_000;
+const CLAUDE_RETRY_MS = 10_000;
 
 /** Keeps the known number fields only; anything else in the input is dropped. */
 export function cleanClaude(l) {
@@ -173,14 +176,22 @@ export function cleanGemini(g) {
 }
 
 /** Keys this server does not know: kept as they are. */
-const KNOWN = ["claude", "gemini"];
+function cleanClaudePoll(poll) {
+  return num(poll?.at) != null && num(poll?.nextAt) != null ? { at: poll.at, nextAt: poll.nextAt } : null;
+}
+
+const KNOWN = ["claude", "gemini", "claudePoll"];
 const extras = x => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).filter(([k]) => !KNOWN.includes(k))) : {});
 
 /** Per section, the side with the newer timestamp wins; unknown keys are kept (b over a). */
 export function mergeLimits(a, b) {
   const ca = cleanClaude(a?.claude), cb = cleanClaude(b?.claude);
   const ga = cleanGemini(a?.gemini), gb = cleanGemini(b?.gemini);
-  return { ...extras(a), ...extras(b), claude: newer(cb.updatedAt, ca.updatedAt) ? cb : ca, gemini: newer(gb?.at, ga?.at) ? gb : ga };
+  const pa = cleanClaudePoll(a?.claudePoll), pb = cleanClaudePoll(b?.claudePoll);
+  return {
+    ...extras(a), ...extras(b), claude: newer(cb.updatedAt, ca.updatedAt) ? cb : ca,
+    gemini: newer(gb?.at, ga?.at) ? gb : ga, claudePoll: newer(pb?.at, pa?.at) ? pb : pa,
+  };
 }
 
 /**
@@ -194,7 +205,7 @@ export class SharedLimits extends EventEmitter {
   constructor(file = LIMITS_FILE) {
     super();
     this.file = file;
-    this.data = { claude: EMPTY_CLAUDE(), gemini: null };
+    this.data = { claude: EMPTY_CLAUDE(), gemini: null, claudePoll: null };
   }
 
   get claude() { return this.data.claude; }
@@ -226,8 +237,9 @@ export class SharedLimits extends EventEmitter {
     if (!data) return false; // missing or damaged: keep what we have
     const next = mergeLimits(this.data, data);
     const changed = JSON.stringify(next) !== JSON.stringify(this.data);
+    const usageChanged = next.claude.updatedAt !== this.data.claude.updatedAt || next.gemini?.at !== this.data.gemini?.at;
     this.data = next;
-    if (changed) this.emit("change", this.data);
+    if (usageChanged) this.emit("change", this.data);
     // Ours is newer than the disk (a write that lost a race): put it back so other servers see it.
     if (JSON.stringify(next) !== JSON.stringify(data)) await this.write({});
     return changed;
@@ -239,7 +251,7 @@ export class SharedLimits extends EventEmitter {
    * left over from a crashed server and is taken over; if the lock cannot be had within WAIT_MS the
    * write goes ahead anyway and refresh() repairs the file on its next tick.
    */
-  async lock() {
+  async lock(strict = false) {
     const lock = this.file + ".lock";
     const until = Date.now() + SharedLimits.WAIT_MS;
     await mkdir(path.dirname(this.file), { recursive: true });
@@ -251,20 +263,26 @@ export class SharedLimits extends EventEmitter {
         if (e.code !== "EEXIST") throw e;
         const st = await stat(lock).catch(() => null);
         if (st && Date.now() - st.mtimeMs > SharedLimits.STALE_MS) { await rm(lock, { force: true }); continue; }
-        if (Date.now() > until) return async () => {};
+        if (Date.now() > until) return strict ? null : async () => {};
         await new Promise(r => setTimeout(r, 5 + Math.random() * 10));
       }
     }
   }
 
   /** Records new values (each section only if newer) and writes the merged result. */
-  async write(patch) {
+  async write(patch, { strict = false, notify = false } = {}) {
     if (typeof patch !== "function") this.data = mergeLimits(this.data, patch);
-    const unlock = await this.lock();
+    const unlock = await this.lock(strict);
+    if (!unlock) return this.data;
+    const previous = this.data;
     try {
       const { data } = await this.read();
       this.data = mergeLimits(this.data, data);
-      if (typeof patch === "function") this.data = mergeLimits(this.data, patch(this.data));
+      if (typeof patch === "function") {
+        const next = patch(this.data);
+        if (!next) return this.data;
+        this.data = mergeLimits(this.data, next);
+      }
       const tmp = `${this.file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
       try {
         await writeFile(tmp, JSON.stringify(this.data, null, 2));
@@ -275,6 +293,8 @@ export class SharedLimits extends EventEmitter {
       }
     } finally {
       await unlock();
+      if (notify && (this.data.claude.updatedAt !== previous.claude.updatedAt
+        || this.data.gemini?.at !== previous.gemini?.at)) this.emit("change", this.data);
     }
     return this.data;
   }
@@ -299,6 +319,58 @@ export class SharedLimits extends EventEmitter {
       }
       return { claude: next };
     });
+  }
+  /**
+   * Reserve the read on disk before starting the CLI. The reservation expires if the owning server
+   * exits. Session writes can continue while the CLI runs.
+   */
+  async pollClaude(read, now = Date.now) {
+    if (this.data.claudePoll?.nextAt > now()) return;
+    let reservation;
+    let previous;
+    let startedAt;
+    const options = { strict: true, notify: true };
+    await this.write(({ claude, claudePoll }) => {
+      startedAt = now();
+      if (claudePoll?.nextAt > startedAt) return null;
+      if (["five", "seven"].every(slot => claude[`${slot}ObservedAt`] != null
+        && startedAt - claude[`${slot}ObservedAt`] < CLAUDE_USAGE_MS
+        && (claude[`${slot}Reset`] == null || claude[`${slot}Reset`] > startedAt))) return null;
+      reservation = Math.max(startedAt, (claudePoll?.at ?? 0) + 1);
+      previous = claude;
+      return { claudePoll: { at: reservation, nextAt: startedAt + CLAUDE_USAGE_TIMEOUT_MS + CLAUDE_RETRY_MS } };
+    }, options);
+    if (reservation == null) return;
+
+    const windows = await Promise.resolve().then(read).catch(() => ({}));
+    await this.write(({ claude, claudePoll }) => {
+      if (claudePoll?.at !== reservation) return null;
+      const next = { ...claude };
+      let changed = false;
+      let readAny = false;
+      for (const slot of CLAUDE_WINDOWS) {
+        const window = windows[slot];
+        const used = num(window?.utilization);
+        if (used == null || used < 0 || used > 1) continue;
+        readAny = true;
+        const observed = `${slot}ObservedAt`;
+        if ((claude[observed] ?? -Infinity) >= startedAt) continue;
+        next[slot] = used;
+        next[observed] = startedAt;
+        const reset = `${slot}Reset`;
+        // A missing reset can inherit the known boundary only if it belongs to this observation's window.
+        if (claude[reset] === previous[reset]
+          && (window.resetsAt != null || (claude[reset] != null && claude[reset] <= startedAt))) {
+          next[reset] = window.resetsAt == null ? null : window.resetsAt * 1000;
+        }
+        changed = true;
+      }
+      const finishedAt = now();
+      return {
+        claudePoll: { at: Math.max(finishedAt, reservation + 1), nextAt: finishedAt + (readAny ? CLAUDE_USAGE_MS : CLAUDE_RETRY_MS) },
+        ...(changed && { claude: { ...next, updatedAt: this.stamp(claude.updatedAt) } }),
+      };
+    }, options);
   }
   setGemini(g) { return this.write({ gemini: { ...g, at: g.at ?? this.stamp(this.data.gemini?.at) } }); }
 }
