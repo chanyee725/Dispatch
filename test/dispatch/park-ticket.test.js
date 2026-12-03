@@ -118,6 +118,57 @@ test("park retries use one durable ticket, keep dirty worktrees and leave usage 
   for (const revision of parked.revisions) assert.ok(reparked.revisions.some(r => r.branch === revision.branch && r.sha === revision.sha));
 });
 
+test("parking preserves ignored files and unreachable detached commits", async t => {
+  for (const scenario of ["ignored file", "detached commit"]) {
+    await t.test(scenario, async t => {
+      const { hub, root, git } = await setup(t);
+      hub.start = () => {};
+      hub.dropDelayMs = 0;
+      const [lead] = await hub.create({ items: [{ role: "lead" }] });
+      const [child] = await hub.create({ items: [{ role: "impl", model: lead.model }], parent: lead.id });
+      const localFile = join(child.cwd, "local-only.txt");
+      let detached;
+      if (scenario === "ignored file") {
+        await writeFile(join(root, ".git", "info", "exclude"), "local-only.txt\n");
+        await writeFile(localFile, "local work");
+        assert.equal(git("-C", child.cwd, "status", "--porcelain"), "");
+        assert.match(git("-C", child.cwd, "status", "--porcelain", "--ignored"), /!! local-only.txt/);
+      } else {
+        const childGit = (...args) => git("-C", child.cwd, ...args);
+        childGit("switch", "-q", "--detach");
+        childGit("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "detached");
+        detached = childGit("rev-parse", "HEAD");
+        assert.equal(git("branch", "--contains", detached), "");
+      }
+
+      const task = await hub.setTask(lead.id, { title: "Preserve local work" });
+      const removals = [];
+      const remove = hub.remove.bind(hub);
+      t.mock.method(hub, "remove", (...args) => {
+        const result = remove(...args);
+        removals.push(result);
+        return result;
+      });
+      const ticket = await hub.parkTask(task.id, { reason: "Pause" });
+      const keepAlive = setTimeout(() => {}, 1000);
+      try {
+        await Promise.all(removals);
+      } finally {
+        clearTimeout(keepAlive);
+      }
+
+      assert.equal(ticket.status, "open");
+      assert.equal(hub.sessions.length, 0);
+      if (detached) {
+        assert.ok(ticket.revisions.some(r => r.branch === null && r.sha === detached));
+        assert.equal(git("-C", child.cwd, "rev-parse", "HEAD"), detached);
+      } else {
+        assert.equal(await readFile(localFile, "utf8"), "local work");
+      }
+    });
+  }
+});
+
 test("a dead lead can be parked and startup completes a committed park intent", async t => {
   const { hub, store, open, root } = await setup(t);
   const task = await hub.setTask("missing-lead", { title: "Old card", note: "Wait for review" });

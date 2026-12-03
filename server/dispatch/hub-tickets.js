@@ -128,7 +128,7 @@ export class HubTickets {
   completePark(ticket) {
     delete this.store.data.tasks?.[ticket.sourceTaskId];
     const team = ticket.lead ? sessionTree(this.sessions, ticket.lead) : [];
-    for (const member of [...team].reverse()) this.remove(member.id, { preserveUsageTickets: true });
+    for (const member of [...team].reverse()) this.remove(member.id, { strict: true, preserveUsageTickets: true });
     this.forgetParkLead(ticket.lead);
     ticket.status = "open";
     this.store.save();
