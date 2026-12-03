@@ -13,26 +13,31 @@ export const selectKeys = (obj, keys) => Object.fromEntries(
   keys.filter((key) => Object.hasOwn(obj, key)).map((key) => [key, obj[key]]),
 );
 
-async function readProjectSettings(root, readValues) {
-  for (const legacy of [false, true]) {
-    const { dir, stateFile } = stateLayout(root, { legacy });
-    let file;
-    try {
-      if (!(await lstat(dir)).isDirectory()) continue;
-      file = await open(stateFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      const stat = await file.stat({ bigint: true });
-      if (!stat.isFile()) return null;
-      const raw = JSON.parse(await file.readFile('utf8'))?.settings;
-      const values = selectKeys(readValues(raw ?? {}).values, DISPATCH_SETTINGS_KEYS);
-      const source = createHash('sha256').update(root).digest('hex').slice(0, 12);
-      return { root, source: `project ${source} ${legacy ? '.atelier' : '.dispatch'}/state.json`, mtime: stat.mtimeNs, values };
-    } catch (err) {
-      if (err.code !== 'ENOENT') return null;
-    } finally {
-      await file?.close();
+async function readProjectSettings(root, legacy, readValues) {
+  const { dir, stateFile } = stateLayout(root, { legacy });
+  let file;
+  try {
+    if (!(await lstat(dir)).isDirectory()) return null;
+    file = await open(stateFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = await file.stat({ bigint: true });
+    if (!stat.isFile()) return null;
+    const raw = JSON.parse(await file.readFile('utf8'))?.settings;
+    const values = selectKeys(readValues(raw ?? {}).values, DISPATCH_SETTINGS_KEYS);
+    // The parser can keep an empty group after filtering project-only or invalid fields.
+    for (const [key, nested] of [['team', 'roleModels'], ['guard', 'openai']]) {
+      const group = values[key];
+      if (!group) continue;
+      if (group[nested] && !Object.keys(group[nested]).length) delete group[nested];
+      if (!Object.keys(group).length) delete values[key];
     }
+    if (!Object.keys(values).length) return null;
+    const source = createHash('sha256').update(root).digest('hex').slice(0, 12);
+    return { source: `project ${source} ${legacy ? '.atelier' : '.dispatch'}/state.json`, mtime: stat.mtimeNs, values };
+  } catch {
+    return null;
+  } finally {
+    await file?.close();
   }
-  return null;
 }
 
 export async function seedSettings(workspaceDir, defaults, { expandHome, readValues }) {
@@ -40,8 +45,12 @@ export async function seedSettings(workspaceDir, defaults, { expandHome, readVal
   const dirs = [...new Set(known.filter(Boolean).map((p) => expandHome(p)).filter(isAbsolute))];
   const projects = await Promise.all(dirs.map((dir) => findProject(dir)));
   const roots = [...new Set(projects.map((project) => project.root).filter(Boolean))].sort();
-  const candidates = (await Promise.all(roots.map((root) => readProjectSettings(root, readValues))))
-    .filter((candidate) => candidate && Object.keys(candidate.values).length)
+  // Stable sorting keeps path order on ties, with Dispatch ahead of Atelier within one project.
+  const candidates = (await Promise.all(roots.flatMap((root) => [
+    readProjectSettings(root, false, readValues),
+    readProjectSettings(root, true, readValues),
+  ])))
+    .filter(Boolean)
     .sort((a, b) => a.mtime === b.mtime ? 0 : a.mtime > b.mtime ? -1 : 1);
   const [winner, ...discarded] = candidates;
   const picked = winner?.values ?? {};

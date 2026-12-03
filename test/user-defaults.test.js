@@ -13,6 +13,7 @@ import * as dispatch from '../server/dispatch/index.js';
 import * as notifications from '../server/notifications/index.js';
 import * as userDefaults from '../server/user-defaults.js';
 import { DEPLOYMENTS } from '../server/dispatch/paths.js';
+import { seedSettings } from '../server/dispatch/settings-migration.js';
 import { createPrStatus } from '../server/dispatch/pr-status.js';
 import { defaultsFile, KEY_ORDER, readDefaultsSync, serialize, startDefaults, UserDefaults } from '../server/user-defaults.js';
 
@@ -146,6 +147,65 @@ async function start(ws, file, deps, notify) {
   const base = `http://127.0.0.1:${app.server.address().port}`;
   return { base, app, stop: async () => { await app.close(); rmSync(pub, { recursive: true, force: true }); } };
 }
+
+function migrationFixture(t) {
+  const home = tempHome();
+  const repos = [];
+  t.after(() => {
+    home.done();
+    for (const repo of repos) rmSync(repo.root, { recursive: true, force: true });
+  });
+  return {
+    repo() {
+      const repo = scratchRepo();
+      repos.push(repo);
+      return repo;
+    },
+    write({ root }, layout, settings, mtime) {
+      const dir = join(root, layout);
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, 'state.json');
+      writeFileSync(file, JSON.stringify({ settings }));
+      utimesSync(file, mtime, mtime);
+    },
+    async seed(project, ...known) {
+      const { values } = await seedSettings(project.ws, { workspaces: known.map((repo) => ({ path: repo.ws })) }, {
+        expandHome: (p) => userDefaults.expandHome(p, { HOME: home.home }),
+        readValues: userDefaults.readValues,
+      });
+      return values;
+    },
+  };
+}
+
+test('migration considers the newer Atelier state even when Dispatch state exists', async (t) => {
+  const f = migrationFixture(t);
+  const local = f.repo();
+  const peer = f.repo();
+  f.write(local, '.dispatch', { osNotifications: false }, 10);
+  f.write(local, '.atelier', { osNotifications: true }, 20);
+  f.write(peer, '.dispatch', { osNotifications: false }, 15);
+  assert.deepEqual(await f.seed(local, peer), { osNotifications: true });
+});
+
+test('migration skips project-only and empty shared settings in a newer state', async (t) => {
+  const f = migrationFixture(t);
+  const repo = f.repo();
+  f.write(repo, '.atelier', { workEndNotifications: true }, 10);
+  f.write(repo, '.dispatch', { enabled: { claude: true } }, 20);
+  assert.deepEqual(await f.seed(repo), { workEndNotifications: true });
+  f.write(repo, '.dispatch', { guard: { enabled: false, openai: { five: 'invalid' } }, team: { roleModels: {} } }, 30);
+  assert.deepEqual(await f.seed(repo), { workEndNotifications: true });
+});
+
+test('migration breaks timestamp ties by project path, then prefers the Dispatch layout', async (t) => {
+  const f = migrationFixture(t);
+  const [first, second] = [f.repo(), f.repo()].sort((a, b) => a.root < b.root ? -1 : 1);
+  f.write(first, '.dispatch', { team: { maxChildren: 2 } }, 20);
+  f.write(first, '.atelier', { team: { maxChildren: 3 } }, 20);
+  f.write(second, '.dispatch', { team: { maxChildren: 4 } }, 20);
+  assert.deepEqual(await f.seed(second, first), { team: { maxChildren: 2 } });
+});
 
 test('migration with an explicit defaults file ignores the ambient HOME deployment registry', async (t) => {
   const fixtureHome = tempHome();

@@ -88,7 +88,12 @@ export class Store {
         return {
           ...ALERT_DEFAULTS,
           ...values,
-          guard: { enabled: true, five: GUARD_DEFAULTS.five, seven: GUARD_DEFAULTS.seven, ...values.guard },
+          guard: {
+            five: GUARD_DEFAULTS.five,
+            seven: GUARD_DEFAULTS.seven,
+            ...values.guard,
+            enabled: this.projectSettings.guard?.enabled !== false,
+          },
           enabled: this.projectSettings.enabled,
         };
       },
