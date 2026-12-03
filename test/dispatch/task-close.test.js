@@ -36,7 +36,7 @@ function scratchRepo() {
   g("checkout", "-qb", "feat/905-done");
   writeFileSync(path.join(dir, "c.txt"), "c\n"); g("add", "."); g("commit", "-qm", "done");
   g("checkout", "-q", "develop"); g("merge", "-q", "--no-ff", "-m", "merge 905", "feat/905-done");
-  return { dir, head };
+  return { dir, head, g };
 }
 
 function fakeGh(scenario) {
@@ -87,8 +87,6 @@ test("closeEvidence: no evidence keeps the task open with a reason", async () =>
   r = await closeEvidence({ title: "thing", stage: "merge", commit: "feat/5-x" }, { ...none, branchState: async () => "merged", prs: null });
   assert.equal(r.ok, false);
   assert.match(r.reason, /아직 develop에 없어요/);
-  assert.match(r.reason, /PR 정보를 읽지 못했어요/);
-  assert.match(r.reason, /#5에 병합된 PR이나 닫힌 이슈가 없어요/);
   // An open or closed-unmerged PR is no evidence.
   r = await closeEvidence({ title: "#5" }, { ...none, prs: [{ pr: { number: 9, state: "closed" }, issues: new Set([5]) }] });
   assert.equal(r.ok, false);
@@ -224,4 +222,73 @@ for (const mode of ["automatic", "explicit"]) {
       if (change === "candidate") assert.equal(current.commit, "feat/903-open");
     });
   }
+}
+
+test("remote merge closes the candidate even while local develop needs a fast-forward", async () => {
+  const { dir, head, g } = scratchRepo();
+  const remote = tmp("drawing-autoclose-remote-");
+  g("clone", "-q", "--bare", dir, remote);
+  g("remote", "add", "origin", remote);
+  g("reset", "--hard", head);
+  g("update-ref", "refs/remotes/origin/develop", head);
+  const candidate = g("rev-parse", "feat/905-done");
+  const remoteTip = execFileSync("git", ["-C", remote, "rev-parse", "develop"], { encoding: "utf8" }).trim();
+  g("branch", "feat/906-fresh", remoteTip);
+  writeFileSync(path.join(dir, "a.txt"), "uncommitted\n");
+  const { hub, store } = await makeHub(dir);
+  const gh = fakeGh({});
+  const issues = createIssueList({ cwd: dir, env: gh.env });
+  store.data.tasks = {
+    auto: task("auto", { commit: "feat/905-done", stage: "impl" }),
+    manual: task("manual", { commit: candidate, stage: "blocked" }),
+    fresh: task("fresh", { commit: "feat/906-fresh", stage: "impl" }),
+  };
+
+  assert.deepEqual(await hub.autoCloseTasks(issues), ["auto"]);
+  assert.equal(store.data.tasks.auto.stage, "done");
+  assert.match(store.data.tasks.auto.mergeCheck.evidence, /origin\/develop에 있어요.*로컬 develop.*fast-forward/);
+  assert.equal(store.data.tasks.fresh.stage, "impl");
+  assert.match(store.data.tasks.fresh.autoCheck.reason, /새 커밋이 없어요/);
+
+  const manual = await hub.setTask(null, { id: "manual", stage: "done" });
+  assert.deepEqual([manual.stage, manual.mergeCheck.ok, manual.mergeCheck.localSync, manual.mergeCheck.remoteTip],
+    ["done", true, "behind", remoteTip]);
+  assert.equal(g("rev-parse", "HEAD"), head);
+  assert.equal(g("rev-parse", "refs/remotes/origin/develop"), head);
+  assert.equal(readFileSync(path.join(dir, "a.txt"), "utf8"), "uncommitted\n");
+});
+
+for (const available of [true, false]) {
+  test(`unverified candidate stays open when origin/develop is ${available ? "behind stale refs" : "unavailable"}`, async () => {
+    const { dir, head, g } = scratchRepo();
+    const remote = tmp("drawing-autoclose-remote-");
+    if (available) {
+      g("init", "-q", "--bare", remote);
+      g("push", "-q", remote, `${head}:refs/heads/develop`);
+    }
+    g("remote", "add", "origin", remote);
+    g("update-ref", "refs/remotes/origin/develop", g("rev-parse", "develop"));
+    const candidate = g("rev-parse", "feat/905-done");
+    const gh = fakeGh({
+      "pr list": [{ number: 990, state: "MERGED", headRefName: "feat/905-done", body: "Closes #905" }],
+      "905": { number: 905, state: "CLOSED" },
+    });
+    const issues = createIssueList({ cwd: dir, env: gh.env });
+    const { hub, store } = await makeHub(dir);
+    store.data.tasks = {
+      auto: task("auto", { title: "#905 candidate", commit: candidate }),
+      branch: task("branch", { commit: "feat/905-done" }),
+      manual: task("manual", { title: "#905 candidate", commit: candidate, stage: "blocked" }),
+    };
+
+    const manual = await hub.setTask(null, { id: "manual", stage: "done" });
+    assert.equal(manual.stage, "blocked");
+    assert.equal(manual.mergeCheck.ok, false);
+    assert.match(manual.mergeCheck.reason, available ? /origin\/develop에 없어요/ : /원격.*확인하지 못했어요/);
+    assert.deepEqual(await hub.autoCloseTasks(issues), []);
+    for (const id of ["auto", "branch"]) {
+      assert.equal(store.data.tasks[id].stage, "merge");
+      assert.equal(store.data.tasks[id].mergeCheck, undefined);
+    }
+  });
 }

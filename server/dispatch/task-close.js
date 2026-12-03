@@ -2,12 +2,11 @@
 // tasks sat in 확인 필요 as "지연" for days. The server checks open plan-to-merge tasks on a timer and moves one to
 // done only with evidence, kept in `mergeCheck.evidence` (metadata only: commit, PR or issue number):
 //   (a) the task's own work is on the integration branch: a branch it names made commits of its own and they are
-//       on develop (branchStatus "merged"), or, for a task in review/test/merge, the commit hash it names is there.
+//       on the verified base, or, for a task in review/test/merge, the commit hash it names is there.
 //       A fresh branch with no commits, or a hash named during plan/impl, is an ancestor of develop too, so that
 //       alone proves nothing;
-//   (b) a merged PR is tied to the task's own issue (it closes it, or its branch names it) or its head branch is the
-//       task's branch. PR numbers are never compared with issue numbers;
-//   (c) the task's own issue is closed.
+//   (b) when the task names no candidate, a merged PR is tied to its own issue or the issue is closed.
+//       PR numbers are never compared with issue numbers.
 // The task's own issue is the one its branch names, else a `#N` that starts ("#879 세션 보드…") or ends ("… (#930)")
 // its title. Other `#N` in a title ("(#879 회귀 수정)", "PR #907 …") only mention other work and are no evidence.
 // Without evidence the task stays open and `autoCheck.reason` says why.
@@ -32,42 +31,46 @@ export function taskIssue(t) {
   return m ? issueNumber(Number(m[1])) || null : null;
 }
 
+const LOCAL_SYNC_EVIDENCE = {
+  behind: "fast-forward가 필요해요",
+  ahead: "브랜치에 원격에 없는 커밋이 있어요",
+  diverged: "브랜치와 원격의 이력이 갈라졌어요",
+  missing: "브랜치가 없어요",
+  unknown: "브랜치의 동기화 상태를 확인하지 못했어요",
+};
+
 /**
- * Evidence that a task's work landed, checked a → b → c (cheapest first):
- * `{ ok: true, via: "commit"|"pr"|"issue", evidence, commit?, base? }` or `{ ok: false, reason }`.
- * - `verify(commit)`: verifyMerged's answer;
- * - `branchState(name)`: branchStatus' state ("merged" | "empty" | "open") or null when unknown;
- * - `prs`: issues.js parsePrs list (`{ pr: { number, state, branch? }, issues }`), or null when gh could not answer;
- * - `issueState(n)`: "open" | "closed" | null (unknown).
+ * Evidence that a task's work landed. A named candidate needs its own proof from verifyMerged.
+ * Without a candidate, a merged PR or closed issue can prove the task is finished.
  */
 export async function closeEvidence(t, { verify, branchState = async () => null, prs, issueState }) {
   const issue = taskIssue(t);
   const commit = typeof t.commit === "string" ? t.commit.trim() : "";
-  const isBranch = commit && !isCommitSha(commit);
-  const why = [];
+  const open = reason => ({ ok: false, reason: `병합 근거가 없어 열어 뒀어요: ${reason}`.slice(0, 200) });
   if (commit) {
-    let mayVerify = false;
+    const isBranch = !isCommitSha(commit);
+    let state;
     if (isBranch) {
-      const state = await branchState(commit);
-      if (state === "merged") mayVerify = true;
-      else why.push(state === "empty" ? `${commit} 브랜치에 새 커밋이 없어요` : state === "open" ? `${commit} 브랜치가 아직 병합되지 않았어요` : `${commit} 브랜치 상태를 확인하지 못했어요`);
-    } else if (HASH_STAGES.has(t.stage)) mayVerify = true;
-    else why.push("계획·구현 단계라 커밋만으로 닫지 않았어요");
-    if (mayVerify) {
-      const check = await verify(commit);
-      if (check?.ok) return { ok: true, via: "commit", commit: check.commit, base: check.base, evidence: `커밋 ${String(check.commit).slice(0, 7)}이 ${check.base}에 있어요` };
-      why.push(check?.reason || "커밋 병합을 확인하지 못했어요");
+      state = await branchState(commit);
+      if (state === "empty") return open(`${commit} 브랜치에 새 커밋이 없어요`);
+      if (state !== "merged" && state !== "open") return open(`${commit} 브랜치 상태를 확인하지 못했어요`);
+    } else if (!HASH_STAGES.has(t.stage)) return open("계획·구현 단계라 커밋만으로 닫지 않았어요");
+
+    const check = await verify(commit);
+    if (!check?.ok) return open(check?.reason || "커밋 병합을 확인하지 못했어요");
+    if (isBranch && (check.branchHasCommits === false || (state === "open" && !check.branchHasCommits))) {
+      return open(`${commit} 브랜치에 새 커밋이 없어요`);
     }
+    const target = check.remoteTip ? `origin/${check.base}` : check.base;
+    const sync = LOCAL_SYNC_EVIDENCE[check.localSync];
+    const evidence = `커밋 ${String(check.commit).slice(0, 7)}이 ${target}에 있어요` +
+      (sync ? ` · 로컬 ${check.base} ${sync}` : "");
+    return { ok: true, via: "commit", commit: check.commit, base: check.base, evidence };
   }
-  if (!issue && !isBranch) {
-    if (!commit) return { ok: false, reason: "커밋과 이슈 번호가 없어 자동으로 닫지 못했어요" };
-  } else if (Array.isArray(prs)) {
-    const hit = prs.find(p => p.pr.state === "merged" && ((issue && p.issues?.has?.(issue)) || (isBranch && p.pr.branch === commit)));
-    if (hit) return { ok: true, via: "pr", pr: hit.pr.number, evidence: `PR #${hit.pr.number}이 병합됐어요` };
-  } else why.push("PR 정보를 읽지 못했어요");
-  if (issue) {
-    if ((await issueState(issue)) === "closed") return { ok: true, via: "issue", issue, evidence: `이슈 #${issue}이 닫혔어요` };
-    why.push(`#${issue}에 병합된 PR이나 닫힌 이슈가 없어요`);
-  }
-  return { ok: false, reason: `병합 근거가 없어 열어 뒀어요: ${why.join(" · ")}`.slice(0, 200) };
+
+  if (!issue) return { ok: false, reason: "커밋과 이슈 번호가 없어 자동으로 닫지 못했어요" };
+  const hit = Array.isArray(prs) && prs.find(p => p.pr.state === "merged" && p.issues?.has?.(issue));
+  if (hit) return { ok: true, via: "pr", pr: hit.pr.number, evidence: `PR #${hit.pr.number}이 병합됐어요` };
+  if ((await issueState(issue)) === "closed") return { ok: true, via: "issue", issue, evidence: `이슈 #${issue}이 닫혔어요` };
+  return open(`${Array.isArray(prs) ? "" : "PR 정보를 읽지 못했어요 · "}#${issue}에 병합된 PR이나 닫힌 이슈가 없어요`);
 }
