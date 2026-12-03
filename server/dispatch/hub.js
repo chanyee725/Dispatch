@@ -396,11 +396,14 @@ export class Hub extends EventEmitter {
 
   get tasks() {
     const cut = Date.now() - 6 * 3600_000; // finished work drops off after six hours
-    const sessions = this.sessions;
+    // Internal consumers use the recorded lead and the identity of the stored card.
     return Object.values(this.store.data.tasks ||= {})
       .filter(t => !this.get(t.lead)?.pendingParkTicket && (t.stage !== "done" || t.updatedAt > cut))
-      .sort((a, b) => a.createdAt - b.createdAt)
-      .map(t => this.publicTask(t, sessions));
+      .sort((a, b) => a.createdAt - b.createdAt);
+  }
+
+  publicTasks(tasks = this.tasks, sessions = this.sessions) {
+    return tasks.map(task => this.publicTask(task, sessions));
   }
 
   publicTask(task, sessions = this.sessions) {

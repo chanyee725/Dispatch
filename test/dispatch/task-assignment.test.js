@@ -203,7 +203,7 @@ test('task assignment stays within live sessions on this server, project and tea
     wrong.owner = worker.id;
     const store = { data: structuredClone(diskView(local.hub.store.data)), save() {} };
     const restarted = new Hub({ root: local.hub.root, store, limits: new EventEmitter() });
-    const read = id => restarted.tasks.find(task => task.id === id);
+    const read = id => restarted.publicTasks().find(task => task.id === id);
 
     assert.equal(read(saved.id).owner, worker.name);
     assert.equal(store.data.tasks[saved.id].ownerId, worker.id);
@@ -227,4 +227,67 @@ test('task assignment stays within live sessions on this server, project and tea
     assert.equal(local.hub.ownerSession(local.hub.store.data.tasks[card.id])?.id, replacement.id);
     assert.equal((await local.read(card.id)).owner, replacement.name);
   });
+});
+
+test('usage-limit tickets keep conflicting cards while HTTP and SSE hide their assignment', async t => {
+  const local = await start(t);
+  const { hub } = local;
+  const lead = await local.session('lead');
+  const other = await local.session('lead');
+  const worker = await local.session('impl', other.id);
+  const control = await local.write({ title: 'control', lead: lead.id });
+  const conflict = await hub.setTask(lead.id, { title: 'conflict' });
+  conflict.owner = worker.name;
+
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const events = boardEvents(local.events(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])));
+  const assignment = cards => {
+    const { lead, owner } = cards.find(task => task.id === conflict.id);
+    return [lead, owner];
+  };
+  const [initial, snapshot] = (await events.next()).value;
+  assert.equal(initial, 'snapshot');
+  assert.deepEqual(assignment(snapshot.tasks), [null, null]);
+  assert.deepEqual(assignment((await local.state()).tasks), [null, null]);
+  assert.deepEqual(assignment(await local.tasks()), [null, null]);
+  const summaryTitles = (await local.summary()).leads.flatMap(item => item.tasks.map(task => task.title));
+  assert.deepEqual(summaryTitles, ['control']);
+  await local.write({ id: control.id, stage: 'impl' });
+  const [update, tasks] = (await events.next()).value;
+  assert.equal(update, 'tasks');
+  assert.deepEqual(assignment(tasks), [null, null]);
+  assert.equal(tasks.find(task => task.id === control.id).stage, 'impl');
+
+  hub.limitHit = () => ({ key: 'five:fixture', reason: 'fixture', resetAt: Date.now() + 60_000 });
+  hub.checkTickets();
+  const ticket = hub.tickets.find(item => item.lead === lead.id);
+  assert.deepEqual(ticket.items.map(item => item.title), ['control', 'conflict']);
+  assert.equal(hub.tasks.find(task => task.id === conflict.id), conflict);
+  assert.equal(conflict.lead, lead.id);
+});
+
+test('prior SHA reviews retain their card after the assigned session is removed', async t => {
+  const local = await start(t);
+  const { hub } = local;
+  const lead = await local.session('lead');
+  const worker = await local.session('impl', lead.id);
+  const reviewer = await local.session('review', lead.id);
+  const prior = 'a'.repeat(40);
+  const { id } = await local.write({ title: 'review card', lead: lead.id, owner: worker.id, stage: 'review', commit: prior });
+  await local.write({ id, commit: 'b'.repeat(40) });
+
+  hub.rt(lead.id).leadInboxHeld = true;
+  const reviewerRuntime = hub.rt(reviewer.id);
+  const report = () => {
+    reviewerRuntime.lastText = prior + ' — must-fix 있음';
+    hub.reportToParent(hub.get(reviewer.id));
+    const review = reviewerRuntime.pendingReports.at(-1)?.review;
+    return [review?.taskId, review?.commit];
+  };
+  assert.deepEqual(report(), [id, prior]);
+  await local.remove(worker.id);
+  assert.equal((await local.read(id)).owner, null);
+  assert.deepEqual(report(), [id, prior]);
+  assert.equal(hub.tasks.find(task => task.id === id), hub.store.data.tasks[id]);
 });

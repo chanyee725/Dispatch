@@ -204,7 +204,7 @@ export function routeTable(d) {
     ["POST", /^\/api\/sessions\/clear-done$/, async () => ({ removed: hub.clearDone() })],
     ["GET", /^\/api\/limits$/, async () => d.providerLimits()],
     ["GET", /^\/api\/timeline$/, async () => hub.timeline()],
-    ["GET", /^\/api\/tasks$/, async () => ({ tasks: hub.tasks })],
+    ["GET", /^\/api\/tasks$/, async () => ({ tasks: hub.publicTasks() })],
     // Compact read-only summary for the Claude Code mod pane (#755): usage windows, leads with their task board and
     // team, issue/PR numbers. Metadata only (agents-summary.js). PRs come from the cached issue list; ?pr=0 skips it.
     ["GET", /^\/api\/agents\/summary$/, async (_, __, url) => {
@@ -212,7 +212,7 @@ export function routeTable(d) {
       const sessions = hub.sessions;
       return agentsSummary({ project: { name: root ? path.basename(root) : "" }, limits: hub.currentLimits(),
         sessions: sessions.map(s => hub.publicSession(s)),
-        tasks: hub.tasks.map(task => ({ ...task, owner: resolveTaskOwner(task, sessions)?.id ?? null })), issues });
+        tasks: hub.publicTasks(hub.tasks, sessions).map(task => ({ ...task, owner: resolveTaskOwner(task, sessions)?.id ?? null })), issues });
     }],
     ["GET", /^\/api\/branches$/, async () => branchGraph(root, { active: hub.sessions.filter(x => x.status !== "done" && x.branch).map(x => x.branch) })],
     // One row per session branch (#792): owner sessions, issue, ahead/behind, last commit, dirty flag, PR phase.

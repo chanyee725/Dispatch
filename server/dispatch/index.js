@@ -117,7 +117,9 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
   hub.isConnected = provider => !!providers[provider]?.connected;
   hub.burn = new Burn(store); // $/h per session and the burnWarn flag, on every session object
 
-  for (const ev of HUB_EVENTS) hub.on(ev, (data, options) => broadcast(ev, data, options));
+  for (const ev of HUB_EVENTS) {
+    hub.on(ev, (data, options) => broadcast(ev, ev === "tasks" ? hub.publicTasks(data) : data, options));
+  }
 
   // Which sessions, models and accounts worked on which issue (#747), kept past session removal. A new session
   // takes the account label its provider has now; after each turn the branch its folder is on is noted (the
@@ -164,7 +166,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
       roles: effectiveRoles(ROLES, store, models), perms: PERMS, models, providers,
       limits: { ...hub.currentLimits(), ...usageLimits }, settings: { ...store.data.settings, team: teamSettings(store) },
       sessions: hub.sessions.map(s => hub.publicSession(s)),
-      tasks: hub.tasks,
+      tasks: hub.publicTasks(),
       tickets: hub.tickets,
     };
   }
