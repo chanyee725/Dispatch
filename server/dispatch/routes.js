@@ -8,7 +8,30 @@ import { agentsSummary } from "./agents-summary.js";
 import { createChatStore } from "./chat-store.js";
 import { branchGraph, diff } from "./git.js";
 import { issueAccounts } from "./ledger.js";
+import { remoteBoardSession } from "./remote-board-session.js";
 import { NOTIFICATION_KEYS } from "./settings-migration.js";
+
+// The selected project's board and session controls. Global settings, provider
+// credentials/accounts, chat storage, workspace management and discovery stay local.
+const REMOTE_BOARD_ROUTES = {
+  GET: [
+    /^\/api\/(info|dispatch|state|events|tasks|tickets|timeline|usage|limits|branches|prs|issues)$/,
+    /^\/api\/branches\/(live|tree)$/,
+    /^\/api\/workspace\/(projects|pr-tracking)$/,
+    /^\/api\/sessions\/[\w-]+\/(messages|live|diff)$/,
+  ],
+  POST: [
+    /^\/api\/sessions(\/(clear|clear-done))?$/,
+    /^\/api\/sessions\/[\w-]+\/(message|interrupt|kill|remove|permission)$/,
+    /^\/api\/tasks\/[\w-]+\/park$/,
+    /^\/api\/tickets\/[\w-]+\/resume$/,
+  ],
+};
+
+export function isRemoteBoardRoute(method, pathname) {
+  return Object.hasOwn(REMOTE_BOARD_ROUTES, method) &&
+    REMOTE_BOARD_ROUTES[method].some(route => route.test(pathname));
+}
 
 const MAX_BODY = 1e6;
 const PR_BRANCHES = 12;
@@ -107,10 +130,10 @@ export function adapt([method, path, fn, opts]) {
   return {
     method,
     path,
-    async handler(req, res, _ctx, match, url) {
+    async handler(req, res, _ctx, match, url, validateRemote) {
       try {
         const body = method === "GET" ? {} : await readBody(req, opts?.maxBody);
-        send(res, 200, await fn(match.slice(1), body ?? {}, url));
+        send(res, 200, await fn(match.slice(1), body ?? {}, url, !!validateRemote));
       } catch (e) {
         if (!res.headersSent) send(res, e.status || 400, {
           error: e.message,
@@ -136,8 +159,12 @@ export function routeTable(d) {
     if (!s) throw fail(404, "세션이 없어요");
     return s;
   };
+  const sessionView = (id, remote) => {
+    const view = hub.publicSession(session(id));
+    return remote ? remoteBoardSession(view) : view;
+  };
   return [
-    ["GET", /^\/api\/state$/, async () => d.snapshot()],
+    ["GET", /^\/api\/state$/, async (_, __, ___, remote) => d.snapshot(remote)],
     ["GET", /^\/api\/usage$/, async (_, __, url) => {
       // ?folder=<path>: cost and tokens of that project's sessions (the daily chart stays account-wide, see usage()).
       const p = url?.searchParams.get("folder");
@@ -146,7 +173,7 @@ export function routeTable(d) {
       return hub.folderUsage(p);
     }],
     ["GET", /^\/api\/usage\/limits\/(claude|openai|gemini)$/, async ([id]) => d.readAccountUsage(id)],
-    ["GET", /^\/api\/projects$/, async () => ({ projects: await d.projects() })],
+    ["GET", /^\/api\/projects$/, async (_, __, url) => ({ projects: await d.projects(url?.searchParams.get("connection") === "1") })],
     ["GET", /^\/api\/service-projects$/, async () => ({ projects: await d.serviceProjects() })],
     ["POST", /^\/api\/settings$/, async (_, b) => {
       const alertPatch = {};
@@ -160,14 +187,13 @@ export function routeTable(d) {
     // Harness profiles per mode × role (#748). PUT: { cells }, { hints } or { reset: true | <mode> }.
     ["GET", /^\/api\/mode-profiles$/, async () => d.modeProfiles.get()],
     ["PUT", /^\/api\/mode-profiles$/, async (_, b) => d.modeProfiles.put(b)],
-    ["POST", /^\/api\/sessions$/, async (_, b) => {
+    ["POST", /^\/api\/sessions$/, async (_, b, _url, remote) => {
       const images = checkImages(b.images);
-      return {
-        sessions: await hub.create({ items: b.items || [], commonPrompt: b.commonPrompt || "", worktree: b.worktree !== false, parent: b.parent || null, folder: b.folder, ...(typeof b.mode === "string" && { mode: b.mode }), ...(typeof b.lane === "string" && { lane: b.lane }), ...(images && { images }) }),
-      };
+      const sessions = await hub.create({ items: b.items || [], commonPrompt: b.commonPrompt || "", worktree: b.worktree !== false, parent: b.parent || null, folder: b.folder, ...(typeof b.mode === "string" && { mode: b.mode }), ...(typeof b.lane === "string" && { lane: b.lane }), ...(images && { images }) });
+      return { sessions: remote ? sessions.map(remoteBoardSession) : sessions };
     }, { maxBody: MESSAGE_BODY }],
-    ["GET", /^\/api\/sessions\/([\w-]+)\/messages$/, async ([id]) => ({ session: hub.publicSession(session(id)), messages: hub.transcript(id) })],
-    ["GET", /^\/api\/sessions\/([\w-]+)\/live$/, async ([id]) => ({ session: hub.publicSession(session(id)), live: hub.liveState(id) })],
+    ["GET", /^\/api\/sessions\/([\w-]+)\/messages$/, async ([id], _body, _url, remote) => ({ session: sessionView(id, remote), messages: hub.transcript(id) })],
+    ["GET", /^\/api\/sessions\/([\w-]+)\/live$/, async ([id], _body, _url, remote) => ({ session: sessionView(id, remote), live: hub.liveState(id) })],
     ["GET", /^\/api\/sessions\/([\w-]+)\/diff$/, async ([id]) => diff(session(id).cwd, root)],
     ["POST", /^\/api\/sessions\/([\w-]+)\/message$/, async ([id], b) => {
       const { text, images } = messageBody(b);

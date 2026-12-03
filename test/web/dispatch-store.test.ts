@@ -157,43 +157,41 @@ test('a stream snapshot is filtered by the deleted ids too', () => {
   assert.deepEqual(ids(), ['y']);
 });
 
-test('after the stream closes for good (404, 502) it reconnects with backoff and refetches /api/state', async (t) => {
-  class FakeES {
-    static all: FakeES[] = [];
-    readyState = 0;
-    onopen: ((e: Event) => void) | null = null;
-    onerror: ((e: Event) => void) | null = null;
-    constructor() { FakeES.all.push(this); }
-    addEventListener() {}
-    close() { this.readyState = 2; }
-  }
-  const g = globalThis as { EventSource?: unknown };
-  g.EventSource = FakeES;
-  const f = fakeFetch();
+test('fetch SSE reconnects after the stream ends and fetches a new snapshot', async (t) => {
+  const g = globalThis as { window?: unknown };
+  g.window = {};
+  const real = globalThis.fetch;
+  const streams: ReadableStreamDefaultController[] = [];
+  let snapshots = 0;
+  globalThis.fetch = async (url) => {
+    if (url === '/api/events') return new Response(new ReadableStream({
+      start(controller) { streams.push(controller); },
+    }), { headers: { 'content-type': 'text/event-stream' } });
+    return Response.json({ sessions: [sess(++snapshots === 1 ? 'before' : 'after')] });
+  };
+  const close = connect();
   try {
-    const close = connect();
-    f.calls[0].resolve({ sessions: [sess('before')] });
-    FakeES.all[0].onopen?.({} as Event);
     await settle();
     assert.equal(getState().online, true);
+    assert.deepEqual(ids(), ['before']);
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    FakeES.all[0].readyState = 2; // e.g. the server answered 502 while restarting
-    FakeES.all[0].onerror?.({} as Event);
+    streams[0].close();
+    await new Promise<void>(resolve => setImmediate(resolve));
     assert.equal(getState().online, false);
-    t.mock.timers.tick(1000);
-    assert.equal(FakeES.all.length, 2, 'a new stream is opened');
-    FakeES.all[1].onopen?.({} as Event);
-    assert.equal(f.calls.length, 2, '/api/state is fetched again');
+    t.mock.timers.tick(999);
+    assert.equal(streams.length, 1);
+    t.mock.timers.tick(1);
     t.mock.timers.reset();
-    f.calls[1].resolve({ sessions: [sess('after')] });
     await settle();
+    assert.equal(streams.length, 2);
+    assert.equal(snapshots, 2);
     assert.deepEqual(ids(), ['after']);
     assert.equal(getState().online, true);
-    close();
   } finally {
+    close();
     t.mock.timers.reset();
-    delete g.EventSource;
-    f.restore();
+    delete g.window;
+    globalThis.fetch = real;
   }
 });
 

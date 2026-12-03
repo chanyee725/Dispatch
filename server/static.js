@@ -15,8 +15,8 @@ const TYPES = {
   '.map': 'application/json; charset=utf-8',
 };
 
-// Only this server's origin: nothing may reach a CDN, and diagram content
-// (HTML labels, images) cannot pull in or send anything out.
+// Static resources stay local. Project documents may also connect to loopback
+// HTTP ports because the registered peer list can change after the page loads.
 // 'unsafe-inline' styles: React and the canvas libraries write style attributes.
 export const CSP = [
   "default-src 'self'",
@@ -31,9 +31,13 @@ export const CSP = [
   "frame-ancestors 'none'",
 ].join('; ');
 
-const SECURITY_HEADERS = { 'content-security-policy': CSP, 'x-content-type-options': 'nosniff' };
+const PROJECT_CSP = CSP.replace("connect-src 'self'", "connect-src 'self' http://127.0.0.1:* http://localhost:*");
 
-export async function serveStatic(req, res, pathname, publicDir) {
+export async function serveStatic(req, res, pathname, publicDir, allowProjectConnections = false) {
+  const securityHeaders = {
+    'content-security-policy': allowProjectConnections ? PROJECT_CSP : CSP,
+    'x-content-type-options': 'nosniff',
+  };
   let rel;
   try {
     rel = normalize(decodeURIComponent(pathname)).replace(/^([/\\])+/, '');
@@ -51,7 +55,7 @@ export async function serveStatic(req, res, pathname, publicDir) {
     file = join(publicDir, 'index.html');
     st = await stat(file).catch(() => null);
     if (!st) {
-      res.writeHead(503, { ...SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8' });
+      res.writeHead(503, { ...securityHeaders, 'content-type': 'text/plain; charset=utf-8' });
       res.end('Web app not built. Run: npm run build\n');
       return;
     }
@@ -66,7 +70,7 @@ export async function serveStatic(req, res, pathname, publicDir) {
     return;
   }
   res.writeHead(200, {
-    ...SECURITY_HEADERS,
+    ...securityHeaders,
     'content-type': TYPES[extname(file)] ?? 'application/octet-stream',
     'content-length': st.size,
     'cache-control': file.endsWith('index.html') ? 'no-store' : 'public, max-age=3600',

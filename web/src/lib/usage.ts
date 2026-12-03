@@ -6,7 +6,9 @@
 import { useEffect, useState } from 'react';
 import { api, type ProviderLimits, type ProviderState } from '../api';
 import { events } from './events';
-import { lastValue } from './lastValue';
+import { useProjectScope } from '../root/ProjectScope';
+import type { ProjectScope } from './projectTransport';
+import { lastValue, type Kept } from './lastValue';
 import { usageGroups, type UsageEntry, type UsageGroup } from '../settings/model';
 import { pollWhileVisible } from '../home/model';
 
@@ -18,28 +20,35 @@ export const UNKNOWN_USAGE = {
 const POLL_MS = 30_000;
 /** With nothing to show after a failed read, try again this soon instead of waiting for the next poll (#705). */
 const RETRY_MS = 5_000;
-const kept = lastValue<UsageGroup[]>();
+const cache = new WeakMap<ProjectScope, Kept<UsageGroup[]>>();
 
 /** Connected providers with their usage windows; null while loading, 'failed' when either request failed. */
 export function useUsage(): UsageGroup[] | 'failed' | null {
-  const [groups, setGroups] = useState<UsageGroup[] | 'failed' | null>(kept.get);
+  const scope = useProjectScope();
+  const [groups, setGroups] = useState<{ scope: ProjectScope; value: UsageGroup[] | 'failed' } | null>(null);
   useEffect(() => {
+    let kept = cache.get(scope);
+    if (!kept) cache.set(scope, kept = lastValue<UsageGroup[]>());
+    const last = kept;
     let live = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    const load = () =>
+    const load = () => {
+      if (scope.signal.aborted) return;
       void Promise.all([api.limits(), api.providers()]).then(
         ([l, p]: [ProviderLimits, Record<string, ProviderState>]) => {
-          const next = kept.put(usageGroups(l as Record<string, UsageEntry>, p));
-          if (live) setGroups(next);
+          if (!live || scope.signal.aborted) return;
+          const value = last.put(usageGroups(l as Record<string, UsageEntry>, p));
+          setGroups({ scope, value });
         },
         () => {
-          const next = kept.put('failed');
-          if (!live) return;
-          setGroups(next);
+          if (!live || scope.signal.aborted) return;
+          const next = last.put('failed');
+          setGroups({ scope, value: next });
           clearTimeout(retry);
           if (next === 'failed') retry = setTimeout(load, RETRY_MS);
         },
       );
+    };
     const stop = pollWhileVisible(load, POLL_MS);
     const offs = [events.subscribe('limits', load), events.subscribe('providers', load)];
     return () => {
@@ -48,6 +57,6 @@ export function useUsage(): UsageGroup[] | 'failed' | null {
       stop();
       offs.forEach((off) => off());
     };
-  }, []);
-  return groups;
+  }, [scope]);
+  return groups?.scope === scope ? groups.value : cache.get(scope)?.get() ?? null;
 }

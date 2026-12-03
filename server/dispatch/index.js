@@ -21,21 +21,71 @@ import { createBranchTree, createLiveBranches } from "./live-branches.js";
 import { createIssueList } from "./issues.js";
 import { createAccountsComment } from "./pr-comment.js";
 import { findProject, OFF_MESSAGES } from "./project.js";
-import { listServiceProjects } from "./service-projects.js";
+import { createConnectionIdentity, listServiceProjects, registeredIdentity } from "./service-projects.js";
 import { claimState } from "./state-migrate.js";
 import { SharedLimits } from "./limits.js";
 import { codexModels, staticModels } from "./models.js";
+import { remoteBoardSession } from "./remote-board-session.js";
 import { PERMS, ROLES } from "./roles.js";
 import { adapt, routeTable } from "./routes.js";
 import { CWD_ERROR, refreshSessionCwds } from "./session-cwd.js";
 import { patchProfiles, profileGrid, readStored, resolveProfile } from "./mode-profiles.js";
-import { effectiveRoles, patchGuard, patchTeamSettings, teamSettings } from "./settings.js";
+import { effectiveRoles, GUARD_DEFAULTS, patchGuard, patchTeamSettings, teamSettings } from "./settings.js";
 import { DISPATCH_SETTINGS_KEYS, selectKeys } from "./settings-migration.js";
 import { UserDefaults } from "../user-defaults.js";
 
 /** Hub events forwarded to the shared SSE stream; none collides with Drawing's `workspace`. */
 export const HUB_EVENTS = ["session", "message", "live", "limits", "removed", "tasks", "tickets", "leadFinished"];
 
+
+// The project board needs availability to enable model choices and thresholds for its attention rows.
+const boardProviders = providers => Object.fromEntries(PROVIDER_IDS
+  .filter(id => Object.hasOwn(providers, id))
+  .map(id => [id, { connected: providers[id]?.connected === true }]));
+const numberOr = (value, fallback) => Number.isFinite(value) ? value : fallback;
+const boardSettings = ({ guard } = {}) => ({
+  guard: {
+    enabled: guard?.enabled === true,
+    five: numberOr(guard?.five, GUARD_DEFAULTS.five),
+    seven: numberOr(guard?.seven, GUARD_DEFAULTS.seven),
+  },
+});
+const boardLimits = limits => ({
+  five: numberOr(limits.five, null),
+  seven: numberOr(limits.seven, null),
+  fable: numberOr(limits.fable, null),
+  fiveReset: numberOr(limits.fiveReset, null),
+  sevenReset: numberOr(limits.sevenReset, null),
+  fableReset: numberOr(limits.fableReset, null),
+});
+const boardModels = models => models.map(({ id, label, provider, efforts, defaultEffort, contextWindow }) =>
+  ({ id, label, provider, efforts, defaultEffort, contextWindow }));
+
+function remoteBoardSnapshot({ project, roles, perms, models, providers, limits, settings, sessions, tasks, tickets }) {
+  return {
+    project: { name: project.name },
+    roles: roles.map(({ id, name, model, perm, prompt, canSpawn }) => ({ id, name, model, perm, prompt, canSpawn })),
+    perms,
+    models: boardModels(models),
+    providers: boardProviders(providers),
+    limits: boardLimits(limits),
+    settings: boardSettings(settings),
+    sessions: sessions.map(remoteBoardSession), tasks, tickets,
+  };
+}
+
+const REMOTE_BOARD_EVENTS = new Set(["message", "live", "removed", "tasks", "tickets"]);
+export function remoteBoardEvent(event, data) {
+  switch (event) {
+    case "snapshot": return remoteBoardSnapshot(data);
+    case "session": return remoteBoardSession(data);
+    case "providers": return boardProviders(data);
+    case "settings": return boardSettings(data);
+    case "limits": return boardLimits(data);
+    case "models": return boardModels(data);
+    default: return REMOTE_BOARD_EVENTS.has(event) ? data : undefined;
+  }
+}
 
 /** Every provider "not checked yet": what the UI shows before a provider is connected. */
 const UNCHECKED = Object.fromEntries(PROVIDER_IDS.map(id => [id, { installed: null, connected: false, busy: false, url: null, error: null }]));
@@ -46,7 +96,7 @@ const UNCHECKED = Object.fromEntries(PROVIDER_IDS.map(id => [id, { installed: nu
  * logout, cancelLogin, spawnCli } (spawnCli as in ./cli.js: the session runners start every agent CLI through it).
  * `deps.globalSettings` is the server's shared settings store. Direct Hub tests keep project settings in memory.
  */
-export async function createDispatch({ root, broadcast, port, workspaceDir, layout, deps = {} }) {
+export async function createDispatch({ root, broadcast, port, workspaceDir, layout, connectionIdentity = null, deps = {} }) {
   const dep = { providerStatus, claudeAccount, codexModels, readClaudeUsage, login, loginWithKey, logout, cancelLogin, ...deps };
   const store = new Store(root, ...(layout ? [layout] : []));
   await store.load();
@@ -199,15 +249,25 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
     return { openai, gemini };
   }
 
-  async function snapshot() {
-    const [branch, usageLimits] = await Promise.all([currentBranch(root), providerUsage()]);
+  function boardSnapshotData() {
     return {
-      project: { name: path.basename(root), path: tilde(root), branch },
+      project: { name: path.basename(root) },
       roles: effectiveRoles(ROLES, store, models), perms: PERMS, models, providers,
-      limits: { ...hub.currentLimits(), ...usageLimits }, settings: publicSettings(),
+      limits: hub.currentLimits(), settings: publicSettings(),
       sessions: hub.sessions.map(s => hub.publicSession(s)),
       tasks: hub.publicTasks(),
       tickets: hub.tickets,
+    };
+  }
+
+  async function snapshot(remote = false) {
+    if (remote) return remoteBoardSnapshot(boardSnapshotData());
+    const [branch, usageLimits] = await Promise.all([currentBranch(root), providerUsage()]);
+    const state = boardSnapshotData();
+    return {
+      ...state,
+      project: { ...state.project, path: tilde(root), branch },
+      limits: { ...state.limits, ...usageLimits },
     };
   }
 
@@ -233,12 +293,14 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
 
   // The identity endpoint stays local so peer lookups never recurse.
   const sessionCount = () => hub.sessions.filter(s => isOpenStatus(s.status)).length;
-  const projects = async () => [{
+  const projects = async (connection = false) => [{
     port: hub.port, name: path.basename(root), path: tilde(root), current: true, sessionCount: sessionCount(),
+    ...(connection && await registeredIdentity(root, hub.port, connectionIdentity)),
   }];
-  const serviceProjects = () => listServiceProjects({
+  const serviceProjects = (sourcePort) => listServiceProjects({
     root,
     port: hub.port,
+    connectionIdentity, sourcePort,
     sessionCount: sessionCount(),
     // Loaded inside the lookup so a slow settings read stays within its deadline.
     workspaces: async () => (await userDefaults.current()).workspaces ?? [],
@@ -268,7 +330,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
 
   const d = {
     modeProfiles,
-    root, store, hub, ledger, models, broadcast, snapshot, usage, projects, serviceProjects, updateSettings,
+    root, store, hub, ledger, models, broadcast, snapshot, boardSnapshotData, usage, projects, serviceProjects, connectionIdentity, updateSettings,
     readAccountUsage, providerLimits,
     providers: () => providers, refreshProviders, setEnabled,
     // The logged-in account email per provider for 설정 > 모델 연결 (#1023). Claude only: Codex and agy print none
@@ -365,6 +427,7 @@ export async function setup(ctx, deps = {}) {
     const { defaults, settings } = ctx.modules.userDefaults ?? {};
     d = await createDispatch({
       root: found.root, layout: claim.layout, workspaceDir: ctx.workspaceDir, broadcast: ctx.hub.broadcast, port: () => ctx.port,
+      connectionIdentity: ctx.projectMode ? createConnectionIdentity() : null,
       deps: { topFolders, userDefaults: defaults, globalSettings: settings?.file ? settings : undefined, ...deps, ...(ctx.spawnCli && !deps.spawnCli && { spawnCli: ctx.spawnCli }) },
     });
   } catch (e) {
@@ -373,7 +436,7 @@ export async function setup(ctx, deps = {}) {
   }
   status = { enabled: true };
   // Each new SSE client gets the Dispatch snapshot first, as the standalone server sent it.
-  ctx.hub.onAttach(async sendTo => sendTo("snapshot", await d.snapshot()));
+  ctx.hub.onAttach(async (sendTo, filtered) => sendTo("snapshot", filtered ? d.boardSnapshotData() : await d.snapshot()));
   return {
     ...d,
     // The git project this server runs agents for; /api/info names it by folder (server/app.js projectName).

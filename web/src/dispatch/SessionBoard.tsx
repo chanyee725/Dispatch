@@ -5,7 +5,7 @@
 // `#board=timeline` opens this same screen and scrolls to the 타임라인 card.
 // Rendered by App.tsx for `section.kind === 'board'` (the /dispatch address redirects there).
 // Loaded lazily so the editor bundle does not carry it. Numbers and names only: no transcript text is read here.
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, MoreHorizontal, Plus } from 'lucide-react';
 import { LazyBoundary } from '../LazyBoundary';
 import { Alert } from '../components/ui/alert';
@@ -13,7 +13,8 @@ import { Button } from '../components/ui/button';
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import { cn } from '../lib/utils';
 import { PageHeader } from '../components/PageHeader';
-import { useProjectList } from './useProjectList';
+import type { ProjectList } from './useProjectList';
+import { SettingsModal } from '../settings/SettingsEntry';
 import { boardHash, plainClick, type BoardExtra, type BoardTab } from '../projectNav';
 import { Card, DashColumn, DashGrid, EmptyState } from '../home/dash';
 import { OffNote, useDispatchStatus } from '../settings/DispatchOff';
@@ -39,14 +40,14 @@ import { UsagePage } from './UsagePage';
 import { api, connect, useDispatch } from './store';
 import { usePrTracking, useStatusLine } from './usePrTracking';
 import type { Session } from './types';
+import { useProjectScope } from '../root/ProjectScope';
 import { askConfirm } from '../appDialog';
 import { useIssues, usePrTracking as usePrTrackingOn } from '../home/projectFeeds';
 import { issueTitles, taskSummary, type TaskSummary } from '../home/taskSummary';
 
-const SettingsDialog = lazy(() => import('../settings/SettingsDialog'));
-
 export type BoardProps = {
   tab: BoardTab;
+  projectList: ProjectList;
   /** undefined = 전체 프로젝트, null = 미분류, else a project folder path. */
   folder?: string | null;
   onRoute: (tab: BoardTab, folder: string | null | undefined) => void;
@@ -64,7 +65,7 @@ export default function SessionBoard(p: BoardProps) {
   const online = useDispatch((s) => s.online);
   const unavailable = useDispatch((s) => s.unavailable);
   const offStatus = useDispatchStatus();
-  const [projects, listState] = useProjectList();
+  const [projects, listState] = p.projectList;
   const scope: Scope = p.folder;
   const known = useMemo(() => knownFolders(projects.map((x) => x.path), scope, listState === 'ready'), [projects, scope, listState]);
   const names = useMemo(() => new Map(projects.map((x) => [x.path, x.name])), [projects]);
@@ -154,11 +155,7 @@ export default function SessionBoard(p: BoardProps) {
           )}
         </main>
         {creating && <CreateSessionDialog folder={typeof scope === 'string' ? scope : undefined} onClose={() => setCreating(false)} />}
-        {settings && (
-          <Suspense fallback={null}>
-            <SettingsDialog section={settings} onClose={() => setSettings(null)} />
-          </Suspense>
-        )}
+        {settings && <SettingsModal section={settings} onClose={() => setSettings(null)} />}
         <AlertWatcher onOpen={(id) => openSession(id, null)} />
       </div>
     </ScopeProvider>
@@ -216,8 +213,10 @@ function BoardMenu({ onCreate, disabled }: { onCreate: () => void; disabled: boo
   const { note, status } = useStatusLine();
   const { pr, toggle, broken } = usePrTracking(status, '');
   const [said, setSaid] = useState('');
+  const { signal, remote } = useProjectScope();
   const clear = async (all: boolean) => {
     if (all && !(await askConfirm({ title: `세션 ${sessions.length}개를 모두 정리할까요?`, body: '실행 중인 세션도 멈춰요.', ok: '모두 정리', danger: true }))) return;
+    if (signal.aborted) return;
     try {
       const r = await api<{ removed?: number }>('POST', all ? '/api/sessions/clear' : '/api/sessions/clear-done');
       setSaid(`세션 ${r?.removed ?? 0}개를 정리했어요.`);
@@ -247,7 +246,11 @@ function BoardMenu({ onCreate, disabled }: { onCreate: () => void; disabled: boo
             모든 세션 정리
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuCheckboxItem
+          {remote ? (
+            <DropdownMenuItem asChild>
+              <a href={new URL('/#board', remote.origin).href}>기존 주소에서 PR·CI 추적 설정</a>
+            </DropdownMenuItem>
+          ) : <DropdownMenuCheckboxItem
             checked={pr === true}
             disabled={pr === null || pr === 'unsupported'}
             title={pr === 'unsupported' ? '이 서버에선 바꿀 수 없어요' : prNote || '이 워크스페이스에서 gh로 PR과 CI 상태를 확인해요.'}
@@ -255,7 +258,7 @@ function BoardMenu({ onCreate, disabled }: { onCreate: () => void; disabled: boo
             onCheckedChange={toggle}
           >
             PR·CI 추적
-          </DropdownMenuCheckboxItem>
+          </DropdownMenuCheckboxItem>}
         </DropdownMenuContent>
       </DropdownMenu>
       <span role="status" className="sr-only">

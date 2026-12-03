@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createEventsClient } from '../../web/src/lib/events.ts';
+import { createEventsClient, fetchEventSource } from '../../web/src/lib/events.ts';
 
 class FakeSource {
   closed = false;
@@ -153,4 +153,45 @@ test('the last subscriber leaving cancels a pending reopen', (t) => {
   off();
   t.mock.timers.tick(60000);
   assert.equal(sources.length, 1);
+});
+
+test('an aborted project scope clears pending retries and ignores a stale source', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const scope = new AbortController();
+  const first = new FakeSource();
+  let opened = 0;
+  const client = createEventsClient(() => { opened++; return first; }, { signal: scope.signal });
+  const messages: string[] = [];
+  client.subscribe('session', (data) => messages.push(data));
+  (first as FakeSource & { readyState: number }).readyState = 2;
+  first.onerror?.(new Event('error'));
+  scope.abort();
+  first.emit('session', 'old');
+  t.mock.timers.tick(60_000);
+  assert.equal(first.closed, true);
+  assert.equal(opened, 1);
+  assert.deepEqual(messages, []);
+});
+
+test('fetch SSE decodes split UTF-8, split CRLF and multiline data, and cancels on close', async () => {
+  const encoder = new TextEncoder();
+  const bytes = encoder.encode(': ping\r\nevent: session\r\ndata: 한\r\ndata: second\r\n\r\n');
+  const unicode = bytes.indexOf(0xed);
+  const cuts = [bytes.slice(0, 8), bytes.slice(8, unicode + 1), bytes.slice(unicode + 1, -1), bytes.slice(-1)];
+  let cancelled = false;
+  let signal: AbortSignal | undefined;
+  const source = fetchEventSource(async (s) => {
+    signal = s;
+    return new Response(new ReadableStream({
+      start(controller) { for (const chunk of cuts) controller.enqueue(chunk); },
+      cancel() { cancelled = true; },
+    }), { headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
+  });
+  const message = await new Promise<string>(resolve => {
+    source.addEventListener('session', event => resolve((event as MessageEvent<string>).data));
+  });
+  assert.equal(message, '한\nsecond');
+  source.close();
+  assert.equal(signal?.aborted, true);
+  assert.equal(cancelled, true);
 });

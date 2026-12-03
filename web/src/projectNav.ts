@@ -106,3 +106,23 @@ export function modelStatus(m: ModelLine, enabled: boolean): { text: string; lon
 export function plainClick(e: { button: number; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }): boolean {
   return e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
 }
+
+const AGENT_RE = /(?:^#|&)agent=([^&]*)/;
+
+/** The `agent=` value of a hash, or null. */
+export function agentFromHash(hash: string): string | null {
+  const m = AGENT_RE.exec(hash);
+  if (!m || !m[1]) return null;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return null;
+  }
+}
+
+/** The hash with its `agent=` part set to `sid` (null drops it); every other part is kept. */
+export function withAgent(hash: string, sid: string | null): string {
+  const parts = hash.replace(/^#/, '').split('&').filter((p) => p && !p.startsWith('agent='));
+  if (sid) parts.push(`agent=${encodeURIComponent(sid)}`);
+  return parts.length ? `#${parts.join('&')}` : '';
+}

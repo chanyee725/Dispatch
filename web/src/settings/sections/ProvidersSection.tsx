@@ -8,6 +8,7 @@
 // (#1023, AccountEmail): asked from /api/providers/accounts when the section opens or a connection changes, held in
 // this component's state only (no storage, no logs). Codex and agy print no email, so their rows say so.
 import { ExternalLink, KeyRound, Loader2 } from 'lucide-react';
+import { useProjectScope } from '../../root/ProjectScope';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { api } from '../../api';
 import { cn } from '../../lib/utils';
@@ -93,6 +94,7 @@ export default function ProvidersSection() {
 }
 
 function ProviderRow({ meta, models, email, describedBy }: { meta: ProviderMeta; models: Models; email: string | null | undefined; describedBy?: string }) {
+  const { signal } = useProjectScope();
   const { status, limits } = models;
   const p = models.providers[meta.id];
   const enabled = !!status?.enabled;
@@ -118,6 +120,7 @@ function ProviderRow({ meta, models, email, describedBy }: { meta: ProviderMeta;
   const run = useMemo(
     () =>
       oneAtATime(async (what: Action | 'key' | 'cliLogout', secret?: string) => {
+        if (signal.aborted) return;
         setPending(what);
         setNote(null);
         try {
@@ -143,10 +146,10 @@ function ProviderRow({ meta, models, email, describedBy }: { meta: ProviderMeta;
           setNote({ text: e instanceof Error ? e.message : '요청이 실패했어요.', bad: true });
         } finally {
           setPending(null);
-          window.dispatchEvent(new Event(MODELS_CHANGED));
+          if (!signal.aborted) window.dispatchEvent(new Event(MODELS_CHANGED));
         }
       }),
-    [meta],
+    [meta, signal],
   );
 
   // The key lives only in the form's input until submit: read it, clear the field, send it once. No state, no storage.

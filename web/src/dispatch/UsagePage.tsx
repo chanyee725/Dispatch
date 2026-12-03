@@ -19,6 +19,7 @@ import { api, useDispatch } from './store';
 import { useScope, useScoped } from './scope';
 import { UNFILED } from './lib/folder.ts';
 import type { UsageDay } from './types';
+import { useProjectScope } from '../root/ProjectScope';
 import type { AccountUsage, AccountWindow, Session } from '../../../shared/dispatch/types.ts';
 
 function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
@@ -146,6 +147,18 @@ function UnknownUsage({ reason }: { reason: string }) {
 
 /** Provider-reported account limits live separately from per-session context and cost. */
 function LimitsPanel() {
+  const { remote } = useProjectScope();
+  if (remote) {
+    return (
+      <Panel title="한도 · 계정 전체">
+        <a className="text-sm underline underline-offset-2" href={new URL('/#board=usage', remote.origin).href}>기존 주소에서 계정 한도 보기</a>
+      </Panel>
+    );
+  }
+  return <LocalLimitsPanel />;
+}
+
+function LocalLimitsPanel() {
   const claude = useAccountLimit('claude');
   const codex = useAccountLimit('openai');
   const gemini = useAccountLimit('gemini');

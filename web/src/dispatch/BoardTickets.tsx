@@ -4,11 +4,13 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
 import { toastResult } from '../activity/actionToast';
+import { useProjectScope } from '../root/ProjectScope';
 import { CardList } from '../home/dash';
 import { api } from './store';
 import type { BoardTask, Ticket } from './types';
 
 export function ParkTaskDialog({ task }: { task: BoardTask }) {
+  const { signal } = useProjectScope();
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState('');
   const [commonPrompt, setCommonPrompt] = useState('');
@@ -25,7 +27,7 @@ export function ParkTaskDialog({ task }: { task: BoardTask }) {
         reason: reason.trim(), ...(commonPrompt.trim() && { commonPrompt }),
       });
       setOpen(false);
-      toastResult('작업을 보류했어요.');
+      if (!signal.aborted) toastResult('작업을 보류했어요.');
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -68,14 +70,15 @@ export function ParkTaskDialog({ task }: { task: BoardTask }) {
 }
 
 function TicketRow({ ticket }: { ticket: Ticket }) {
+  const { signal } = useProjectScope();
   const [starting, setStarting] = useState(false);
   async function resume() {
     setStarting(true);
     try {
       await api('POST', `/api/tickets/${ticket.id}/resume`);
-      toastResult('새 관리자가 작업을 시작했어요.');
+      if (!signal.aborted) toastResult('새 관리자가 작업을 시작했어요.');
     } catch (e) {
-      toastResult((e as Error).message, true);
+      if (!signal.aborted) toastResult((e as Error).message, true);
     } finally {
       setStarting(false);
     }
