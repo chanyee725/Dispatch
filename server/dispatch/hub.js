@@ -357,13 +357,23 @@ export class Hub extends EventEmitter {
   /** The settings and sidebar show Fable separately from Claude's shared windows. */
   claudeProviderLimits(now = Date.now()) {
     const c = this.currentLimits(now);
+    const guardEnabled = this.store.data.settings.guard?.enabled === true;
+    const window = (slot, label) => {
+      const reset = c[`${slot}Reset`];
+      const used = this.limits[slot];
+      const at = c[`${slot}ObservedAt`];
+      return {
+        label, used: c[slot], reset,
+        ...(used != null && { observation: {
+          used,
+          at: Number.isFinite(at) && at > 0 && at <= 8.64e15 ? at : null,
+          guardUsesValue: guardEnabled && (!reset || reset > now),
+        } }),
+      };
+    };
     return {
-      claude: { windows: [
-        { label: "5시간", used: c.five, reset: c.fiveReset },
-        { label: "주간", used: c.seven, reset: c.sevenReset },
-      ] },
-      // Shown on its own once a Fable turn has reported it; null until then.
-      fable: c.fable == null ? null : { windows: [{ label: "Fable 주간", used: c.fable, reset: c.fableReset }] },
+      claude: { windows: [window("five", "5시간"), window("seven", "주간")] },
+      fable: c.fable == null ? null : { windows: [window("fable", "Fable 주간")] },
     };
   }
 

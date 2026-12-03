@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -34,6 +34,7 @@ test('account usage shows verified windows, missing data, stale values and keybo
   }));
   const resetOnlyGate = join(dir, 'reset-only');
   const freshUsageGate = join(dir, 'fresh-usage');
+  const pollGate = join(dir, 'poll');
   const fiveReset = Math.floor(now / 1000) + 3600;
   const fake = fakeCliBin({ scenarios: {
     claude: [
@@ -52,6 +53,25 @@ test('account usage shows verified windows, missing data, stale values and keybo
         reset_time: new Date(Date.now() + 3600_000).toISOString() }],
     }] } } }],
   } });
+  const fakeClaude = join(fake.dir, 'claude');
+  const [shebang, delegate] = readFileSync(fakeClaude, 'utf8').trimEnd().split('\n');
+  const pollReport = { type: 'assistant', usage_report: { rate_limits: { limits: [{
+    kind: 'weekly_scoped', scope: { model: { display_name: 'Claude Fable' } },
+    percent: 12, resets_at: new Date(fiveReset * 1000).toISOString(),
+  }] } } };
+  const pollResult = { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0,
+    usage: { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 } };
+  writeFileSync(fakeClaude, `${shebang}
+const args = process.argv.slice(2);
+if (args[0] === '--version') console.log('2.1.335 (Claude Code)');
+else if (args.at(-1) === '/usage') {
+  const { existsSync, appendFileSync } = await import('node:fs');
+  appendFileSync(process.env.FAKE_CLI_LOG, JSON.stringify({ bin: 'claude', args }) + '\\n');
+  while (!existsSync(${JSON.stringify(pollGate)})) await new Promise(resolve => setTimeout(resolve, 20));
+  console.log(${JSON.stringify(JSON.stringify(pollReport))});
+  console.log(${JSON.stringify(JSON.stringify(pollResult))});
+} else ${delegate}
+`);
   let server;
   let exited;
   let browser;
@@ -100,6 +120,15 @@ test('account usage shows verified windows, missing data, stale values and keybo
   }
   const stale = claude.getByRole('status').getByText(/144\d분 전 숫자예요/);
   await stale.waitFor();
+  const claudeRow = page.getByTestId('model-row').and(page.locator('[data-provider="claude"]'));
+  const claudeCard = page.getByTestId('usage-card').and(page.locator('[data-provider="claude"]'));
+  await claudeRow.hover();
+  await claudeCard.getByText(/가드가 지난 값을 사용해요/).waitFor();
+  assert.ok(await claudeCard.locator(`time[datetime="${new Date(now - 86_400_000).toISOString()}"]`).isVisible());
+  if (process.env.DRAW_ACCOUNT_UNKNOWN_SHOTS) {
+    await claudeCard.screenshot({ path: join(process.env.DRAW_ACCOUNT_UNKNOWN_SHOTS, 'sidebar-claude-stale.png') });
+  }
+  await page.keyboard.press('Escape');
   await call('/api/sessions', 'POST', { items: [{ role: 'impl', prompt: 'Report usage.' }], worktree: false });
   await claude.getByRole('progressbar', { name: 'Claude 주간 30%' }).waitFor();
   await claude.getByRole('progressbar', { name: 'Claude 5시간 65%' }).waitFor();
@@ -113,6 +142,10 @@ test('account usage shows verified windows, missing data, stale values and keybo
   writeFileSync(freshUsageGate, '');
   await claude.getByRole('progressbar', { name: 'Claude 5시간 20%' }).waitFor({ timeout: 5_000 });
   assert.equal(await claude.getByRole('status').getByText(/분 전 숫자예요/).count(), 0);
+  await until(() => fake.calls().some(({ args }) => args.at(-1) === '/usage'));
+  writeFileSync(pollGate, '');
+  await claude.getByRole('progressbar', { name: 'Claude Fable 주간 12%' }).waitFor({ timeout: 5_000 });
+  assert.equal(fake.calls().filter(({ args }) => args.at(-1) === '/usage').length, 1);
   await codex.getByText('연결됨', { exact: true }).waitFor();
   await codex.getByRole('progressbar', { name: 'OpenAI Codex 5시간 37%' }).waitFor();
   await codex.getByText('일부 기간만 알려줘요.').waitFor();
