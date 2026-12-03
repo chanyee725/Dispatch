@@ -251,18 +251,17 @@ const remoteGit = (root, ...args) => runCli("git", ["-C", root, ...args], {
   timeout: 10_000, env: { ...ownGitEnv(), GIT_TERMINAL_PROMPT: "0" },
 });
 
-async function remoteIntegrationTip(root, base, candidateRef) {
-  const refs = [...new Set(["refs/heads/develop", localBranchRef(base), candidateRef].filter(Boolean))];
+async function remoteIntegrationTip(root, candidateRef) {
+  const ref = "refs/heads/develop";
+  const refs = candidateRef && candidateRef !== ref ? [ref, candidateRef] : [ref];
   const { stdout } = await remoteGit(root, "ls-remote", "--refs", "--exit-code", "origin", ...refs);
   const tips = new Map(stdout.trim().split("\n").map(line => {
     const [tip, ref] = line.split("\t");
     return [ref, tip];
   }));
-  const remoteBase = tips.has(refs[0]) ? "develop" : base;
-  const ref = localBranchRef(remoteBase);
   const tip = await checkedOriginTip(root, ref, tips.get(ref));
-  if (!tip) throw new Error("Missing remote integration tip");
-  return { base: remoteBase, tip, candidateTip: tips.get(candidateRef) };
+  if (!tip) throw new Error("Missing origin/develop tip");
+  return { tip, candidateTip: tips.get(candidateRef) };
 }
 
 async function checkedOriginTip(root, ref, tip) {
@@ -301,8 +300,8 @@ async function branchHasOwnCommits(root, ref, tip) {
   const log = await out(git(root, "reflog", "show", "--format=%H%x09%gs", ref));
   for (const entry of log.split("\n")) {
     const [sha, action] = entry.split("\t");
-    if (!action) continue;
     // Fast-forwards only move the ref. A rebase onto the resulting tip also adds no work.
+    if (!action || action === "cherry-pick: fast-forward") continue;
     const onto = /^rebase \(finish\): .* onto ([0-9a-f]{40})$/.exec(action)?.[1];
     if (!/^(?:commit(?: \([^)]+\))?|am|cherry-pick|revert):/.test(action) && (!onto || onto === sha)) continue;
     if (sha === tip) return true;
@@ -316,8 +315,8 @@ async function branchHasOwnCommits(root, ref, tip) {
 }
 
 /**
- * Prove the exact candidate is on the live origin integration branch. Repositories without a
- * remote use their local integration branch. localSync describes the local branch independently.
+ * Prove the exact candidate is on live origin/develop. Repositories without a remote use
+ * their local integration branch. localSync describes the local branch independently.
  */
 export async function verifyMerged(root, commit) {
   const ref = String(commit || "").trim();
@@ -332,13 +331,21 @@ export async function verifyMerged(root, commit) {
   try {
     const { stdout } = await git(root, "remote");
     const remotes = stdout.trim().split("\n").filter(Boolean);
-    const trackedDevelop = await resolveRefTip(root, "refs/remotes/origin/develop");
-    // A tracking ref identifies the expected branch; only the live remote can prove its tip.
-    if (trackedDevelop) base = "develop";
-    if (remotes.length || trackedDevelop || await resolveRefTip(root, `refs/remotes/origin/${base}`)) {
+    const needsOrigin = remotes.length > 0 || await resolveRefTip(root, "refs/remotes/origin/develop") !== null ||
+      await resolveRefTip(root, `refs/remotes/origin/${base}`) !== null;
+    if (needsOrigin) base = "develop";
+
+    // Only origin candidates are advertised by the remote check below. A different tracking ref
+    // can be stale, even when it points to a commit that is already on origin/develop.
+    if (!candidateRef && ref !== "HEAD" && !isCommitSha(ref) && !ref.startsWith("refs/heads/") &&
+        (ref.startsWith("refs/remotes/") || remotes.some(remote => ref.startsWith(`${remote}/`)) ||
+          await resolveRefTip(root, `refs/remotes/${ref}`))) {
+      return { ok: false, commit: ref, base, reason: "origin 외 원격 브랜치는 커밋 SHA를 입력해 주세요" };
+    }
+
+    if (needsOrigin) {
       if (!remotes.includes("origin")) throw new Error("Missing origin");
-      const remote = await remoteIntegrationTip(root, base, candidateRef);
-      base = remote.base;
+      const remote = await remoteIntegrationTip(root, candidateRef);
       baseTip = remote.tip;
       candidateTip = remote.candidateTip;
       proof = { remoteTip: baseTip, localSync: await localIntegrationState(root, base, baseTip) };
