@@ -65,6 +65,14 @@ export class HubTickets {
     catch { throw ticketError(503, "티켓 상태를 저장하지 못했어요. 다시 시도해 주세요"); }
   }
 
+  isTeamParking(...ids) {
+    return [...this.parkingTeams.values()].some(team => ids.some(id => team.has(id)));
+  }
+
+  assertTeamNotParking(...ids) {
+    if (this.isTeamParking(...ids)) throw ticketError(409, "팀을 보류하고 있어요. 다시 시도해 주세요");
+  }
+
   async parkTask(id, input = {}) {
     const existing = Object.values(this.store.data.tickets || {}).find(t => t.kind === "parked" && t.sourceTaskId === id);
     const task = this.store.data.tasks?.[id];
@@ -114,11 +122,22 @@ export class HubTickets {
       settings: archived?.settings ?? leadSettings(lead), status: "parking", createdAt: now, updatedAt: now,
       parkingSessionIds: team.map(member => member.id),
     };
-    tickets[ticket.id] = ticket;
-    // Commit the park intent before stopping anything. A restart can finish the committed park.
-    try { await this.flushParkState(); }
-    catch (error) { delete tickets[ticket.id]; throw error; }
-    return this.finishPark(ticket);
+    // A create can be waiting on profiles or worktrees before its first session is visible.
+    const teamIds = new Set([task.lead, ...ticket.parkingSessionIds].filter(Boolean));
+    this.assertTeamNotParking(...teamIds);
+    if ([...this.pendingTeamStarts.values()].some(parent => teamIds.has(parent))) {
+      throw ticketError(409, "팀원 세션을 시작하고 있어요. 다시 시도해 주세요");
+    }
+    this.parkingTeams.set(ticket.id, teamIds);
+    try {
+      tickets[ticket.id] = ticket;
+      // Commit the park intent before stopping anything. A restart can finish the committed park.
+      try { await this.flushParkState(); }
+      catch (error) { delete tickets[ticket.id]; throw error; }
+      return await this.finishPark(ticket);
+    } finally {
+      this.parkingTeams.delete(ticket.id);
+    }
   }
 
   async finishPark(ticket) {
@@ -139,7 +158,7 @@ export class HubTickets {
     }
     delete this.store.data.tasks?.[ticket.sourceTaskId];
     // Git can remove ignored files even if a prior status check found no changes.
-    for (const member of team.reverse()) this.remove(member.id, { keepWorktree: true, preserveUsageTickets: true });
+    for (const member of team.reverse()) this.remove(member.id, { parked: true, keepWorktree: true, preserveUsageTickets: true });
     this.forgetParkLead(ticket.lead);
     ticket.status = "open";
     this.store.save();

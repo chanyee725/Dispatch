@@ -55,6 +55,8 @@ export class Hub extends EventEmitter {
     this.previousTaskCommits = new WeakMap();
     this.parkResumes = new Map();
     this.parkWrites = new Map();
+    this.parkingTeams = new Map();
+    this.pendingTeamStarts = new Map();
     this.live = new Map(); // id -> { proc, transcript, perms, seenMsgIds }
     // The live view per session (#728): metadata only, in memory, sent as throttled `live` events.
     this.liveView = new LiveTracker({ workspaceDir, emit: ev => this.emit("live", ev), known: id => !!this.get(id) });
@@ -535,6 +537,7 @@ export class Hub extends EventEmitter {
       throw badRequest(`관리자 한 명이 동시에 둘 수 있는 세션은 ${max}개까지예요 (현재 ${active}개)`);
     }
 
+    this.assertTeamNotParking(toLead, ...moved.map(s => s.id));
     task.lead = toLead;
     this.forgetParkLead(fromLead);
     for (const s of moved) s.parent = toLead;
@@ -660,6 +663,7 @@ export class Hub extends EventEmitter {
   /** Removes finished sessions (done or error) and, through remove(), their clean worktrees. */
   clearDone() {
     const ids = this.sessions.filter(s => s.status === "done" || s.status === "error").map(s => s.id);
+    this.assertTeamNotParking(...ids);
     for (const id of ids) this.remove(id);
     return ids.length;
   }
@@ -667,6 +671,7 @@ export class Hub extends EventEmitter {
   /** Stops and removes every session of this project. */
   clearAll() {
     const ids = this.sessions.map(s => s.id);
+    this.assertTeamNotParking(...ids);
     for (const id of ids) this.remove(id);
     return ids.length;
   }
@@ -689,7 +694,20 @@ export class Hub extends EventEmitter {
   // `lane` (#768, lanes.js): quickfix skips the plan gate, refuses reviewer/tester roles and defaults to the quickfix mode.
   // `images` (#968, checked by routes.js) go with the first message of a single Claude session (the chat's helper).
   // An item's `resume` is a saved CLI session id: the session continues that conversation (`claude --resume`).
-  async create({ items, commonPrompt, worktree = true, parent = null, folder, mode, lane, images = null }, ticketStart) {
+  async create(options, ticketStart) {
+    const { parent } = options;
+    if (!parent) return this.createSessions(options, ticketStart);
+    this.assertTeamNotParking(parent);
+    const start = Symbol();
+    this.pendingTeamStarts.set(start, parent);
+    try {
+      return await this.createSessions(options, ticketStart);
+    } finally {
+      this.pendingTeamStarts.delete(start);
+    }
+  }
+
+  async createSessions({ items, commonPrompt, worktree = true, parent = null, folder, mode, lane, images = null }, ticketStart) {
     const originalParent = parent && this.get(parent);
     const total = items.reduce((a, x) => a + (x.n || 1), 0);
     if (!total) throw new Error("만들 세션이 없어요");
@@ -1061,9 +1079,7 @@ export class Hub extends EventEmitter {
    */
   replaceSession(old, { last = null, text = null, images = null } = {}) {
     const r = this.rt(old.id);
-    if (r.replacing || Object.values(this.store.data.tickets || {}).some(t =>
-      t.kind === "parked" && t.status === "parking" && t.lead === old.id
-    )) return null;
+    if (r.replacing || this.isTeamParking(old.id)) return null;
     r.replacing = true;
     let s;
     try {
@@ -1157,7 +1173,8 @@ export class Hub extends EventEmitter {
     this.touch(s, { status: "done" });
   }
 
-  remove(id, { strict = false, info, keepWorktree = false, preserveUsageTickets = false } = {}) {
+  remove(id, { strict = false, info, keepWorktree = false, preserveUsageTickets = false, parked = false } = {}) {
+    if (!parked) this.assertTeamNotParking(id);
     const gone = this.get(id);
     this.cancelAutoRemove(id);
     this.kill(id);
@@ -1250,6 +1267,7 @@ export class Hub extends EventEmitter {
       const max = this.team().maxChildren;
       if (active + 1 > max) throw Object.assign(new Error(`관리자 한 명이 동시에 둘 수 있는 세션은 ${max}개까지예요 (현재 ${active}개)`), { status: 400 });
     }
+    this.assertTeamNotParking(id, parent);
     const previous = s.parent && this.get(s.parent);
     const next = parent && this.get(parent);
     this.touch(s, { parent: parent || null });

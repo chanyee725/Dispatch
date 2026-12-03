@@ -118,21 +118,21 @@ test("park retries use one durable ticket, keep dirty worktrees and leave usage 
   for (const revision of parked.revisions) assert.ok(reparked.revisions.some(r => r.branch === revision.branch && r.sha === revision.sha));
 });
 
-test("a teammate joining during the park write survives both live cleanup and recovery", async t => {
+test("a legacy park intent with a mismatched team preserves the card and sessions", async t => {
   const { hub, store, root, git, open } = await setup(t);
   hub.start = () => {};
   const [lead] = await hub.create({ items: [{ role: "lead" }] });
   const task = await hub.setTask(lead.id, { title: "Park while a teammate joins" });
   const flush = store.flush.bind(store);
   const interrupted = new Store(root);
-  let late;
-  let sha;
+  const [late] = await hub.create({ items: [{ role: "impl", model: lead.model }] });
+  git("-C", late.cwd, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "new teammate work");
+  const sha = git("-C", late.cwd, "rev-parse", "HEAD");
+  await writeFile(join(late.cwd, "local.txt"), "new teammate's local work");
   t.mock.method(store, "flush", async () => {
-    if (late) return flush();
-    late = (await hub.create({ items: [{ role: "impl", model: lead.model }], parent: lead.id }))[0];
-    git("-C", late.cwd, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "new teammate work");
-    sha = git("-C", late.cwd, "rev-parse", "HEAD");
-    await writeFile(join(late.cwd, "local.txt"), "new teammate's local work");
+    if (hub.get(late.id).parent) return flush();
+    // Older servers let a teammate appear in the serialized sessions but outside the intent.
+    hub.get(late.id).parent = lead.id;
     await flush();
     await interrupted.load();
   });
@@ -156,6 +156,87 @@ test("a teammate joining during the park write survives both live cleanup and re
     assert.equal(git("-C", late.cwd, "rev-parse", "HEAD"), sha);
     assert.equal(await readFile(join(late.cwd, "local.txt"), "utf8"), "new teammate's local work");
   });
+});
+
+test("a teammate cannot join after the park snapshot is serialized", async t => {
+  const { hub, store, root, open } = await setup(t);
+  const starts = [];
+  hub.start = session => starts.push(session.id);
+  const [lead] = await hub.create({ items: [{ role: "lead" }], worktree: false });
+  const [child] = await hub.create({ items: [{ role: "impl", model: lead.model }], parent: lead.id, worktree: false });
+  const task = await hub.setTask(lead.id, { title: "Park a stable snapshot", lane: "normal" });
+  const unrelated = await hub.setTask(null, { title: "Keep this card" });
+  const interrupted = new Store(root);
+  const flush = store.flush.bind(store);
+  let attempt;
+  let snapshot;
+  t.mock.method(store, "flush", async () => {
+    await flush();
+    if (attempt) return;
+    // The durable intent is already written, but park has not stopped any sessions yet.
+    attempt = await hub.create({ items: [{ role: "impl", model: lead.model }], parent: lead.id, worktree: false })
+      .then(([session]) => ({ session }), error => ({ error }));
+    await interrupted.load();
+    snapshot = Object.values(interrupted.data.tickets)[0];
+  });
+
+  const outcome = await hub.parkTask(task.id, { reason: "Pause" }).then(ticket => ({ ticket }), error => ({ error }));
+  assert.equal(snapshot.status, "parking");
+  assert.deepEqual(snapshot.parkingSessionIds, [lead.id, child.id]);
+  const recovered = open(interrupted);
+  if (attempt.session) {
+    assert.ok(recovered.get(attempt.session.id), "an accepted start must survive recovery");
+    assert.ok(recovered.get(child.id), "recovery must preserve the existing team on rollback");
+    assert.ok(recovered.tasks.some(card => card.id === task.id), "recovery must preserve the original card on rollback");
+  }
+  assert.equal(attempt.error?.status, 409);
+  assert.deepEqual(starts, [lead.id, child.id]);
+  assert.equal(outcome.ticket?.status, "open");
+  assert.deepEqual(recovered.sessions, []);
+  assert.deepEqual(recovered.tasks.map(card => card.id), [unrelated.id]);
+  assert.deepEqual(recovered.tickets, [outcome.ticket]);
+});
+
+test("parking cannot snapshot a team with a start already in progress", async t => {
+  const { hub, store, root, git, open } = await setup(t);
+  hub.start = () => {};
+  const [lead] = await hub.create({ items: [{ role: "lead" }] });
+  const [child] = await hub.create({ items: [{ role: "impl", model: lead.model }], parent: lead.id });
+  const task = await hub.setTask(lead.id, { title: "Keep the team while a start is pending" });
+  const entered = Promise.withResolvers();
+  const proceed = Promise.withResolvers();
+  const resolveFolder = hub.resolveFolder.bind(hub);
+  const gate = t.mock.method(hub, "resolveFolder", async (...args) => {
+    entered.resolve();
+    await proceed.promise;
+    return resolveFolder(...args);
+  });
+  const pending = hub.create({ items: [{ role: "impl", model: lead.model }], parent: lead.id });
+  await entered.promise;
+  let outcome;
+  try {
+    outcome = await hub.parkTask(task.id, { reason: "Pause" }).then(ticket => ({ ticket }), error => ({ error }));
+  } finally {
+    proceed.resolve();
+  }
+  const result = await pending.then(([session]) => ({ session }), error => ({ error }));
+  gate.mock.restore();
+
+  assert.equal(outcome.error?.status, 409, "an accepted start must finish before a park snapshot");
+  const { session } = result;
+  assert.ok(session, "the admitted start can still finish");
+  await writeFile(join(session.cwd, "local.txt"), "new teammate work");
+  await store.flush();
+  const interrupted = new Store(root);
+  await interrupted.load();
+  const recovered = open(interrupted);
+  assert.deepEqual(recovered.sessions.map(member => member.id), [lead.id, child.id, session.id]);
+  assert.deepEqual(recovered.tasks.map(card => card.id), [task.id]);
+  assert.deepEqual(recovered.tickets, []);
+
+  const ticket = await hub.parkTask(task.id, { reason: "Retry after the start" });
+  assert.ok(ticket.revisions.some(revision => revision.branch === session.branch && revision.sha === git("rev-parse", session.branch)));
+  assert.equal(await readFile(join(session.cwd, "local.txt"), "utf8"), "new teammate work");
 });
 
 test("a resume write failure cannot start an extra lead on retry", async t => {
