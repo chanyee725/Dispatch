@@ -306,7 +306,10 @@ async function handle(msg) {
           ].filter(Boolean).join(". ") + `. 받는 인자: ${[Object.keys(props).join(", "), ...itemProps].join(" / ")}. 아무것도 보내지 않았으니 고쳐서 다시 호출하세요.`);
         }
         const out = await tool.run(args);
-        return reply(id, { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] });
+        return reply(id, {
+          content: [{ type: "text", text: JSON.stringify(out, null, 2) }],
+          ...(tool.name === "send_message" && out?.ok === false && out.code === "lead_inbox_full" && { isError: true }),
+        });
       } catch (e) {
         return reply(id, { content: [{ type: "text", text: `오류: ${e.message}` }], isError: true });
       }
