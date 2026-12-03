@@ -347,6 +347,46 @@ test('운영체제 알림 is on by default and persists through the settings API
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'settings-os-notifications.png') });
 });
 
+test('작업 알림 saves each switch independently and restores both after reload', options, async (t) => {
+  const { BASE, state, browser } = await openSettingsBrowser(t);
+  const page = await browser.newPage({ viewport: { width: 1440, height: 860 } });
+  const open = async () => {
+    await page.getByRole('button', { name: '설정', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '설정' });
+    await dialog.getByRole('button', { name: '일반', exact: true }).click();
+    const group = dialog.getByRole('group', { name: '작업 알림' });
+    const start = group.getByRole('switch', { name: '작업 시작 알림' });
+    const end = group.getByRole('switch', { name: '작업 종료 알림' });
+    await start.waitFor();
+    await end.waitFor();
+    return { group, start, end };
+  };
+  const save = async (toggle, patch) => {
+    const posted = page.waitForResponse((res) => res.url() === `${BASE}/api/settings` && res.request().method() === 'POST');
+    await toggle.press('Space');
+    const result = await posted;
+    assert.equal(result.status(), 200);
+    assert.deepEqual(result.request().postDataJSON(), patch);
+  };
+
+  await page.goto(BASE);
+  let { group, start, end } = await open();
+  assert.equal(await start.isChecked(), false);
+  assert.equal(await end.isChecked(), false);
+  await save(start, { workStartNotifications: true });
+  assert.equal(await end.isChecked(), false);
+  await save(end, { workEndNotifications: true });
+  await page.reload();
+  ({ group, start, end } = await open());
+  assert.equal(await start.isChecked(), true);
+  assert.equal(await end.isChecked(), true);
+  await save(start, { workStartNotifications: false });
+  assert.equal(await end.isChecked(), true);
+  const { workStartNotifications, workEndNotifications } = (await state()).settings;
+  assert.deepEqual([workStartNotifications, workEndNotifications], [false, true]);
+  if (SHOTS) await group.screenshot({ path: join(SHOTS, 'settings-work-notifications.png') });
+});
+
 test('운영체제 알림 arbitration gives only one browser tab a notification', options, async (t) => {
   const { BASE, browser } = await openSettingsBrowser(t);
   const context = await browser.newContext();
