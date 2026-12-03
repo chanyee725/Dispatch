@@ -79,12 +79,18 @@ test("verifyMerged uses the integration branch when a same-name tag points to un
 
 test("verifyMerged accepts HEAD and remote-tracking candidates alongside local branches and SHAs", async t => {
   const { dir, g } = scratchRepo();
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const remote = mkdtempSync(path.join(tmpdir(), "dispatch-merge-remote-"));
+  t.after(() => { rmSync(dir, { recursive: true, force: true }); rmSync(remote, { recursive: true, force: true }); });
   const tip = g("rev-parse", "refs/heads/develop");
+  g("clone", "-q", "--bare", dir, remote);
+  g("push", "-q", remote, `${tip}:refs/heads/merged`);
+  g("remote", "add", "origin", remote);
   g("update-ref", "refs/remotes/origin/merged", tip);
   g("tag", "origin/merged", "feat/x");
   for (const candidate of ["HEAD", "origin/merged", "refs/remotes/origin/merged"]) {
-    assert.deepEqual(await verifyMerged(dir, candidate), { ok: true, commit: tip, base: "develop", reason: null });
+    const proof = await verifyMerged(dir, candidate);
+    assert.deepEqual([proof.ok, proof.commit, proof.base, proof.remoteTip, proof.localSync, proof.reason],
+      [true, tip, "develop", tip, "current", null]);
   }
 });
 

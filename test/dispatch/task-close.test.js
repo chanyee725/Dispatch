@@ -258,6 +258,44 @@ test("remote merge closes the candidate even while local develop needs a fast-fo
   assert.equal(readFileSync(path.join(dir, "a.txt"), "utf8"), "uncommitted\n");
 });
 
+test("manual close checks the live origin candidate instead of its stale tracking ref", async () => {
+  const { dir, g } = scratchRepo();
+  const remote = tmp("drawing-autoclose-remote-");
+  const writer = tmp("drawing-autoclose-writer-");
+  const branch = "feat/905-done";
+  const tracking = `refs/remotes/origin/${branch}`;
+  const merged = g("rev-parse", branch);
+  g("clone", "-q", "--bare", dir, remote);
+  g("remote", "add", "origin", remote);
+  g("update-ref", tracking, merged);
+  g("clone", "-q", "-b", "develop", remote, writer);
+  const writeGit = (...args) => g("-C", writer, ...args);
+  writeGit("config", "user.name", "Test");
+  writeGit("config", "user.email", "test@example.invalid");
+  writeGit("commit", "--allow-empty", "-qm", "unmerged work");
+  const live = writeGit("rev-parse", "HEAD");
+  writeGit("push", "-q", "origin", `${live}:refs/heads/${branch}`);
+  const { hub, store } = await makeHub(dir);
+  store.data.tasks = {};
+
+  for (const commit of [`origin/${branch}`, tracking]) {
+    store.data.tasks.manual = task("manual", { commit, stage: "blocked" });
+    const manual = await hub.setTask(null, { id: "manual", stage: "done" });
+    assert.deepEqual([manual.stage, manual.mergeCheck.ok, manual.mergeCheck.commit], ["blocked", false, live]);
+  }
+  store.data.tasks.manual = task("manual", { commit: merged, stage: "blocked" });
+  const pinned = await hub.setTask(null, { id: "manual", stage: "done" });
+  assert.deepEqual([pinned.stage, pinned.mergeCheck.commit], ["done", merged]);
+
+  writeGit("push", "-q", "origin", `${live}:refs/heads/develop`);
+  store.data.tasks.manual = task("manual", { commit: `origin/${branch}`, stage: "blocked" });
+  const integrated = await hub.setTask(null, { id: "manual", stage: "done" });
+  assert.deepEqual([integrated.stage, integrated.mergeCheck.commit, integrated.mergeCheck.localSync],
+    ["done", live, "behind"]);
+  assert.equal(g("rev-parse", tracking), merged);
+  assert.equal(existsSync(path.join(dir, ".git", "FETCH_HEAD")), false);
+});
+
 test("manual and automatic close keep cards open when stale origin/develop is missing remotely", async () => {
   const { dir, g } = scratchRepo();
   const remote = tmp("drawing-autoclose-remote-");

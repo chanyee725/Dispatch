@@ -251,23 +251,28 @@ const remoteGit = (root, ...args) => runCli("git", ["-C", root, ...args], {
   timeout: 10_000, env: { ...ownGitEnv(), GIT_TERMINAL_PROMPT: "0" },
 });
 
-async function remoteIntegrationTip(root, base) {
-  const refs = [...new Set(["refs/heads/develop", localBranchRef(base)])];
+async function remoteIntegrationTip(root, base, candidateRef) {
+  const refs = [...new Set(["refs/heads/develop", localBranchRef(base), candidateRef].filter(Boolean))];
   const { stdout } = await remoteGit(root, "ls-remote", "--refs", "--exit-code", "origin", ...refs);
   const tips = new Map(stdout.trim().split("\n").map(line => {
     const [tip, ref] = line.split("\t");
     return [ref, tip];
   }));
   const remoteBase = tips.has(refs[0]) ? "develop" : base;
-  const remoteRef = localBranchRef(remoteBase);
-  const tip = tips.get(remoteRef);
-  if (!tip || !/^[0-9a-f]{40}$/.test(tip)) throw new Error("Missing remote integration tip");
+  const ref = localBranchRef(remoteBase);
+  const tip = await checkedOriginTip(root, ref, tips.get(ref));
+  if (!tip) throw new Error("Missing remote integration tip");
+  return { base: remoteBase, tip, candidateTip: tips.get(candidateRef) };
+}
+
+async function checkedOriginTip(root, ref, tip) {
+  if (!tip || !/^[0-9a-f]{40}$/.test(tip)) return null;
   // Pin the proof to the advertised object. Fetch missing objects without updating any ref or FETCH_HEAD.
   if (!await resolveCommitSha(root, tip)) {
-    await remoteGit(root, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", "origin", remoteRef);
-    if (!await resolveCommitSha(root, tip)) throw new Error("Remote integration tip changed");
+    await remoteGit(root, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", "origin", ref);
+    if (!await resolveCommitSha(root, tip)) return null;
   }
-  return { base: remoteBase, tip };
+  return tip;
 }
 
 async function localIntegrationState(root, base, remoteTip) {
@@ -318,6 +323,10 @@ export async function verifyMerged(root, commit) {
   const ref = String(commit || "").trim();
   let base = await integrationBranch(root);
   if (!ref || ref.startsWith("-")) return { ok: false, commit: ref, base, reason: "커밋을 알 수 없어요" };
+  // Read an origin candidate in the same advertisement as the integration branch.
+  const originBranch = /^(?:refs\/remotes\/)?origin\/(.+)$/.exec(ref)?.[1];
+  const candidateRef = originBranch ? `refs/heads/${originBranch}` : null;
+  let candidateTip;
   let baseTip;
   let proof = {};
   try {
@@ -328,25 +337,30 @@ export async function verifyMerged(root, commit) {
     if (trackedDevelop) base = "develop";
     if (remotes.length || trackedDevelop || await resolveRefTip(root, `refs/remotes/origin/${base}`)) {
       if (!remotes.includes("origin")) throw new Error("Missing origin");
-      const remote = await remoteIntegrationTip(root, base);
+      const remote = await remoteIntegrationTip(root, base, candidateRef);
       base = remote.base;
       baseTip = remote.tip;
+      candidateTip = remote.candidateTip;
       proof = { remoteTip: baseTip, localSync: await localIntegrationState(root, base, baseTip) };
     } else {
       baseTip = base === "HEAD" ? await resolveHead(root) : await resolveBranchTip(root, base);
     }
   } catch {
-    return { ok: false, commit: await resolveBranchRevision(root, ref) ?? ref, base,
+    return { ok: false, commit: candidateRef ? ref : await resolveBranchRevision(root, ref) ?? ref, base,
       reason: `원격 origin/${base} 브랜치를 확인하지 못했어요` };
   }
-  const sha = await resolveBranchRevision(root, ref);
+  const sha = candidateRef
+    ? await checkedOriginTip(root, candidateRef, candidateTip).catch(() => null)
+    : await resolveBranchRevision(root, ref);
+  if (candidateRef && !sha) return { ok: false, commit: ref, base, ...proof,
+    reason: `원격 origin/${originBranch} 후보 커밋을 확인하지 못했어요` };
   if (!sha) return { ok: false, commit: ref, base, ...proof, reason: `${ref} 커밋을 프로젝트 폴더에서 찾을 수 없어요` };
   if (!baseTip) return { ok: false, commit: sha, base, reason: `${base} 브랜치를 프로젝트 폴더에서 찾을 수 없어요` };
   try {
     await git(root, "merge-base", "--is-ancestor", sha, baseTip);
     if (proof.remoteTip && !isCommitSha(ref) && ref !== "HEAD") {
       const localRef = localBranchRef(ref);
-      proof.branchHasCommits = await branchHasOwnCommits(root, localRef, sha) &&
+      proof.branchHasCommits = !candidateRef && await branchHasOwnCommits(root, localRef, sha) &&
         await resolveBranchTip(root, localRef) === sha;
     }
     return { ok: true, commit: sha, base, ...proof, reason: null };
