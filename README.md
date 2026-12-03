@@ -7,7 +7,9 @@
 **Run and watch AI agent sessions in one local app.**<br>
 Start Claude Code, Codex and Gemini sessions and teams, then follow their work on the session board.
 
-In 1.2, open the session board and select a lead to see their team. Check the task board for each task’s ETA and assignee.
+Open the session board to see your team. When a session needs your answer, select it and open **대화** (Chat).
+
+A browser question notification opens the asking session’s chat directly. If you miss it or browser notifications are off, open **확인 필요** on the session board. Question notifications are browser-only.
 
 **English** · [한국어](README.ko.md)
 
