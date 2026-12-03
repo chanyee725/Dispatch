@@ -118,6 +118,76 @@ test("park retries use one durable ticket, keep dirty worktrees and leave usage 
   for (const revision of parked.revisions) assert.ok(reparked.revisions.some(r => r.branch === revision.branch && r.sha === revision.sha));
 });
 
+test("a resume write failure cannot start an extra lead on retry", async t => {
+  for (const reopen of [false, true]) {
+    await t.test(reopen ? "retry after reopening" : "retry in the same hub", async t => {
+      const { hub, store, root, open } = await setup(t);
+      const task = await hub.setTask(null, { title: "Resume once", lane: "normal", note: "Continue after review" });
+      const ticket = await hub.parkTask(task.id, { reason: "Pause" });
+      const started = [];
+      hub.start = (session, _brief, _images, acknowledge) => {
+        started.push(session.id);
+        acknowledge(true);
+      };
+      const flush = store.flush.bind(store);
+      const failure = t.mock.method(store, "flush", () => {
+        if (store.data.tickets[ticket.id].status === "resumed") {
+          return Promise.reject(Object.assign(new Error("unwritable"), { code: "EIO" }));
+        }
+        return flush();
+      });
+      await assert.rejects(hub.restartParkedTicket(ticket.id), { status: 503 });
+      failure.mock.restore();
+
+      let retry = hub;
+      if (reopen) {
+        // Simulate a crash before any delayed save can change the durable state.
+        clearTimeout(store.timer);
+        store.closed = true;
+        const saved = new Store(root);
+        await saved.load();
+        retry = open(saved);
+      }
+      const checks = [];
+      retry.start = (session, _brief, _images, acknowledge) => {
+        started.push(session.id);
+        const saved = readFile(retry.store.file, "utf8").then(JSON.parse);
+        const reserved = retry.store.data.tickets[ticket.id];
+        const edits = assert.rejects(retry.setTask(session.id, { title: "Too early" }), { status: 409 });
+        const children = assert.rejects(retry.create({ items: [{ role: "lead" }], parent: session.id }), { status: 400 });
+        const directEdit = assert.rejects(retry.setTask(null, { id: reserved.resumedTaskId, stage: "impl" }), { status: 409 });
+        checks.push(Promise.all([saved, edits, children, directEdit]).then(([disk]) => {
+          assert.equal(disk.tickets[ticket.id].resumedLeadId, session.id);
+          assert.equal(disk.tickets[ticket.id].resumedTaskId, reserved.resumedTaskId);
+          assert.equal(retry.tasks.length, 0);
+        }));
+        checks.at(-1).then(() => acknowledge(true), () => acknowledge(false));
+      };
+
+      const [first, duplicate] = await Promise.all([
+        retry.restartParkedTicket(ticket.id), retry.restartParkedTicket(ticket.id),
+      ]);
+      await Promise.all(checks);
+      assert.equal(checks.length, 1, "the failed write must occur before launching a lead");
+      assert.deepEqual(started, [first.leadId]);
+      assert.deepEqual(first, duplicate);
+      const reopened = new Store(root);
+      await reopened.load();
+      const fresh = open(reopened);
+      fresh.start = () => assert.fail("a committed resume must not start another lead");
+      assert.deepEqual(await fresh.restartParkedTicket(ticket.id), first);
+      assert.equal((await fresh.setTask(first.leadId, { id: first.taskId, stage: "impl" })).stage, "impl");
+      const recovered = [];
+      fresh.send = (id, brief) => recovered.push({ id, brief });
+      fresh.resumeInterrupted();
+      assert.equal(recovered.length, 1);
+      assert.equal(recovered[0].id, first.leadId);
+      assert.ok(recovered[0].brief.includes(first.taskId));
+      assert.ok(recovered[0].brief.includes("Continue after review"));
+    });
+  }
+});
+
 test("parking preserves ignored files and unreachable detached commits", async t => {
   for (const scenario of ["ignored file", "detached commit"]) {
     await t.test(scenario, async t => {

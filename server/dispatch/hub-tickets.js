@@ -68,6 +68,7 @@ export class HubTickets {
   async parkTask(id, input = {}) {
     const existing = Object.values(this.store.data.tickets || {}).find(t => t.kind === "parked" && t.sourceTaskId === id);
     const task = this.store.data.tasks?.[id];
+    this.assertTaskNotResuming(id);
     if (!existing && task?.id !== id) throw ticketError(404, "작업이 없어요");
     if (input.lead !== undefined && (!input.lead || input.lead !== (existing ?? task).lead)) {
       throw ticketError(409, "현재 작업 관리자만 보류할 수 있어요");
@@ -140,11 +141,10 @@ export class HubTickets {
     const ticket = this.store.data.tickets?.[id];
     if (ticket?.id !== id || ticket.kind !== "parked") throw ticketError(404, "보류 티켓이 없어요");
     if (ticket.status === "parking") throw ticketError(409, "작업을 보류하고 있어요");
+    if (this.parkResumes.has(id)) return this.parkResumes.get(id);
     if (ticket.status === "resumed") {
-      await this.flushParkState();
       return { ticket: publicTicket(ticket), leadId: ticket.resumedLeadId, taskId: ticket.resumedTaskId };
     }
-    if (this.parkResumes.has(id)) return this.parkResumes.get(id);
     const run = this.launchParkedTicket(ticket);
     this.parkResumes.set(id, run);
     try { return await run; } finally { this.parkResumes.delete(id); }
@@ -156,40 +156,48 @@ export class HubTickets {
     const taskId = randomUUID();
     let settle;
     const started = new Promise(resolve => { settle = resolve; });
+    const updatedAt = ticket.updatedAt;
     const failed = () => ticketError(503, "새 관리자 세션을 시작하지 못했어요. 티켓을 다시 시작할 수 있어요");
-    const acknowledge = (lead, ok) => {
-      if (!ok || this.get(lead.id) !== lead || lead._killed || !lead.canSpawn) return settle(null);
+    const rollback = lead => {
+      delete this.store.data.tasks[taskId];
+      Object.assign(ticket, { status: "open", updatedAt });
+      delete ticket.resumedLeadId;
+      delete ticket.resumedTaskId;
+      if (this.get(lead.id) === lead) this.remove(lead.id, { strict: true, preserveUsageTickets: true });
+    };
+    const reserve = async lead => {
       const now = Date.now();
-      const task = {
+      (this.store.data.tasks ||= {})[taskId] = {
         id: taskId, lead: lead.id, folder: lead.folder, title: ticket.title, stage: "plan",
         createdAt: now, updatedAt: now, stageAt: now, stages: [{ stage: "plan", at: now }],
         owner: null, etaAt: null, note: ticket.note, lane: ticket.lane, sourceTicketId: ticket.id,
       };
-      delete lead.pendingParkTicket;
-      (this.store.data.tasks ||= {})[task.id] = task;
-      Object.assign(ticket, { status: "resumed", updatedAt: now, resumedLeadId: lead.id, resumedTaskId: task.id });
-      this.store.save();
-      this.emit("tasks", this.tasks);
-      this.emit("tickets", this.tickets);
-      settle({ ticket: publicTicket(ticket), leadId: lead.id, taskId: task.id });
+      Object.assign(ticket, { status: "resumed", updatedAt: now, resumedLeadId: lead.id, resumedTaskId: taskId });
+      // Commit the lead and its card together before the CLI can accept work.
+      try { await this.flushParkState(); }
+      catch (error) { rollback(lead); throw error; }
     };
+    const acknowledge = (lead, ok) => settle(ok && this.get(lead.id) === lead && !lead._killed && lead.canSpawn);
 
     const [made] = await this.create({
       items: [item], commonPrompt: restartBrief(ticket, taskId), folder: ticket.folder, worktree: worktree ?? true,
-    }, { id: ticket.id, commonPrompt: ticket.commonPrompt, acknowledge }).catch(error => {
-      if (error.status === 400 || error.status === 409) throw error;
+    }, { id: ticket.id, commonPrompt: ticket.commonPrompt, reserve, acknowledge }).catch(error => {
+      if ([400, 409, 503].includes(error.status)) throw error;
       throw failed();
     });
-    const timeout = setTimeout(() => settle(null), 30_000);
+    const lead = this.get(made.id);
+    const timeout = setTimeout(() => settle(false), 30_000);
     try {
-      const result = await started;
-      if (!result) {
-        if (this.get(made.id)) this.remove(made.id, { preserveUsageTickets: true });
+      if (!await started || !lead || this.get(made.id) !== lead || lead._killed) {
+        rollback(lead ?? made);
         await this.flushParkState();
         throw failed();
       }
-      await this.flushParkState();
-      return result;
+      delete lead.pendingParkTicket;
+      this.store.save();
+      this.emit("tasks", this.tasks);
+      this.emit("tickets", this.tickets);
+      return { ticket: publicTicket(ticket), leadId: lead.id, taskId };
     } finally {
       clearTimeout(timeout);
     }

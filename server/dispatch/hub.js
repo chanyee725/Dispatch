@@ -25,7 +25,7 @@ import { HubAutoRemove } from "./hub-auto-remove.js";
 import { LeadCleanup } from "./lead-cleanup.js";
 import { HubLeadInbox } from "./hub-lead-inbox.js";
 import { HubTickets } from "./hub-tickets.js";
-import { parkText, waitingReason, leadSettings } from "./park-ticket.js";
+import { parkText, waitingReason, leadSettings, restartBrief } from "./park-ticket.js";
 import { HubRunners } from "./hub-runners.js";
 export { AGY_MODES, CODEX_SANDBOX, PROVIDERS, PROVIDER_NAMES, UNSUPPORTED_MODEL, activityOf, checkEffort, checkPerm, userContent } from "./hub-util.js";
 
@@ -78,8 +78,19 @@ export class Hub extends EventEmitter {
     // Sessions from a previous run have no process. Ones cut off mid-turn are resumed by resumeInterrupted().
     let colored = false;
     for (const s of Object.values(store.data.sessions)) {
-      // An unacknowledged ticket launch can be retried. Its worktree is left intact.
-      if (s.pendingParkTicket) { delete store.data.sessions[s.id]; colored = true; continue; }
+      if (s.pendingParkTicket) {
+        const ticket = store.data.tickets?.[s.pendingParkTicket];
+        const task = store.data.tasks?.[ticket?.resumedTaskId];
+        colored = true;
+        // Older, uncommitted launches have no reserved card. Leave their worktrees intact.
+        if (ticket?.status !== "resumed" || ticket.resumedLeadId !== s.id || task?.lead !== s.id) {
+          delete store.data.sessions[s.id];
+          continue;
+        }
+        delete s.pendingParkTicket;
+        task.note ||= ticket.note;
+        if (!s.providerSessionId) this.rt(s.id).parkRestartBrief = restartBrief(ticket, task.id);
+      }
       // Sessions from before cursor colours (E56) get theirs now, saved so a restart does not pick another.
       if (!AGENT_COLORS.includes(s.color)) { s.color = pickColor(this.sessions.map(x => x.color)); colored = true; }
       // A saved session of a provider that does not run stays readable but never resumes: not interrupted, done.
@@ -368,7 +379,7 @@ export class Hub extends EventEmitter {
   get tasks() {
     const cut = Date.now() - 6 * 3600_000; // finished work drops off after six hours
     return Object.values(this.store.data.tasks ||= {})
-      .filter(t => t.stage !== "done" || t.updatedAt > cut)
+      .filter(t => !this.get(t.lead)?.pendingParkTicket && (t.stage !== "done" || t.updatedAt > cut))
       .sort((a, b) => a.createdAt - b.createdAt);
   }
 
@@ -625,7 +636,14 @@ export class Hub extends EventEmitter {
     return `${NAMES[n % NAMES.length].slice(0, 3)}${n % 1000}`; // still ≤ 6 letters
   }
 
+  assertTaskNotResuming(id) {
+    if (this.get(this.store.data.tasks?.[id]?.lead)?.pendingParkTicket) {
+      throw Object.assign(new Error("관리자 세션을 시작하고 있어요"), { status: 409 });
+    }
+  }
+
   assertTaskNotParking(id) {
+    this.assertTaskNotResuming(id);
     if (this.parkWrites?.has(id)) throw Object.assign(new Error("작업을 보류하고 있어요"), { status: 409 });
   }
 
@@ -733,13 +751,18 @@ export class Hub extends EventEmitter {
         if (s.canSpawn) s.commonPrompt = parkText(ticketStart ? ticketStart.commonPrompt : commonPrompt || it.task);
         if (ticketStart) s.pendingParkTicket = ticketStart.id;
         this.store.data.sessions[s.id] = s;
+        if (ticketStart) await ticketStart.reserve(s);
         if (wd.warning) this.push(s, { kind: "system", text: wd.warning });
         if (it.profileNote) this.push(s, { kind: "system", text: `모드 프로필: ${it.profileNote}` });
         const first = it.task || commonPrompt;
         const shown = images?.length ? [first, `[이미지 ${images.length}장]`].filter(Boolean).join("\n") : first;
         this.push(s, { kind: "user", text: shown, label: parent ? "관리자 지시" : "공통 프롬프트" });
         this.touch(s);
-        this.start(s, first, images, ticketStart && (ok => ticketStart.acknowledge(s, ok)));
+        if (!ticketStart || (this.get(s.id) === s && !s._killed)) {
+          this.start(s, first, images, ticketStart && (ok => ticketStart.acknowledge(s, ok)));
+        } else {
+          ticketStart.acknowledge(s, false);
+        }
         made.push(s);
       }
     }
@@ -813,6 +836,7 @@ export class Hub extends EventEmitter {
   send(id, text, { force = false, images = null, onDelivery } = {}) {
     const s = this.get(id);
     if (!s) throw Object.assign(new Error("세션이 없어요"), { status: 404 });
+    if (s.pendingParkTicket) throw Object.assign(new Error("관리자 세션을 시작하고 있어요"), { status: 409 });
     if (images?.length && s.provider !== "claude") throw Object.assign(new Error("이미지는 Claude 세션에만 보낼 수 있어요"), { status: 400 });
     if (!force && this.pausedFor(s)) throw new Error("사용량 한도로 일시정지 중이에요. 남은 작업은 티켓으로 저장됐고, 초기화되면 이어서 진행해요.");
     if (s.provider === "openai") void this.refreshCodex(); // fresh windows for the next turn's hold check
@@ -1247,7 +1271,11 @@ export class Hub extends EventEmitter {
       if (!s.interrupted || this.runBlock(s) || this.pausedFor(s)) continue; // paused: the ticket resumes it
       if (this.holdTeam?.(s.parent ?? s.id)) continue; // a stopped plan: 이어서 하기 resumes it
       s.interrupted = false;
-      try { this.send(s.id, RESUME_TEXT); } catch { /* resumes on the next message instead */ }
+      const runtime = this.live.get(s.id);
+      try {
+        this.send(s.id, runtime?.parkRestartBrief ?? RESUME_TEXT);
+        if (runtime) delete runtime.parkRestartBrief;
+      } catch { /* resumes on the next message instead */ }
     }
     this.store.save();
   }
