@@ -317,7 +317,12 @@ export function savedAfterSave(answerTeam: Record<string, unknown> | undefined, 
 // Per-provider usage (#587, ported from Dispatch's ProviderLimits): GET /api/limits answers one entry per provider
 // id. Windows are read by that id, never assumed to be Claude's; a provider may add sub-buckets (Claude's Fable
 // weekly window) that show in its own group.
-export type UsageWindow = { label: string; used: number | null; reset?: number | null };
+export type UsageWindow = {
+  label: string;
+  used: number | null;
+  reset?: number | null;
+  observation?: { used: number; at: number | null; guardUsesValue: boolean };
+};
 export type UsageEntry = { windows?: UsageWindow[]; plan?: string | null; reached?: boolean; reset?: number | null } | null | undefined;
 export type UsageGroup = { id: string; name: string; windows: UsageWindow[]; plan: string | null; reached: boolean | null; reset: number | null };
 

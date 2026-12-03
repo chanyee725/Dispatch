@@ -92,6 +92,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
     const provider = providers.claude;
     if (closed || !supportsClaudeUsage(provider)) return;
     return limits.pollClaude(async () => {
+      if (closed || !supportsClaudeUsage(providers.claude)) return {};
       const windows = await dep.readClaudeUsage();
       return !closed && supportsClaudeUsage(providers.claude) ? windows : {};
     });

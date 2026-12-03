@@ -15,7 +15,7 @@ const claude = (five, updatedAt) => ({ five, seven: 0.1, fiveReset: 1e13, sevenR
 test("Claude usage polling shares a lease, keeps newer session values and retries failed reads", async t => {
   const file = await tmpFile(t);
   const a = new SharedLimits(file), b = new SharedLimits(file);
-  let clock = Date.now();
+  let clock = Date.now() - 1_000;
   const now = () => clock;
   let reads = 0;
   let release;
@@ -168,6 +168,24 @@ test("Hub: a fresh server reads the shared value, and another server's change re
   assert.equal(hub.claudeProviderLimits().claude.windows[0].used, 0.2);
 });
 
+test("Sidebar metadata keeps the observation and reflects whether the guard can use it", async t => {
+  const { Hub } = await import("../../server/dispatch/hub.js");
+  const shared = new SharedLimits(await tmpFile(t));
+  const now = Date.now();
+  const observedAt = now - 600_000;
+  await shared.setClaude({ five: 0.95, fiveReset: now + 1_000, updatedAt: observedAt });
+  const guard = { enabled: true, five: 0.9, seven: 0.85 };
+  const store = { data: { sessions: {}, settings: { guard } }, save() {} };
+  const hub = new Hub({ root: path.dirname(shared.file), store, models: [], roles: [], port: 0, limits: shared });
+  const row = at => hub.claudeProviderLimits(at).claude.windows[0];
+  assert.deepEqual(row(now).observation, { used: 0.95, at: observedAt, guardUsesValue: true });
+  assert.equal(hub.claudeProviderLimits(now).claude.windows[1].observation, undefined);
+  assert.equal(row(now + 1_000).used, 0);
+  assert.deepEqual(row(now + 1_000).observation, { used: 0.95, at: observedAt, guardUsesValue: false });
+  guard.enabled = false;
+  assert.equal(row(now).observation.guardUsesValue, false);
+});
+
 test("SharedLimits: concurrent writes from two servers always leave the newest value", async t => {
   const file = await tmpFile(t);
   for (let i = 0; i < 200; i++) {
@@ -214,7 +232,10 @@ test("Hub: Fable's weekly window shows on its own and keeps its value across oth
   await done;
   let l = hub.claudeProviderLimits();
   assert.deepEqual(l.claude.windows.map(w => w.used), [0.14, 0.06]);
-  assert.deepEqual(l.fable, { windows: [{ label: "Fable 주간", used: 0.04, reset: far * 1000 }] });
+  assert.deepEqual(l.fable.windows[0], {
+    label: "Fable 주간", used: 0.04, reset: far * 1000,
+    observation: { used: 0.04, at: hub.limits.fableObservedAt, guardUsesValue: true },
+  });
 
   done = next();
   hub.onClaude({ id: "s2", model: "claude-fable-5-2" }, event({ five_hour: win(0.2, far), seven_day: win(0.07, far) }));

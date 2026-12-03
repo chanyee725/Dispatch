@@ -20,6 +20,8 @@ import type { UsageGroup } from './settings/model';
 const OPEN_MS = 250;
 const CLOSE_MS = 150;
 const GAP = 8;
+const STALE_MS = 5 * 60_000;
+const clock = new Intl.DateTimeFormat('ko-KR', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
 /**
  * Open state for a row's card. Pointer hover (mouse or pen, not touch) opens it after OPEN_MS; keyboard focus
@@ -151,18 +153,33 @@ function CardBody({ usage, group, rows, name, statusText }: { usage: ReturnType<
     const { id } = group;
     return <p className={note}>{id === 'openai' || id === 'gemini' ? UNKNOWN_USAGE[id] : '아직 사용량 정보가 없어요.'}</p>;
   }
+  const now = Date.now();
   return (
     <ul className="flex flex-col gap-2.5">
       {rows.map((r, i) => {
-        const expired = r.reset != null && r.reset <= Date.now();
+        const expired = r.reset != null && r.reset <= now;
+        const observation = group.windows.find((window) => window.label === r.label)?.observation;
+        const used = observation?.used ?? r.used;
+        const at = observation?.at == null ? null : new Date(observation.at);
+        const stale = observation != null && (at == null || now - at.getTime() >= STALE_MS);
         return (
           <li key={i} className="grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1 text-sm">
             <span>{r.label}</span>
-            <span className="tabular-nums">{pct(r.used)}</span>
-            <Meter value={r.used} label={`${name} ${r.label} ${pct(r.used)}`} className="col-span-2" />
+            <span className="tabular-nums">{pct(used)}</span>
+            <Meter value={used} label={`${name} ${r.label} ${pct(used)}`} className="col-span-2" />
             <span className={`col-span-2 ${note}`}>
-              {expired ? '초기화 전 숫자예요' : r.reset ? `${dateTimeLabel(r.reset)} 초기화` : r.used == null ? '아직 정보가 없어요' : '초기화 시각을 몰라요'}
+              {expired ? '초기화 전 숫자예요' : r.reset ? `${dateTimeLabel(r.reset)} 초기화` : used == null ? '아직 정보가 없어요' : '초기화 시각을 몰라요'}
             </span>
+            {observation && (
+              <span className={`col-span-2 tabular-nums ${note}`}>
+                {at
+                  ? <time dateTime={at.toISOString()}>{at.toDateString() === new Date(now).toDateString() ? clock.format(at) : dateTimeLabel(at.getTime())} 기준</time>
+                  : '관측 시각을 몰라요.'}
+                {stale && !expired && (
+                  <span className="block">{observation.guardUsesValue ? '가드가 지난 값을 사용해요.' : '지난 값이에요.'}</span>
+                )}
+              </span>
+            )}
           </li>
         );
       })}
