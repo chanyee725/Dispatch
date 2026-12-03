@@ -153,18 +153,6 @@ test("an explicitly addressed final question waits on the named teammate and que
 
   hub.touch(lead, { status: "running" });
   assert.equal(hub.publicSession(lead).waitingTeammate, null);
-
-  for (const question of [
-    "@Bo: 경로: 어느 쪽으로 할까요?",
-    "@Bo: 이 작업을 @Jae에게 맡길까요?",
-    "@Bo 어느 쪽으로 할까요?",
-    "Bo: 어느 쪽으로 할까요?",
-  ]) {
-    hub.rt(lead.id).lastText = question;
-    hub.touch(lead, { status: "idle" });
-    assert.equal(hub.publicSession(lead).waitingTeammate, "Bo", question);
-    hub.touch(lead, { status: "running" });
-  }
 });
 
 test("a teammate question to its own lead uses the existing report queue once", () => {
@@ -179,48 +167,54 @@ test("a teammate question to its own lead uses the existing report queue once", 
   assert.equal(hub.rt(lead.id).leadInbox.length, 0);
 });
 
-test("unresolved recipients keep the old person question behavior", () => {
-  for (const [text, others] of [
-    ["@Other, 어느 쪽으로 할까요?", []],
-    ["@Bo, 어느 쪽으로 할까요?", [session({ id: "x", name: "Bo", status: "done" })]],
-    ["@Bo, 어느 쪽으로 할까요?", [session({ id: "x", name: "Bo" }), session({ id: "y", name: "Bo" })]],
-    ["Bo의 작업부터 확인할까요?", [session({ id: "x", name: "Bo" })]],
-    ["@Bo, 어느 쪽으로 할까요?", [session({ id: "x", name: "Bo", folder: "other" })]],
-  ]) {
-    const lead = session({ id: "lead", canSpawn: true, status: "running" });
-    const { hub } = fakeHub([lead, ...others]);
-    hub.rt(lead.id).lastText = text;
-    hub.touch(lead, { status: "idle" });
-    assert.equal(hub.publicSession(lead).state, "waiting", text);
-    assert.equal(lead.asksUser, true);
-    assert.equal(hub.publicSession(lead).ask, text);
-  }
-});
+const projectPeers = [
+  session({ id: "first", name: "Bo", folder: "project" }),
+  session({ id: "second", name: "Jae", folder: "project" }),
+];
 
-for (const address of [
-  "@Bo + @Jae:",
-  "@Bo 와 @Jae:",
-  "@Bo @Jae:",
-  "@Bo@Jae:",
-  "@Bo, @Jae,",
-  "@Bo, Jae님:",
-  "@Bo + Jae님:",
-  "@Bo 또는 Jae:",
-  "Bo님, @Jae:",
+for (const [question, recipient, peers = projectPeers] of [
+  ["@Bo: 경로: 어느 쪽으로 할까요?", "Bo"],
+  ["@Bo 어느 쪽으로 할까요?", "Bo"],
+  ["Bo: 어느 쪽으로 할까요?", "Bo"],
+  ["Bo님, 어느 쪽으로 할까요?", "Bo"],
+  ["@Bo, 이 작업을 @Jae에게 맡길까요?", "Bo"],
+  ["@Bo 이 작업을 @Jae에게 맡길까요?", "Bo"],
+  ["Bo님, 이 작업을 @Jae에게 맡길까요?", "Bo"],
+  ["@Bo, @Jae에게 넘기자는 뜻: 이대로 할까요?", "Bo"],
+  ["@Bo, @Jae에게: 이대로 할까요?", "Bo"],
+  ["@Bo, 담당: 이 작업을 @Jae에게 맡길까요?", "Bo"],
+  ["@Bo: 이 작업을 @Jae에게 맡길까요?", "Bo"],
+  ["@Bo: @Jae에게 맡길까요?", "Bo"],
+  ["@Bo, @Jae, 어느 쪽으로 할까요?", null],
+  ["@Bo + @Jae: 어느 쪽으로 할까요?", null],
+  ["@Bo 와 @Jae: 어느 쪽으로 할까요?", null],
+  ["@Bo @Jae: 어느 쪽으로 할까요?", null],
+  ["@Bo, @Jae 어느 쪽으로 할까요?", null],
+  ["@Bo, @Jae?", null],
+  ["@Bo, @Unknown 어느 쪽으로 할까요?", null],
+  ["@Bo@Jae: 어느 쪽으로 할까요?", null],
+  ["@Bo, Jae님: 어느 쪽으로 할까요?", null],
+  ["@Bo + Jae님: 어느 쪽으로 할까요?", null],
+  ["@Bo 또는 Jae: 어느 쪽으로 할까요?", null],
+  ["Bo님, @Jae: 어느 쪽으로 할까요?", null],
+  ["어느 쪽으로 할까요?", null],
+  ["@Unknown, 어느 쪽으로 할까요?", null],
+  ["Bo의 작업부터 확인할까요?", null],
+  ["@Bo, 어느 쪽으로 할까요?", null, [{ ...projectPeers[0], status: "done" }]],
+  ["@Bo, 어느 쪽으로 할까요?", null, [projectPeers[0], { ...projectPeers[1], name: "Bo" }]],
+  ["@Bo, 어느 쪽으로 할까요?", null, [{ ...projectPeers[0], folder: "other" }]],
 ]) {
-  test(`multiple addressees keep the person wait (${address})`, () => {
+  test(`question recipient: ${recipient ?? "person"} for ${question}`, () => {
     const sender = session({ id: "sender", status: "running", folder: "project" });
-    const first = session({ id: "first", name: "Bo", folder: sender.folder });
-    const second = session({ id: "second", name: "Jae", folder: sender.folder });
-    const { hub } = fakeHub([sender, first, second]);
-    const question = `${address} 어느 쪽으로 할까요?`;
+    const { hub } = fakeHub([sender, ...peers.map(peer => ({ ...peer }))]);
     hub.rt(sender.id).lastText = question;
     hub.touch(sender, { status: "idle" });
 
     const result = hub.publicSession(sender);
-    assert.equal(result.state, "waiting");
-    assert.equal(result.waitingTeammate, null);
-    assert.equal(result.ask, question);
-    assert.equal(result.attention?.reason, `답을 기다려요: ${question}`);
+    assert.equal(result.state, recipient ? "waiting-teammate" : "waiting");
+    assert.equal(result.waitingTeammate, recipient);
+    assert.equal(result.ask, recipient ? null : question);
+    assert.equal(sender.asksUser, !recipient);
+    assert.equal(result.attention?.reason ?? null, recipient ? null : `답을 기다려요: ${question}`);
   });
 }
