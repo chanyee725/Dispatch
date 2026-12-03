@@ -225,12 +225,13 @@ export function resolveBranchTip(root, branch) {
   return resolveRefTip(root, localBranchRef(branch));
 }
 
-async function resolveHead(root) {
+export async function resolveHead(root) {
   try { return (await git(root, "rev-parse", "--verify", "HEAD^{commit}")).stdout.trim(); }
   catch { return null; }
 }
 
-async function resolveCommitSha(root, candidate) {
+export async function resolveCommitSha(root, candidate) {
+  if (typeof candidate !== "string" || !isCommitSha(candidate)) return null;
   try {
     const sha = (await git(root, "rev-parse", "--verify", "--quiet", `${candidate}^{commit}`)).stdout.trim();
     return sha.startsWith(candidate.toLowerCase()) ? sha : null;

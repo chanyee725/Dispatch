@@ -53,6 +53,7 @@ export class LeadCleanup {
     if (!explicit && !cards.length) return "board";
     const sessions = hub.sessions;
     const children = sessions.filter(s => s.parent === lead.id);
+    if (hub.isTeamParking(lead.id, ...children.map(s => s.id))) return "team";
     if (children.some(s => s.status !== "done" || s.canSpawn || sessions.some(c => c.parent === s.id))) return "team";
     return null;
   }

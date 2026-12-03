@@ -152,7 +152,7 @@ const LEAD_TOOLS = [
     description: "작업 보드. 일 하나에 한 번 만들고(title), 그 뒤로는 받은 id로 stage·owner·eta_minutes·note를 고친다. 병합한 일은 commit(브랜치나 커밋)과 함께 done으로 닫는다. 서버가 통합 브랜치에 있는지 확인하고, 없으면 merge_check에 이유를 돌려준다. 그만둔 일은 commit 없이 done. 새로 만들면 열린 내 작업(open)과 같은 lane 과거 실행 시간(past_runs)이 온다.",
     inputSchema: {
       type: "object",
-      required: ["title"],
+      anyOf: [{ required: ["id"] }, { required: ["title"] }],
       properties: {
         id: { type: "string" },
         title: { type: "string", description: "짧은 작업 이름 (예: 홈 레이아웃 정리)" },
@@ -160,6 +160,7 @@ const LEAD_TOOLS = [
         owner: { type: "string", description: "지금 맡은 세션 이름 (예: Juno)" },
         eta_minutes: { type: "number", description: "끝날 때까지 남은 예상 분" },
         note: { type: "string", description: "한 줄 상태" },
+        blocked_reason: { type: "string", description: "blocked로 바꿀 때 무엇을 기다리는지 한 줄 (200자 이내)" },
         commit: { type: "string", description: "병합한 브랜치나 커밋. 빈 문자열이면 지운다" },
         step: { type: "string", description: "승인된 계획의 단계 id" },
         lane: LANE_PROP,
@@ -169,10 +170,49 @@ const LEAD_TOOLS = [
       const t = await api("POST", "/api/tasks", { ...args, lead: PARENT });
       return {
         id: t.id, title: t.title, stage: t.stage,
+        ...(t.blockedReason && { blocked_reason: t.blockedReason }),
         ...(args.stage === "done" && t.mergeCheck && { merge_check: t.mergeCheck }),
         ...(t.open?.length && { open: t.open }),
         ...(t.etaHint && { past_runs: t.etaHint }),
       };
+    },
+  },
+  {
+    name: "park_task",
+    description: "내 작업을 티켓에 보류하고 기존 카드와 팀을 정리한다. 작업 지시에 대화, 개인정보, 키를 넣지 않는다.",
+    inputSchema: {
+      type: "object", required: ["task_id", "reason"], properties: {
+        task_id: { type: "string" },
+        reason: { type: "string", description: "보류 사유 한 줄 (200자 이내)" },
+        common_prompt: { type: "string", description: "원래 공통 프롬프트가 저장되지 않은 카드의 작업 지시" },
+        revisions: { type: "array", maxItems: 30, items: {
+          type: "object", required: ["sha"], properties: {
+            branch: { type: ["string", "null"] }, sha: { type: "string" },
+          },
+        } },
+      },
+    },
+    run: async ({ task_id, reason, common_prompt, revisions }) => {
+      if (!PARENT || !/^[\w-]+$/.test(task_id)) throw new Error("관리자와 작업 ID가 필요해요");
+      return api("POST", `/api/tasks/${task_id}/park`, { lead: PARENT, reason, commonPrompt: common_prompt, revisions });
+    },
+  },
+  {
+    name: "list_tickets",
+    description: "열린 보류 티켓과 사용량 티켓 목록을 본다.",
+    inputSchema: { type: "object", properties: {} },
+    run: async () => {
+      const { tickets } = await api("GET", "/api/tickets");
+      return { tickets: tickets.filter(t => t.status === "open") };
+    },
+  },
+  {
+    name: "resume_ticket",
+    description: "보류 티켓을 새 관리자와 새 작업 카드로 다시 시작한다.",
+    inputSchema: { type: "object", required: ["ticket_id"], properties: { ticket_id: { type: "string" } } },
+    run: async ({ ticket_id }) => {
+      if (!/^[\w-]+$/.test(ticket_id)) throw new Error("티켓 ID가 필요해요");
+      return api("POST", `/api/tickets/${ticket_id}/resume`);
     },
   },
   {

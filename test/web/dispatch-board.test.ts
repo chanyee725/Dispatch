@@ -78,6 +78,7 @@ test('taskWarn keeps blocked and stuck reasons separate from ETA', () => {
   assert.equal(taskWarn(mk('a', 'impl', 0, { etaAt: 100 * MIN })), null);
   assert.deepEqual(taskWarn({ stage: 'blocked', note: '리뷰 대기' }), { text: '리뷰 대기', tone: 'bad' });
   assert.equal(taskWarn({ stage: 'blocked', note: '' })?.text, '막혔어요');
+  assert.equal(taskWarn({ stage: 'blocked', note: '마지막 작업', blockedReason: '승인 대기' })?.text, '승인 대기');
   assert.deepEqual(taskWarn({ stage: 'impl', note: '', stuck: { reason: 'over-eta', label: '예상 20분의 1.5배', stage: 'impl', etaMinutes: 20, sinceMs: 0 } }), { text: '예상 20분의 1.5배', tone: 'warn' });
 });
 

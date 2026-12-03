@@ -11,7 +11,10 @@ import { cn } from '../lib/utils';
 import { AttentionGroup, useAttention } from './AttentionStrip';
 import { StageProgress } from './StageProgress';
 import { DONE_LIMIT, STAGES, STAGE_BG, etaLine, groupByStage, span, stageLabel, stageProgress, stageSpans, taskLeadName, taskWarn, visibleTasks } from './lib/board.ts';
-import { useScoped } from './scope';
+import { useScoped, useScope } from './scope';
+import { BoardTickets, ParkTaskDialog } from './BoardTickets';
+import { tasksInScope } from './lib/folder';
+import { useDispatch } from './store';
 import type { BoardTask, Session } from './types';
 
 /** Bar colour per stage: the mix tells at a glance where a task spent its time. */
@@ -39,6 +42,7 @@ function TaskCard({ t, now, leadName }: TaskProps & { leadName: string }) {
   const spans = stageSpans(t, now);
   const total = spans.reduce((a, s) => a + s.ms, 0) || 1;
   const owner = t.owner || UNASSIGNED_OWNER;
+  const reason = t.stage === 'blocked' ? t.blockedReason || t.note : null;
   return (
     <li data-task={t.title} data-task-id={t.id} className={cn('card-surface flex min-w-0 flex-col gap-2 px-3 py-2.5', t.stuck && 'shadow-[0_0_0_1px_var(--warn)]')}>
       <p className="line-clamp-2 text-sm leading-5 font-medium" title={t.title}>{t.title}</p>
@@ -48,7 +52,7 @@ function TaskCard({ t, now, leadName }: TaskProps & { leadName: string }) {
           <span className="line-clamp-2">{t.stuck.label}</span>
         </p>
       )}
-      {t.stage === 'blocked' && t.note && <p data-blocked-reason className="line-clamp-2 text-xs text-destructive" title={t.note}>{t.note}</p>}
+      {reason && <p data-blocked-reason className="line-clamp-2 text-xs text-destructive" title={reason}>{reason}</p>}
       <div className="flex min-w-0 items-center gap-2 text-2xs text-muted-foreground tabular-nums">
         <span className="min-w-0 truncate" title={owner}>{owner}</span>
         <StageProgress stage={t.stage} className="ml-auto text-2xs" />
@@ -56,6 +60,7 @@ function TaskCard({ t, now, leadName }: TaskProps & { leadName: string }) {
       <TaskMeta t={t} now={now}>
         <span data-task-lead title={`관리자: ${leadName}`} className="ml-auto min-w-0 truncate text-right">{leadName}</span>
       </TaskMeta>
+      {t.stage !== 'done' && <ParkTaskDialog task={t} />}
       <div role="img" aria-label={`단계별 시간: ${spans.map(s => `${stageLabel(s.stage)} ${span(s.ms)}`).join(', ')}`} className="flex h-1.5 gap-px overflow-clip rounded-full bg-sunken">
         {spans.map((s, i) => <span key={i} data-bar={s.stage} style={{ flexGrow: s.ms / total }} className={cn('min-w-px basis-0', BAR[s.stage])} />)}
       </div>
@@ -119,7 +124,10 @@ function BoardSheet({ open, onOpenChange, tasks, now, sessionsById }: BoardProps
 export function TaskBoardCard({ fill = false, onOpen, onUsage }: { fill?: boolean; onOpen?: (id: string) => void; onUsage?: () => void } = {}) {
   const [open, setOpen] = useState(false);
   const [showDone, setShowDone] = useState(false);
-  const { tasks, sessions } = useScoped();
+  const { tasks, sessions, scope, pending } = useScoped();
+  const { known } = useScope();
+  const allTickets = useDispatch(s => s.tickets);
+  const tickets = pending ? [] : tasksInScope(allTickets, sessions, scope, known).filter(t => t.status === 'open');
   const sessionsById = useMemo(() => new Map(sessions.map(s => [s.id, s])), [sessions]);
   const attn = useAttention();
   const now = attn.now;
@@ -143,7 +151,8 @@ export function TaskBoardCard({ fill = false, onOpen, onUsage }: { fill?: boolea
       }
     >
       {onOpen && <AttentionGroup items={attn.items} now={attn.now} onOpen={onOpen} onUsage={onUsage} />}
-      {tasks.length === 0 ? (
+      <BoardTickets tickets={tickets} />
+      {tasks.length === 0 && tickets.length === 0 ? (
         <EmptyState>아직 작업이 없어요. 관리자가 작업을 적으면 여기에 나타나요.</EmptyState>
       ) : (
         <>
@@ -159,7 +168,7 @@ export function TaskBoardCard({ fill = false, onOpen, onUsage }: { fill?: boolea
             </ul>
           )}
           {shown.length === 0 ? (
-            <EmptyState>진행 중인 작업이 없어요.</EmptyState>
+            tickets.length === 0 && <EmptyState>진행 중인 작업이 없어요.</EmptyState>
           ) : (
             <CardList label="진행 중인 작업">
               {shown.map(t => <TaskRow key={t.id} t={t} now={now} showWarning={!attn.taskIds.has(t.id)} />)}
@@ -192,7 +201,7 @@ export function TaskBoardCard({ fill = false, onOpen, onUsage }: { fill?: boolea
 
 /** A task row with a separate warning when blocked or stuck. */
 function TaskRow({ t, now, showWarning = false }: TaskProps & { showWarning?: boolean }) {
-  const warn = showWarning ? taskWarn(t) : null;
+  const warn = showWarning || t.stage === 'blocked' ? taskWarn(t) : null;
   return (
     <li data-row={t.id} className="flex min-w-0 flex-col gap-0.5 px-4 py-2">
       <div className="flex min-w-0 items-center gap-2.5">

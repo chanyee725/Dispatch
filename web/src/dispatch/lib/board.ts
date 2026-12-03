@@ -110,8 +110,8 @@ export function stageProgress(stage: TaskStage): { stage: TaskStage; label: stri
 /**
  * The reason a 작업 보드 row is blocked or stuck. The ETA is shown alongside the task's lead.
  */
-export function taskWarn(t: Pick<BoardTask, 'stage' | 'note' | 'stuck'>): { text: string; tone: 'bad' | 'warn' } | null {
-  if (t.stage === 'blocked') return { text: t.note || '막혔어요', tone: 'bad' };
+export function taskWarn(t: Pick<BoardTask, 'stage' | 'note' | 'stuck' | 'blockedReason'>): { text: string; tone: 'bad' | 'warn' } | null {
+  if (t.stage === 'blocked') return { text: t.blockedReason || t.note || '막혔어요', tone: 'bad' };
   if (t.stuck) return { text: t.stuck.label, tone: 'warn' };
   return null;
 }

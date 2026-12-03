@@ -63,6 +63,8 @@ const RULES = [
   // UUIDs, long hex (hashes, ids) and long letter+digit runs (tokens without a known prefix).
   [/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, MASK],
   [/(?<![\w-])[A-Za-z0-9_+=-]{20,}(?![\w-])/g, m => (looksRandom(m) ? MASK : m)],
+  // A separator such as "=" can make the token rule see a hex value as part of a larger run.
+  [/\b[0-9a-f]{40}\b/gi, MASK],
   // Phone, card, resident-registration and other long numbers (9 to 19 digits with separators). Dates are kept.
   [/(?<![\w.])\+?\(?\d[\d().\- ]{6,}\d(?![\w])/g, m => maskNumber(m)],
   // Korean names before a title: 홍길동님, 김 대리, 박철수 씨.

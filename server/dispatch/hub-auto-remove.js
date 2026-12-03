@@ -13,7 +13,7 @@ export class HubAutoRemove {
   /** Why `s` must not be auto-removed now, or null when it may be. */
   /** @this {import("./hub-util.js").HubThis} */
   autoRemoveBlocked(s) {
-    if (!s || !this.team().autoRemoveDone) return "off";
+    if (!s || !this.team().autoRemoveDone || this.isTeamParking(s.id)) return "off";
     if (!s.parent || s.canSpawn) return "lead"; // only teammates; a lead is never removed by the server
     if (s.status !== "idle") return s.status; // running, waiting, error, done
     if (s.asksUser) return "asks";
