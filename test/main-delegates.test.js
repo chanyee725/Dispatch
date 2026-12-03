@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NOTE, QUICKFIX_FILES, REMIND_MS, WEB_QUESTION_NOTE, expandHome, findServer, lockLive, looksLikeWrite, projectRoot, readPort, run, shellSkeleton } from "../plugin/hooks/main-delegates.mjs";
+import { NOTE, QUICKFIX_FILES, REMIND_MS, ROUTING_NOTE, WEB_QUESTION_NOTE, expandHome, findServer, lockLive, looksLikeWrite, projectRoot, readPort, run, shellSkeleton } from "../plugin/hooks/main-delegates.mjs";
 
 // Temp git project with a fake Drawing server (a loopback http server answering /api/info) whose port is kept in
 // <project>/.dispatch/server.port, as plugin/scripts/start.sh does (issue #367).
@@ -56,7 +56,7 @@ test("does nothing inside a Dispatch session", async () => {
   assert.deepEqual(readdirSync(marks), []);
 });
 
-test("both plugin SessionStart hooks tell the external main session where team questions are answered", async () => {
+test("both plugin SessionStart hooks explain feature routing and where team questions are answered", async () => {
   const dir = new URL("../plugin/", import.meta.url);
   const codex = JSON.parse(readFileSync(new URL(".codex-plugin/plugin.json", dir), "utf8"));
   for (const config of ["hooks/hooks.json", codex.hooks]) {
@@ -65,8 +65,10 @@ test("both plugin SessionStart hooks tell the external main session where team q
   }
   const event = { hook_event_name: "SessionStart" };
   assert.deepEqual(await run({}, event), {
-    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: WEB_QUESTION_NOTE },
+    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `${ROUTING_NOTE}\n${WEB_QUESTION_NOTE}` },
   });
+  assert.match(ROUTING_NOTE, /GET \/api\/state.*같은 기능의 후속 요청.*새 관리자를 시작한다/);
+  assert.match(NOTE, /GET \/api\/state.*같은 기능의 후속 요청.*별도 관리자/);
   assert.match(WEB_QUESTION_NOTE, /웹 대화 탭/);
   assert.equal(await run({ DRAWING_SESSION: "managed" }, event), null);
 });

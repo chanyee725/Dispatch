@@ -27,4 +27,4 @@ Done when: `GET /api/state` answers again (restart) or the port is free (stop).
 
 ## Reference
 
-HTTP endpoints, session fields and MCP tools: [reference/api.md](reference/api.md). Run a team with `dispatch-team`, a small change with `dispatch-quickfix`, the live board with `dispatch-status`.
+HTTP endpoints, session fields and MCP tools: [reference/api.md](reference/api.md). For managed work, read the project’s `GET /api/state` first and use [dispatch-team](../dispatch-team/SKILL.md#route-managed-work) to route one feature or fix per lead. Use `dispatch-quickfix` for the small-change lane and `dispatch-status` for the live board.

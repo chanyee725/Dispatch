@@ -39,19 +39,18 @@ Monitoring fields, decided on the server so every view agrees:
 
 ## Create sessions
 
+Read the project’s `GET /api/state` before routing each managed request. Match the issue number in `sessions[].issue` to a live lead, or find the existing card with the exact `#<issue>` marker in `tasks[].title` and resolve its live lead via `tasks[].lead`. For an issue-free quickfix, match the short, unique work title in `tasks[].title` and resolve its live lead the same way. For the same feature, send the request once to that lead’s inbox. For a new feature or fix, create just its lead, even when another lead is active. Set `items[].issue` when the work has an issue. For an issue-free quickfix, put the work title in the first brief and have the lead create its matching card before spawning teammates. A quickfix is visible by title once its card exists. When it moves to the normal lane with a new issue, keep its lead. Append `#<issue>` to the existing card title through `POST /api/tasks` with the same card `id`, current `lead`, and updated `title`. For example, `Fix layout #123` matches issue 123.
+
 ```bash
 curl -s -X POST http://127.0.0.1:4330/api/sessions "${H[@]}" -d '{
-  "commonPrompt": "Refactor the refund flow and add tests. Summarise the change when done.",
   "worktree": true,
   "items": [
-    { "role": "lead" },
-    { "role": "impl", "n": 2, "effort": "high" },
-    { "role": "review", "model": "gpt-5.6-luna", "perm": "plan" }
+    { "role": "lead", "issue": 123, "task": "Own issue #123. Scope: add refund receipts. Done when the reviewed change is integrated." }
   ]
 }'
 ```
 
-Per item: `role` (required), `n` (copies, default 1), `model`, `effort` (one of the model's `efforts`), `perm` (`manual` · `acceptEdits` · `auto` · `plan`), `prompt` (replaces the role prompt), `task` (replaces `commonPrompt` for this item). Omitted fields use the role defaults. Returns `{ sessions: [...] }`.
+Per item: `role` (required), `n` (copies, default 1), `model`, `effort` (one of the model's `efforts`), `perm` (`manual` · `acceptEdits` · `auto` · `plan`), `prompt` (replaces the role prompt), `issue` (issue number exposed on the session in `GET /api/state`), `task` (replaces `commonPrompt` for this item). Omitted fields use the role defaults. Returns `{ sessions: [...] }`.
 
 ## Control a session
 
@@ -76,6 +75,8 @@ Direct the user to the asking session’s **대화** (Chat) tab. The browser sen
 3. For browser notifications, the live `notification-offer` event carries `question: true`, the `sessionId`, and a `requestId` for an immediate structured-question offer. Clicking opens the session’s **대화** tab and selects that request when it is still pending. Question alerts are browser-only. Open the board’s **확인 필요** group if no notification appears.
 
 ### Lead inbox
+
+Use this inbox for the lead’s own feature, including results from the shared merge role. A same-feature handoff transfers the existing card and selected teammates to a replacement lead. Start an independent feature with its own lead and card.
 
 Reuse the same `messageId` when retrying a request to either inbox route. IDs are case-sensitive and use 1–128 ASCII letters, digits, underscores, dots or hyphens. The server generates an ID when omitted. During the current server run, user IDs are tracked per lead and teammate IDs per sender. Requests with the same text and different IDs are separate entries.
 

@@ -90,6 +90,13 @@ test("agent prompts call the tool Dispatch, carry the lanes and the merge hand-o
   assert.match(merge, /git merge --ff-only origin\/develop/);
   assert.match(SPAWN_PROMPT, /머지 담당\(merge\)/);
   assert.match(SPAWN_PROMPT, /normal·risky에서만 modern-web-guidance/);
+  assert.match(SPAWN_PROMPT, /GET \/api\/state.*맡은 기능의 후속 요청만.*별개 기능이나 수정.*새 관리자/);
+  assert.match(SPAWN_PROMPT, /통합 보고.*done.*팀원을 종료.*git branch -d/);
+  const hub = await makeHub();
+  const prompt = hub.systemPrompt({ role: "lead", canSpawn: true, worktree: true, cwd: "/example/lead", branch: "dispatch/lead" });
+  const integration = prompt.slice(prompt.indexOf("[병합 위치]"));
+  assert.match(integration, /머지 담당에게 통합 위치/);
+  assert.doesNotMatch(integration, /gh pr merge|merge --ff-only/);
   assert.doesNotMatch(SPAWN_PROMPT, /20분/);
   // Plans, documents and diagrams are gone: no plan tools or document areas in the prompts.
   assert.doesNotMatch(all, /write_plan|note_step|\[영역\]|dpx\.json/);

@@ -9,7 +9,7 @@ description: Show what every Dispatch agent is doing — state, time in state, E
 
 ## Managed work
 
-Ask the owning lead once for progress, a blocker, or success evidence via [dispatch-session](../dispatch-session/SKILL.md#route-managed-work). Use the lead’s report. If the owner is unknown, read the board to identify it. If delivery fails, give the user the specific blocker. If a session is waiting for a web answer, give its location as described below.
+Read the project’s `GET /api/state` first. Ask the lead that owns the feature once for progress, a blocker, or success evidence via [dispatch-session](../dispatch-session/SKILL.md#route-managed-work). Use the lead’s report. If delivery fails, give the user the specific blocker. If a session is waiting for a web answer, give its location as described below.
 
 ## Standalone sessions and project-wide views
 
