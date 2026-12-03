@@ -103,7 +103,7 @@ export function accountsSummary(sessions: Array<Partial<IssueSession>>): string 
   for (const s of sessions || []) {
     const provider = defaultAccountLabel(s.provider) ?? '';
     const model = s.modelLabel || s.model || '';
-    // A model label may already carry the provider name ("Gemini 3.8 Flash"); don't repeat it.
+    // A model label may already carry the provider name ("Gemini 4 Hydrogen"); don't repeat it.
     const name = model.toLowerCase().startsWith(provider.toLowerCase()) ? model : `${provider} ${model}`.trim();
     const account = s.accountLabel || defaultAccountLabel(s.provider);
     const role = s.role || '?';

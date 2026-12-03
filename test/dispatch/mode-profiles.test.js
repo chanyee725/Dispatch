@@ -60,7 +60,7 @@ test("#856 grid: Fable falls back to Opus, the tester cross-checks on Gemini wit
   assert.equal(r("research", "lead", { isConnected: only("claude") }).model, "claude-sonnet-5-5");
   // Claude + Gemini, no Codex: the tester differs from the Opus implementer by provider; the reviewer is Opus.
   const cg = only("claude", "gemini");
-  assert.equal(r("impl", "test", { isConnected: cg }).model, "gemini-3.8-flash-high");
+  assert.equal(r("impl", "test", { isConnected: cg }).model, "gemini-4-hydrogen-high");
   assert.equal(r("impl", "review", { isConnected: cg }).model, "claude-opus-5-5");
   // Docs mode: Sonnet writes; quickfix stays one Opus implementer (#768).
   assert.equal(r("docs", "impl").model, "claude-sonnet-5-5");
@@ -68,7 +68,7 @@ test("#856 grid: Fable falls back to Opus, the tester cross-checks on Gemini wit
   // Every default cell names its fallbacks, so the 설정 grid can show the chain.
   const d = defaultCells();
   assert.deepEqual(d.plan.impl.fallbacks.map(f => f.model), ["claude-opus-5-5"]);
-  assert.deepEqual(d.impl.test.fallbacks.map(f => f.model), ["gemini-3.8-flash-high", "claude-opus-5-5"]);
+  assert.deepEqual(d.impl.test.fallbacks.map(f => f.model), ["gemini-4-hydrogen-high", "claude-opus-5-5"]);
   assert.equal(d.impl.review.cross, true);
 });
 
@@ -78,8 +78,8 @@ test("an unconnected provider falls back to the next choice with a visible note;
   assert.equal(p.source, "default");
   assert.match(p.note, /^대신 claude-opus-5-5: OpenAI Codex 연결 안 됨/);
   // A user cell on an unconnected provider falls back to the built-in chain.
-  const stored = { cells: { impl: { impl: { provider: "gemini", model: "gemini-3.8-flash-high", effort: null, perm: "auto" } } } };
-  assert.equal(r("impl", "impl", { stored }).model, "gemini-3.8-flash-high");
+  const stored = { cells: { impl: { impl: { provider: "gemini", model: "gemini-4-hydrogen-high", effort: null, perm: "auto" } } } };
+  assert.equal(r("impl", "impl", { stored }).model, "gemini-4-hydrogen-high");
   assert.equal(r("impl", "impl", { stored }).source, "user");
   const fb = r("impl", "impl", { stored, isConnected: only("claude") });
   assert.equal(fb.model, "claude-opus-5-5");
@@ -97,12 +97,12 @@ test("an unconnected provider falls back to the next choice with a visible note;
 
 test("checkCell: provider aliases, model in the list and of that provider, perm rules (Codex plan/auto, agy acceptEdits/auto/plan)", () => {
   assert.deepEqual(checkCell({ provider: "codex", model: "gpt-a", effort: "high", perm: "plan" }, models), { provider: "openai", model: "gpt-a", effort: "high", perm: "plan" });
-  assert.equal(checkCell({ provider: "agy", model: "gemini-3.8-flash-low", perm: "acceptEdits" }, models).provider, "gemini");
+  assert.equal(checkCell({ provider: "agy", model: "gemini-4-hydrogen-low", perm: "acceptEdits" }, models).provider, "gemini");
   assert.equal(checkCell({ provider: "claude", model: "claude-opus-5-5" }, models).perm, "auto");
   const no = (cell, re) => assert.throws(() => checkCell(cell, models), e => e.status === 400 && re.test(e.message));
   no({ provider: "codex", model: "gpt-a", perm: "acceptEdits" }, /acceptEdits/);
   no({ provider: "codex", model: "gpt-a", perm: "manual" }, /manual/);
-  no({ provider: "agy", model: "gemini-3.8-flash-low", perm: "manual" }, /manual/);
+  no({ provider: "agy", model: "gemini-4-hydrogen-low", perm: "manual" }, /manual/);
   no({ provider: "claude", model: "claude-opus-5-5", perm: "bypassPermissions" }, /권한/);
   no({ provider: "claude", model: "gpt-a" }, /모델이 아니에요/);
   no({ provider: "claude", model: "claude-nope" }, /고를 수 없는/);
@@ -112,7 +112,7 @@ test("checkCell: provider aliases, model in the list and of that provider, perm 
 });
 
 test("patchProfiles: set and clear cells and hints, reset a mode or everything; unknown mode/role refused", () => {
-  let s = patchProfiles({}, { cells: { review: { review: { provider: "agy", model: "gemini-3.8-flash-high", perm: "plan" } } }, hints: { "gpt-a": "  서치\n잘함  ", gemini: "x".repeat(80) } }, models);
+  let s = patchProfiles({}, { cells: { review: { review: { provider: "agy", model: "gemini-4-hydrogen-high", perm: "plan" } } }, hints: { "gpt-a": "  서치\n잘함  ", gemini: "x".repeat(80) } }, models);
   assert.equal(s.cells.review.review.provider, "gemini");
   assert.equal(s.hints["gpt-a"], "서치 잘함");
   assert.equal(s.hints.gemini.length, 40);

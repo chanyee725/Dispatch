@@ -4,7 +4,7 @@
 # Starts or reuses the server (plugin scripts/start.sh), connects Claude when the CLI is logged in,
 # and creates the preset's sessions with the shared team rules prepended to the task.
 # Models: each role's default (the project's 설정 → roleModels), else DISPATCH_TEAM_ROLE_MODELS
-# (JSON { role: modelId }, e.g. '{"impl":"gemini-3.8-flash-high"}' for a UI issue), else DISPATCH_TEAM_MODEL for all.
+# (JSON { role: modelId }, e.g. '{"impl":"gemini-4-hydrogen-high"}' for a UI issue), else DISPATCH_TEAM_MODEL for all.
 # Mode: DISPATCH_TEAM_MODE (plan | impl | review | docs | quickfix | research) gives every session that mode's
 # harness profile (#748, #856) where no model is named; unset, each session keeps its role default.
 # One team per issue (#1031): the issue is DISPATCH_TEAM_ISSUE, else the first #<n> in the task. When a live lead
@@ -45,7 +45,7 @@ case "$issue" in ""|*[!0-9]*) issue="" ;; esac
 # Checked before anything starts: a bad value inside mk's command substitution would not stop the script.
 if [ -n "${DISPATCH_TEAM_ROLE_MODELS:-}" ]; then
   node -e 'const v = JSON.parse(process.argv[1]); if (!v || typeof v !== "object" || Array.isArray(v)) throw 0' "$DISPATCH_TEAM_ROLE_MODELS" 2>/dev/null \
-    || { echo 'DISPATCH_TEAM_ROLE_MODELS is not JSON like {"impl":"gemini-3.8-flash-high"}' >&2; exit 2; }
+    || { echo 'DISPATCH_TEAM_ROLE_MODELS is not JSON like {"impl":"gemini-4-hydrogen-high"}' >&2; exit 2; }
 fi
 
 case "${DISPATCH_TEAM_MODE:-}" in

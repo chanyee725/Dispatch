@@ -19,7 +19,7 @@ const codexIds = { threadId: "fake-codex-thread", turnId: "fake-codex-turn" };
 const codexCompleted = {
   method: "turn/completed", params: { threadId: codexIds.threadId, turn: { id: codexIds.turnId, status: "completed" } },
 };
-const MODEL = { claude: "claude-haiku-5-5", openai: "gpt-fake", gemini: "gemini-3.8-flash-low" };
+const MODEL = { claude: "claude-haiku-5-5", openai: "gpt-fake", gemini: "gemini-4-hydrogen-low" };
 const BIN = { claude: "claude", openai: "codex", gemini: "agy" };
 const MODES = { claude: ["manual", "acceptEdits", "auto", "plan"], openai: ["auto", "plan"], gemini: ["acceptEdits", "auto", "plan"] };
 

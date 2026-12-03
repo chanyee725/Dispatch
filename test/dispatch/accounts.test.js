@@ -38,9 +38,9 @@ test('accountsSummary: one line, leads first, same role+model+account grouped', 
     { role: 'impl', provider: 'openai', modelLabel: 'GPT-5', accountLabel: 'Codex · 팀 계정' },
     { role: 'lead', provider: 'claude', modelLabel: 'Sonnet 5.5', accountLabel: 'Claude · Max' },
     { role: 'impl', provider: 'openai', modelLabel: 'GPT-5', accountLabel: 'Codex · 팀 계정' },
-    { role: 'review', provider: 'gemini', modelLabel: 'Gemini 3.8 Flash (High)', accountLabel: null },
+    { role: 'review', provider: 'gemini', modelLabel: 'Gemini 4 Hydrogen (High)', accountLabel: null },
   ]);
-  assert.equal(line, 'roles: lead Claude Sonnet 5.5 (Claude · Max), impl ×2 Codex GPT-5 (Codex · 팀 계정), review Gemini 3.8 Flash (High) (Gemini)');
+  assert.equal(line, 'roles: lead Claude Sonnet 5.5 (Claude · Max), impl ×2 Codex GPT-5 (Codex · 팀 계정), review Gemini 4 Hydrogen (High) (Gemini)');
   assert.equal(accountsSummary([]), 'roles: -');
 });
 

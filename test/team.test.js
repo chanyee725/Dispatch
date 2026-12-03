@@ -30,12 +30,12 @@ test('team.sh small preset: lead, then impl, review, a tester, the PR and merge 
 });
 
 test('team.sh DISPATCH_TEAM_ROLE_MODELS sets only the named roles; DISPATCH_TEAM_MODEL still wins for all', async () => {
-  const r = await runTeam('small', { DISPATCH_TEAM_ROLE_MODELS: '{"impl":"gemini-3.8-flash-high"}' });
+  const r = await runTeam('small', { DISPATCH_TEAM_ROLE_MODELS: '{"impl":"gemini-4-hydrogen-high"}' });
   assert.equal(r.status, 0, r.stderr);
   const byRole = Object.fromEntries(r.posts.flatMap((p) => p.items).map((i) => [i.role, i.model]));
-  assert.deepEqual(byRole, { lead: undefined, impl: 'gemini-3.8-flash-high', review: undefined, test: undefined, pr: undefined, merge: undefined });
+  assert.deepEqual(byRole, { lead: undefined, impl: 'gemini-4-hydrogen-high', review: undefined, test: undefined, pr: undefined, merge: undefined });
 
-  const all = await runTeam('small', { DISPATCH_TEAM_ROLE_MODELS: '{"impl":"gemini-3.8-flash-high"}', DISPATCH_TEAM_MODEL: 'claude-haiku-5-5' });
+  const all = await runTeam('small', { DISPATCH_TEAM_ROLE_MODELS: '{"impl":"gemini-4-hydrogen-high"}', DISPATCH_TEAM_MODEL: 'claude-haiku-5-5' });
   assert.ok(all.posts.flatMap((p) => p.items).every((i) => i.model === 'claude-haiku-5-5'));
 });
 
