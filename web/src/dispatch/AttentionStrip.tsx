@@ -11,6 +11,8 @@ import { DotChip, StateChip } from './parts';
 import { useDispatch } from './store';
 import { useScoped } from './scope';
 import type { Session } from './types';
+import { isQuestionTool } from '../../../shared/dispatch/question-tools.ts';
+import { openAgentLive } from '../live/store';
 
 /** Rows shown before "n건 더 보기". */
 const SHOWN = 5;
@@ -84,8 +86,16 @@ export function AttentionGroup({ items, now, onOpen, onUsage }: { items: Attenti
   const { sessions } = useScoped();
   const [all, setAll] = useState(false);
   const listId = useId();
-  const go = (i: AttentionItem) =>
-    i.kind === 'limit' ? onUsage : i.sessionId && sessions.some(s => s.id === i.sessionId) ? () => onOpen(i.sessionId!) : undefined;
+  const go = (i: AttentionItem) => {
+    if (i.kind === 'limit') return onUsage;
+    const session = sessions.find(s => s.id === i.sessionId);
+    if (!session) return undefined;
+    const request = session.pending.find(p => isQuestionTool(p.tool));
+    if (i.kind === 'session' && i.state === 'waiting' && (request || session.ask)) {
+      return () => openAgentLive(session.id, { from: 'board', chat: { requestId: request?.requestId } });
+    }
+    return () => onOpen(session.id);
+  };
   if (items.length === 0) return null;
   const urgent = items.filter(i => i.level === 'bad').length;
   return (

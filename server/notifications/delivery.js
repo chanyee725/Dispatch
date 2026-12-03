@@ -13,8 +13,8 @@ function schedule(fn, ms) {
 export function createDelivery({ hasClients, enabled, offer, notify, after = schedule }) {
   const pending = new Map();
   const seen = new Set();
-  const native = ({ title, body }) => {
-    if (enabled()) void notify(title, body);
+  const native = ({ title, body, question }) => {
+    if (!question && enabled()) void notify(title, body);
   };
   const retire = (id, entry) => {
     entry.cancel();

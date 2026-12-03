@@ -2,15 +2,16 @@
 import { useEffect, useRef } from 'react';
 import { categoryOn } from './appNotify';
 import { watchBrowserAlerts } from './browserAlerts';
+import type { NotificationOffer } from '../../../shared/dispatch/notification.ts';
 
-export function ActivityAlerts({ onSession }: { onSession: (id: string) => void }) {
+export function ActivityAlerts({ onSession }: { onSession: (id: string, offer: NotificationOffer) => void }) {
   const openSession = useRef(onSession);
   openSession.current = onSession;
 
   useEffect(() => watchBrowserAlerts(
-    ({ background }) => document.visibilityState !== 'visible' &&
-      (background === 'activity' || (background !== undefined && categoryOn(background))),
-    (id) => openSession.current(id),
+    ({ background, question }) => question === true || (document.visibilityState !== 'visible' &&
+      (background === 'activity' || (background !== undefined && categoryOn(background)))),
+    (id, offer) => openSession.current(id, offer),
   ), []);
 
   return null;

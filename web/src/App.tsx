@@ -5,6 +5,8 @@ import { lazy, Suspense, useCallback, useState } from 'react';
 import { Sidebar } from './Sidebar';
 import { SidebarInset, SidebarProvider } from './components/ui/sidebar';
 import { ActivityAlerts } from './activity/ActivityAlerts';
+import { openAgentLive } from './live/store';
+import type { NotificationOffer } from '../../shared/dispatch/notification.ts';
 import { AgentLiveHost } from './live/AgentLivePanel';
 import { Toaster } from './components/ui/sonner';
 import type { BoardExtra, BoardSection, Section } from './projectNav';
@@ -51,8 +53,9 @@ export function App() {
   useShellShortcuts(showBoard);
   // 세션 열기 on a toast: the board (keeping its tab and scope) opens with that session.
   const openBoardSession = useCallback(
-    (id: string) => {
-      setBoardOpen({ id, n: Date.now() });
+    (id: string, offer: NotificationOffer) => {
+      if (offer.question) openAgentLive(id, { from: 'board', chat: { requestId: offer.requestId } });
+      else setBoardOpen({ id, n: Date.now() });
       if (narrow) setNavOpen(false);
     },
     [narrow],

@@ -17,7 +17,7 @@ import { FOCUS_RING } from '../lib/focus';
 import { cn } from '../lib/utils';
 import { clock, hhmm, middle, span, ticking, waitNote } from './format';
 import { LiveSummaryView, useNow, type SummaryData } from './AgentLiveSummary';
-import { closeAgentLive, useAgentLiveTarget, useAgentLiveTrail, useSheetOpen } from './store';
+import { closeAgentLive, useAgentLiveChatRequest, useAgentLiveTarget, useAgentLiveTrail, useSheetOpen } from './store';
 import { PanelTrail } from './PanelTrail';
 import { usePanelExit } from './usePanelExit';
 import { trackProps, trackTone } from '../home/trackTone';
@@ -55,13 +55,14 @@ function AgentLivePanel({ sid, hidden, closing }: { sid: string; hidden: boolean
   const outside = sid.startsWith('outside:');
   const state: SessionState | null = session ? stateOf(session) : ((presence?.state as SessionState | null) ?? null);
   const now = useNow(!!state && ticking(state));
+  const chatRequest = useAgentLiveChatRequest();
   // Back to 진행 for another agent. `reveal`: the code file a link asked 작업 보기 to unfold.
-  const [tab, setTab] = useState<Tab>('progress');
+  const [tab, setTab] = useState<Tab>(chatRequest ? 'chat' : 'progress');
   const [reveal, setReveal] = useState<string | null>(null);
   useEffect(() => {
-    setTab('progress');
+    setTab(chatRequest ? 'chat' : 'progress');
     setReveal(null);
-  }, [sid]);
+  }, [sid, chatRequest]);
   const openLink = (l: FileLink) => {
     // Documents are no longer opened in the app; only code files have a view here.
     if (l.kind === 'doc') return;
@@ -191,7 +192,7 @@ function AgentLivePanel({ sid, hidden, closing }: { sid: string; hidden: boolean
           {(['chat', 'diff', 'info', 'org'] as const).map((v) => (
             <TabsContent key={v} value={v} className="agent-live-body agent-live-body-session">
               <Suspense fallback={<section><p className="agent-live-muted">불러오는 중이에요…</p></section>}>
-                <AgentLiveSession sid={sid} tab={v} />
+                <AgentLiveSession sid={sid} tab={v} questionRequestId={chatRequest?.requestId} />
               </Suspense>
             </TabsContent>
           ))}

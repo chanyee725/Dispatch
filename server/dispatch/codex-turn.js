@@ -1,4 +1,5 @@
 import { onJsonLines } from "./hub-util.js";
+import { codexQuestion } from "./codex-questions.js";
 
 const count = value => Number.isSafeInteger(value) && value >= 0;
 
@@ -14,7 +15,7 @@ function processed(total) {
 
 // One stdio app-server process per Dispatch turn, as with exec. Its token notifications
 // carry both the cumulative processing counters and the latest context snapshot.
-export function codexTurn(proc, { threadId: resumeId, cwd, model, sandbox, text, effort, active, started, accepted, usage, item, finish }) {
+export function codexTurn(proc, { threadId: resumeId, cwd, model, sandbox, text, effort, active, started, accepted, usage, item, question, resolved, finish }) {
   let threadId;
   let turnId;
   const accept = id => {
@@ -26,6 +27,7 @@ export function codexTurn(proc, { threadId: resumeId, cwd, model, sandbox, text,
   let expectedReply = 1;
   const seenCompaction = new Set();
   const seenItems = new Set();
+  const requests = new Map();
   const zero = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
   let previousTotal = resumeId ? null : zero;
   const contextsAtTotal = new Set();
@@ -35,6 +37,8 @@ export function codexTurn(proc, { threadId: resumeId, cwd, model, sandbox, text,
   const request = (id, method, params) => send({ id, method, params });
   const end = (status, error) => {
     ended = true;
+    for (const key of requests.values()) resolved(key);
+    requests.clear();
     proc.stdin.end();
     finish(status, error || "Codex 턴을 끝내지 못했어요");
   };
@@ -47,6 +51,22 @@ export function codexTurn(proc, { threadId: resumeId, cwd, model, sandbox, text,
     const { id, method, params = {}, result, error } = msg;
     if (method && id != null) {
       // Like exec, this headless runner never grants an interactive approval.
+      if (turnId && params.threadId === threadId &&
+          (params.turnId === turnId || (method === "mcpServer/elicitation/request" && params.turnId == null))) {
+        const prompt = codexQuestion(method, params);
+        if (prompt) {
+          if (requests.has(id)) return;
+          const requestId = `codex:${typeof id}:${id}`;
+          requests.set(id, requestId);
+          question({ requestId, tool: prompt.tool, input: prompt.input, description: "", suggestions: [],
+            respond(behavior, answers) {
+              send({ id, result: prompt.result(behavior, answers) });
+              requests.delete(id);
+            },
+          });
+          return;
+        }
+      }
       if (method === "mcpServer/elicitation/request") send({ id, result: { action: "cancel", content: null, _meta: null } });
       else send({ id, error: { code: -32000, message: "Interactive requests are unavailable in Dispatch" } });
       return;
@@ -76,6 +96,12 @@ export function codexTurn(proc, { threadId: resumeId, cwd, model, sandbox, text,
       return;
     }
     if (!threadId || params.threadId !== threadId) return;
+    if (method === "serverRequest/resolved") {
+      const key = requests.get(params.requestId);
+      if (key) resolved(key);
+      requests.delete(params.requestId);
+      return;
+    }
     const tokenUsage = method === "thread/tokenUsage/updated" ? params.tokenUsage : null;
     if (!turnId && resumeId && tokenUsage && params.turnId) {
       // Resume replays the saved absolute counters with a previous turn's ID.
@@ -127,5 +153,5 @@ export function codexTurn(proc, { threadId: resumeId, cwd, model, sandbox, text,
     }
     if (method === "turn/completed") end(params.turn.status, params.turn.error?.message);
   });
-  request(1, "initialize", { clientInfo: { name: "dispatch", version: "1.0.0" } });
+  request(1, "initialize", { clientInfo: { name: "dispatch", version: "1.0.0" }, capabilities: { experimentalApi: true } });
 }

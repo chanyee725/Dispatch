@@ -15,6 +15,7 @@ import { codexGuard, effectiveRoles, teamSettings } from "./settings.js";
 import { codexLimits, geminiResetFrom, SharedLimits } from "./limits.js";
 import { recordState, trimToWindow, WINDOW_MS } from "../../shared/dispatch/timeline.ts";
 import { askOf, attentionOf, questionRecipientOf, ctxOver, ctxShare, longOver, mtokens, recordCheck, sessionState, sessionStuck, stuckSig, taskStuck } from "./state.js";
+import { isQuestionTool } from "../../shared/dispatch/question-tools.ts";
 import { AGENT_COLORS, pickColor } from "./colors.js";
 import { deriveFolder } from "./session-folder.js";
 import { LiveTracker } from "./live.js";
@@ -178,6 +179,8 @@ export class Hub extends EventEmitter {
     const pending = r ? [...r.perms.values()].map(maskedPerm) : [];
     // stateSince moves only on a change of state, so "사람 기다림 · 8분째" counts from the real start.
     const state = sessionState(s, pending.length, teammates.length > 0);
+    const structuredQuestion = pending.some(p => isQuestionTool(p.tool));
+    const questionPending = state === "waiting" && (structuredQuestion || (!!s.ask && !pending.length));
     if (state !== s.state) { s.state = state; s.stateSince = Date.now(); }
     // Timeline history: `[at, state]` only, capped per session. Sessions from before it was kept start
     // from their current state.
@@ -186,11 +189,11 @@ export class Hub extends EventEmitter {
     recordState(h, state, s.stateSince ?? Date.now());
     if (h[h.length - 1][1] !== before) this.store.save();
     const { history: _h, commonPrompt: _brief, pendingParkTicket: _ticket, questionRecipient, ...rest } = s;
-    return { ...rest, pending, leadInboxCount: s.canSpawn ? this.leadInboxSize(s) : 0, activity: busy ? r?.activity ?? null : null,
+    return { ...rest, pending, questionPending, leadInboxCount: s.canSpawn ? this.leadInboxSize(s) : 0, activity: busy ? r?.activity ?? null : null,
       waitingTeammate: state === "waiting-teammate"
         ? questionRecipient?.name ?? (teammates.length === 1 ? teammates[0].name ?? null : null)
         : null,
-      attention: attentionOf(s, state, pending.length, s.stateSince), ...this.burn?.fields(s, this.sessions) };
+      attention: attentionOf(s, state, pending.length, s.stateSince, structuredQuestion), ...this.burn?.fields(s, this.sessions) };
   }
 
   /** State history of every session over the timeline window, `{ now, windowMs, sessions: { id: [[at, state], …] } }`. */
@@ -1029,6 +1032,7 @@ export class Hub extends EventEmitter {
   /** Idle (between turns) and past the turn budget, or over the context guard, since its CLI session started. */
   shouldRotate(s) {
     if (!s.providerSessionId || (s.status !== "idle" && s.status !== "error")) return false;
+    if (s.asksUser && s.ask) return false;
     if (ctxOver(s, this.team())) return true;
     const after = s.canSpawn ? this.team().rotateLead : this.team().rotateOthers;
     return after > 0 && (s.turnsSinceRotate ?? s.turns ?? 0) >= after;
@@ -1147,8 +1151,11 @@ export class Hub extends EventEmitter {
     if (last && recipient && recipient.id !== s.parent) {
       this.rt(s.id).lastText = null;
       this.queueSessionQuestion(s, recipient, last);
-    } else {
+    } else if (!s.asksUser) {
       this.reportToParent(s);
+    } else {
+      // The person answers in this session. Sending the question to the lead invites a second prompt.
+      this.rt(s.id).lastText = null;
     }
     if (!this.live.get(s.id)?.leadInboxHeld && !s.parent && this.replaceDue(s) && this.replaceSession(s, { last })) return;
     this.drainLeadInbox(s);
@@ -1313,13 +1320,19 @@ export class Hub extends EventEmitter {
     (r.leadNotes ||= []).push(text);
   }
 
-  /** `answers`: AskUserQuestion's { "<question>": "<answer>" } (#1052); ignored for other tools. */
+  /** The card returns answers to the process that opened the request. */
   respondPermission(id, requestId, behavior, always = false, answers = null) {
     const s = this.get(id), r = this.live.get(id);
     const req = r?.perms.get(requestId);
-    if (!s || !req || !r.proc) throw new Error("대기 중인 권한 요청이 없어요");
-    const response = permissionResponse(req, behavior, { always, answers });
-    r.proc.stdin.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: requestId, response } }) + "\n");
+    if (!s || !req || !r.proc || r.proc.stdin.destroyed || r.proc.stdin.writableEnded) {
+      throw new Error("대기 중인 요청이 없어요");
+    }
+    if (req.respond) {
+      req.respond(behavior, answers);
+    } else {
+      const response = permissionResponse(req, behavior, { always, answers });
+      r.proc.stdin.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: requestId, response } }) + "\n");
+    }
     r.perms.delete(requestId);
     this.push(s, { kind: "system", text: `${req.tool} ${behavior === "allow" ? (always ? "항상 허용" : "허용") : "거부"}` });
     this.touch(s, { status: r.perms.size ? "waiting" : "running" });

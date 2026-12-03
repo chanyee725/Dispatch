@@ -31,7 +31,7 @@ test("sessionState", () => {
   assert.equal(sessionState({ status: "running" }, 1), "waiting");
   assert.equal(sessionState({ status: "idle" }), "resting");
   assert.equal(sessionState({ status: "idle", asksUser: true, ask: "어느 쪽으로 할까요?" }), "waiting");
-  assert.equal(sessionState({ status: "idle", asksUser: true, ask: "어느 쪽으로 할까요?", parent: "lead" }), "resting");
+  assert.equal(sessionState({ status: "idle", asksUser: true, ask: "어느 쪽으로 할까요?", parent: "lead" }), "waiting");
   // #886: the flag without a question to show (an older record) is not "waiting on the user".
   assert.equal(sessionState({ status: "idle", asksUser: true }), "resting");
   assert.equal(sessionState({ status: "idle", asksUser: true, ask: "" }), "resting");

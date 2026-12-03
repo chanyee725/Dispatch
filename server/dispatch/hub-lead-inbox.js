@@ -14,7 +14,10 @@ export class HubLeadInbox {
   /** @this {import("./hub-util.js").HubThis} */
   messageSession(id, text, { images = null, messageId } = {}) {
     const lead = this.get(id);
-    if (!lead?.canSpawn) {
+    const answer = lead?.status === "idle" && !!lead.asksUser && !!lead.ask;
+    // A per-turn CLI can publish its final question just before its process exits.
+    const closingTurn = answer && lead.provider !== "claude" && this.live.get(id)?.proc;
+    if (!lead?.canSpawn && !closingTurn) {
       this.send(id, text, { images });
       return { ok: true };
     }
@@ -29,7 +32,7 @@ export class HubLeadInbox {
     const resume = r.leadInboxHeld || lead.asksUser || lead.status === "error";
     this.checkLeadInboxSpace(lead, { resume });
     const receipt = { delivered: false };
-    const item = { text, images, receipt, order: ++this.leadReportSeq, priority: false };
+    const item = { text, images, receipt, order: ++this.leadReportSeq, priority: false, answer };
     r.leadInbox.push(item);
     (r.acceptedLeadInstructions ||= new Map()).set(key, receipt);
     if (resume) r.leadInboxResume = true;
@@ -158,12 +161,12 @@ export class HubLeadInbox {
     const own = r?.leadInbox;
     // Retain priority for instructions accepted during a teammate wait, even if the teammate
     // finishes before the lead can take its next turn. Select the oldest operator instruction.
-    if (own?.length && (lead.state === "waiting-teammate" || own.some(pending => pending.priority))) {
-      const instruction = own.find(pending => pending.receipt);
-      if (instruction) {
-        queue = own;
-        item = instruction;
-      }
+    const answer = lead.asksUser && own?.find(pending => pending.answer);
+    const instruction = own?.length && (lead.state === "waiting-teammate" || own.some(pending => pending.priority))
+      ? own.find(pending => pending.receipt) : null;
+    if (answer || instruction) {
+      queue = own;
+      item = answer || instruction;
     }
     if (!item || item.dispatching || this.pausedFor(lead) || this.holdTeam?.(lead.id) || this.runBlock(lead)) return;
     // The replacement's handoff runs first. Keep the item in the queue that moves to the successor.

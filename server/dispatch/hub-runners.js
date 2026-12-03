@@ -6,6 +6,7 @@ import { effectiveRoles } from "./settings.js";
 import { codexTurn } from "./codex-turn.js";
 import { isQuotaError } from "./limits.js";
 import { checkKey, ctxOver } from "./state.js";
+import { isQuestionTool } from "../../shared/dispatch/question-tools.ts";
 import { CWD_ERROR, recoverSessionCwd, sessionCwdAvailable } from "./session-cwd.js";
 import { badRequest, EFFORT_WORDS, AGY_MODES, CODEX_SANDBOX, checkPerm, checkEffort, MCP_SCRIPT, sessionEnv, clip, userContent, onJsonLines, activityOf } from "./hub-util.js";
 
@@ -15,6 +16,22 @@ export function ghPrDenied(role) {
   if (role !== "pr") out.push("Bash(gh pr create:*)");
   if (role !== "merge") out.push("Bash(gh pr merge:*)");
   return out;
+}
+
+function geminiQuestionText(input) {
+  if (!Array.isArray(input?.questions) || !input.questions.length) return "";
+  const line = value => typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  const questions = input.questions.filter(q => line(q?.question));
+  return questions.map((q, i) => {
+    const question = line(q.question).replace(/[?？]$/, "");
+    const options = (Array.isArray(q.options) ? q.options : []).flatMap(option => {
+      const label = line(typeof option === "string" ? option : option?.label);
+      const description = line(option?.description);
+      return label ? [[label, description].filter(Boolean).join(" — ")] : [];
+    });
+    return [`질문 ${i + 1}/${questions.length}: ${question}${q.multiSelect ? " (복수 선택)" : ""}?`,
+      ...options.map((option, index) => `${index + 1}. ${option}`)].join("\n");
+  }).join("\n\n");
 }
 
 // Hub's CLI runners (claude / codex / gemini): start a turn, read its stream, end it.
@@ -121,6 +138,7 @@ export class HubRunners {
     proc.on("error", e => {
       if (r.proc !== proc) return;
       r.proc = null;
+      r.perms.clear();
       // The cwd can disappear after the preflight. Node reports ENOENT for either path.
       const cwdMissing = e.code === "ENOENT" && !sessionCwdAvailable(s.cwd);
       if (cwdMissing) s.cwdMissing = true;
@@ -146,6 +164,14 @@ export class HubRunners {
       if (s.provider === "openai") this.drainLeadInbox(s);
     });
     return settleStart;
+  }
+
+  /** @this {import("./hub-util.js").HubThis} */
+  openPrompt(s, req) {
+    this.rt(s.id).perms.set(req.requestId, req);
+    const question = isQuestionTool(req.tool);
+    this.push(s, { kind: "perm", tool: req.tool, text: clip(JSON.stringify(req.input), 600), requestId: req.requestId });
+    this.touch(s, { status: "waiting", last: question ? "웹에서 답을 기다려요" : `${req.tool} 권한을 요청했어요` });
   }
 
   /** @this {import("./hub-util.js").HubThis} */
@@ -249,9 +275,7 @@ export class HubRunners {
         if (m.request?.subtype === "can_use_tool") {
           const req = { requestId: m.request_id, tool: m.request.tool_name, input: m.request.input,
             description: m.request.description || "", suggestions: m.request.permission_suggestions || [] };
-          r.perms.set(m.request_id, req);
-          this.push(s, { kind: "perm", tool: req.tool, text: clip(JSON.stringify(req.input), 600), requestId: m.request_id });
-          this.touch(s, { status: "waiting", last: `${req.tool} 권한을 요청했어요` });
+          this.openPrompt(s, req);
         }
         break;
       case "rate_limit_event": {
@@ -340,6 +364,10 @@ export class HubRunners {
       item: it => {
         this.onCodexItem(s, it);
         if (it.type === "agentMessage" && it.phase === "final_answer" && typeof it.text === "string" && it.text.trim()) finalSeq = runtime.seq;
+      },
+      question: req => this.openPrompt(s, req),
+      resolved: requestId => {
+        if (runtime.perms.delete(requestId)) this.touch(s, { status: runtime.perms.size ? "waiting" : "running" });
       },
       finish: (status, error) => {
         settleStart(false);
@@ -431,12 +459,18 @@ export class HubRunners {
     turn.ended = true;
     const hasResponse = typeof response === "string" && !!response.trim();
     let text = hasResponse ? response : turn.text.trim() ? turn.text : "";
-    const blocked = (Array.isArray(denied) ? denied : [])
+    const deniedActions = Array.isArray(denied) ? denied : [];
+    const blocked = deniedActions
       .map(d => [d?.display_name, d?.action].filter(Boolean).join(" ")).filter(Boolean);
     const runtime = this.rt(s.id);
     // Only provider text counts toward finish. Synthetic reports still tell teammates why a turn ended.
     runtime.finalReportSeq = hasResponse ? ++runtime.seq : blocked.length ? 0 : (turn.reportSeq ?? 0);
-    if (blocked.length) {
+    if (turn.question && deniedActions.length && deniedActions.every(d => [d?.display_name, d?.action].some(isQuestionTool))) {
+      // agy cannot take a tool response on stdin. Finish with the normal text question
+      // so the answer becomes the next message in this same conversation.
+      text = turn.question;
+      this.push(s, { kind: "assistant", text });
+    } else if (blocked.length) {
       const note = `[Dispatch] agy가 headless에서 허락을 물을 수 없어 막은 도구: ${[...new Set(blocked)].join(", ")}. 이 턴은 거기서 끝났다.`;
       this.push(s, { kind: "info", text: note });
       text = text ? `${text.trimEnd()}\n\n${note}` : note;
@@ -493,6 +527,7 @@ export class HubRunners {
           // A streamed message before tool activity cannot be the turn's final answer.
           turn.reportSeq = 0;
           if (su.state === "ACTIVE") {
+            if (isQuestionTool(su.tool_name)) turn.question = geminiQuestionText(su.tool_info?.parameters);
             this.push(s, { kind: "tool", name: su.tool_name, text: clip(JSON.stringify(su.tool_info?.parameters || {}), 600) });
           } else if (su.state === "DONE") {
             this.push(s, { kind: "tool_result", text: clip(su.tool_info?.output || "", 1500), error: false });

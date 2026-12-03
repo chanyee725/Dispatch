@@ -89,3 +89,16 @@ test('closing the broker cancels waiting alerts without replaying them', () => {
   assert.equal(f.broker.claim(f.offers[0].id), null);
   assert.deepEqual(f.native, []);
 });
+
+test('questions stay in Dispatch when a browser cannot display the notification', () => {
+  for (const clients of [true, false]) {
+    const f = fixture({ clients });
+    f.broker.publish('question:1', { title: 'Dispatch', body: '답을 기다려요', sessionId: 'session-1', question: true });
+    if (clients) {
+      const [{ id }] = f.offers;
+      f.broker.failed(id, f.broker.claim(id));
+    }
+    f.tick();
+    assert.deepEqual(f.native, []);
+  }
+});

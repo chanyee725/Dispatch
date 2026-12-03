@@ -5,7 +5,7 @@ import { events } from '../lib/events';
 
 export function watchBrowserAlerts(
   accepts: (offer: NotificationOffer) => boolean,
-  open: (id: string) => void,
+  open: (id: string, offer: NotificationOffer) => void,
 ) {
   let watching = true;
   const eligible = (offer: NotificationOffer) => watching && alertsOn() && accepts(offer);
@@ -27,7 +27,7 @@ export function watchBrowserAlerts(
       notification.addEventListener('show', () => notification.removeEventListener('error', failed), { once: true });
       notification.onclick = () => {
         window.focus();
-        if (offer.sessionId) open(offer.sessionId);
+        if (offer.sessionId) open(offer.sessionId, offer);
         notification.close();
       };
     } catch {

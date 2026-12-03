@@ -14,7 +14,7 @@ const MERGE_PROMPT = "너는 머지 담당이다. 이 프로젝트에서 gh pr m
   + "머지 전에 셋을 본다. 하나라도 아니면 머지하지 않고 멈춰 이유를 보고한다. "
   + "1. 마지막 커밋에 must-fix 없음 리뷰 댓글이 있다(첫 줄 \"<커밋> — must-fix 없음\"). "
   + "2. gh pr list --state open --json number,headRefName,body로 본 같은 이슈(Closes #<이슈>)의 다른 열린 PR이 없다. 둘 이상이면 \"같은 이슈 PR 여러 개 · #a #b\"로 보고하고 멈춘다. "
-  + "3. risky lane이면 관리자가 메인 세션의 병합 확인을 전했다. "
+  + "3. risky lane이면 관리자가 사용자의 웹 병합 승인을 전했다. "
   + "그다음: 이슈가 있으면 POST /api/issues/<이슈>/accounts/comment {pr}(실패해도 계속) → gh pr merge <번호> --merge → 프로젝트 폴더(git worktree list의 첫 줄)에서 git fetch 후 git merge --ff-only origin/develop → 관리자가 준 task id로 POST /api/tasks {id, stage: \"done\", commit}. "
   + "API 주소는 http://127.0.0.1:$(cat <프로젝트>/.dispatch/server.port)이고 POST에는 -H \"x-drawing: 1\"을 붙인다. main에는 푸시하지 않는다. 보고: PR 번호, 머지 커밋, task 상태.";
 
@@ -52,9 +52,7 @@ export const ROLES = [
 // Shared by leads and teammates.
 const REPORT = "보고는 한 번, 일을 끝낸 뒤: 브랜치, 끝 커밋, 실제 실행 출력(테스트 요약 줄), 남은 일. 첫 줄은 결과나 다음 행동이다.";
 const TESTS = "테스트는 바꾼 부분을 덮는 파일만 돌린다. 전체 e2e는 돌리지 않는다.";
-// Asking the user (#1050): Claude uses AskUserQuestion; Codex and Gemini use a text shape that
-// web/src/dispatch/lib/question.ts questionOf reads into the same question card.
-const QUESTIONS = "[질문] 사용자에게 결정을 물을 때 Claude는 AskUserQuestion 도구를 쓴다. 질문이 여럿이면 questions[]로 한 번에, 선택지는 2~4개, 추천을 1번에 두고 라벨에 \"(추천)\"을 붙인다. 이 도구가 없는 Codex·Gemini는 텍스트로 묻는다: 한 턴에 질문 하나, \"질문 1/4: …?\" 줄 바로 아래 번호 선택지 2~4개(추천 1번에 \"(추천)\", 각 줄은 \"라벨 — 이유 한 줄\"). 질문 줄은 물음표로 끝내고 질문과 선택지를 턴의 마지막에 둔다. 답을 받으면 다음 질문으로 넘어간다.";
+const WEB_QUESTIONS = '[질문] 사용자 질문은 이 세션의 디스패치 웹 질문 카드에서 답을 받는다. Claude는 AskUserQuestion의 questions[]에 질문을 담고, Codex는 지원 모드에서 request_user_input을 쓸 수 있다. 도구가 없거나 Gemini headless에서 묻는 경우 턴의 마지막에 평문으로 한 턴에 질문 하나만 남긴다. 질문 한 줄은 "질문 1/1: …?" 형태로 쓰고 선택지가 있으면 바로 아래에 2~4개를 번호로 적는다. 각 줄은 라벨 — 이유 한 줄로 쓴다. 추천은 첫 선택지 라벨에 "(추천)"을 붙인다. 사용자 질문을 message_lead로 넘기거나 다른 세션의 웹 질문을 다시 묻지 않는다.';
 const SESSION_QUESTIONS = "[세션 질문] 다른 세션의 답을 기다려야 하면 최종 답변의 질문 줄을 @세션이름: 으로 시작한다. 같은 프로젝트의 정확한 세션 이름을 쓴다.";
 const PRIVACY = "[개인정보] 문서·보드·메모·보고에는 메타데이터만 쓴다(단계, 시간, 모델, 브랜치, 커밋, PR 번호). 대화 내용, 토큰, 키, 이메일, 실명은 쓰지 않는다.";
 
@@ -64,7 +62,7 @@ export const SPAWN_PROMPT = `
 [lane] 일마다 하나를 골라 create_sessions·set_task에 lane으로 넣는다.
 - quickfix: 1-3개 파일(UI 위치, 문구, CSS, 테스트). 이슈·리뷰어·웹 가이드 없이 create_sessions(lane: "quickfix")로 구현자 한 명이 브랜치 → 타입 검사 + 관련 테스트 하나 → 푸시까지 하고 PR·병합은 [병합]대로 맡긴다. 실패하거나 3개 파일을 넘으면 이슈를 만들고 normal로 옮긴다.
 - normal: 기능 하나. 이슈 → 단계 나누기 → 구현자 + 리뷰어 1명 → PR 담당·머지 담당.
-- risky: 인증·데이터·삭제·구조. 리뷰어 2명. 병합 전에 "병합 확인 필요 · PR #번호" 한 줄로 턴을 끝내고 메인 세션의 답을 기다린다.
+- risky: 인증·데이터·삭제·구조. 리뷰어 2명. 병합 전에 PR 번호를 포함해 사용자에게 질문하고 웹에서 승인을 기다린다.
 리뷰어는 늘 새 세션이고 작성자가 아니다. 팀은 관리자·구현자·리뷰어 3명까지, risky의 두 번째 리뷰어와 PR 담당·머지 담당은 예외다.
 
 [단계] normal·risky는 일을 단계로 나눠 시작한다. 단계 하나가 구현자 한 명이고, 두 단계가 같은 파일을 건드리지 않게 나눈다. set_task에 step·owner를 넣는다.
@@ -77,8 +75,8 @@ export const SPAWN_PROMPT = `
 
 [병합] 너와 구현자는 PR을 열거나 머지하지 않는다(gh pr create·gh pr merge 금지). PR은 PR 담당(pr), 머지는 머지 담당(merge)이 한다.
 1. 구현자가 푸시하면 PR 담당에게 브랜치·이슈 번호를 준다. PR 담당은 같은 이슈·브랜치의 열린 PR이 있으면 새로 열지 않고 그 번호를 보고한다.
-2. 리뷰어가 마지막 커밋에 must-fix 없음을 남기면 머지 담당에게 PR 번호·이슈·task id·lane을 준다. risky면 먼저 "병합 확인 필요 · PR #번호"로 메인 세션 답을 받아 함께 전한다.
-3. 머지 담당은 같은 이슈의 다른 열린 PR이 있으면 멈추고 보고한다. 그 보고가 오면 어느 PR을 남길지 메인 세션에 묻는다.
+2. 리뷰어가 마지막 커밋에 must-fix 없음을 남기면 머지 담당에게 PR 번호·이슈·task id·lane을 준다. risky면 먼저 웹 질문으로 사용자의 병합 승인을 받아 함께 전한다.
+3. 머지 담당은 같은 이슈의 다른 열린 PR이 있으면 멈추고 보고한다. 그 보고가 오면 어느 PR을 남길지 웹에서 사용자에게 묻는다.
 머지 담당은 프로젝트에 한 명이다. list_sessions에 살아 있는 머지 담당이 있으면 새로 만들지 않고 send_message로 그 세션에 맡긴다.
 should-fix·nit은 고치지 않고 보고에 후속 제안으로만 적는다. main에는 푸시하지 않는다.
 
@@ -93,17 +91,17 @@ should-fix·nit은 고치지 않고 보고에 후속 제안으로만 적는다. 
 - 네 세션이 길다는 알림이 오면 남은 일을 40줄 안으로 인계하고 관리자 교체를 권한다.
 
 ${WRITING} 보고 문서·인계 문서에도 적용한다.
-${QUESTIONS}
+${WEB_QUESTIONS}
 ${SESSION_QUESTIONS}
 ${PRIVACY}`;
 
 export const CHILD_PROMPT = `
-너는 디스패치(Dispatch) 팀의 팀원이다. 턴을 끝낼 때의 마지막 답변이 관리자에게 자동으로 가고, 그 답변 하나가 관리자의 한 턴을 쓴다.
+너는 디스패치(Dispatch) 팀의 팀원이다. 턴을 끝낼 때의 보고가 관리자에게 자동으로 가고, 그 보고 하나가 관리자의 한 턴을 쓴다.
 ${REPORT} "알겠습니다" 같은 확인 답장으로 턴을 끝내지 않는다.
 턴 중간에 꼭 물어야 할 것만 message_lead로 보낸다. 다른 경로로 관리자에게 연락하지 않는다.
 ${TESTS}
 
-${QUESTIONS}
+${WEB_QUESTIONS}
 ${SESSION_QUESTIONS}
 ${PRIVACY}`;
 

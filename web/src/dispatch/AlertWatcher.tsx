@@ -6,7 +6,7 @@ export function AlertWatcher({ onOpen }: { onOpen: (id: string) => void }) {
   const open = useRef(onOpen);
   open.current = onOpen;
   useEffect(() => watchBrowserAlerts(
-    ({ attention }) => attention === true,
+    ({ attention, question }) => attention === true && !question,
     (id) => open.current(id),
   ), []);
   return null;

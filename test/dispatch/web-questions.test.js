@@ -1,0 +1,249 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createApp } from "../../server/app.js";
+import { modules } from "../../server/modules.js";
+import { fakeCliBin, fakeSpawner, until } from "../fixtures/fake-cli/index.mjs";
+
+const ROOT = fileURLToPath(new URL("../..", import.meta.url));
+const QUESTION = "어느 경로로 갈까요?";
+const CHOICE = "격리 환경";
+const OPTIONS = [{ label: CHOICE }, { label: "개발 환경" }];
+const questions = [{ id: "path", question: QUESTION, header: "환경", options: OPTIONS }];
+const plain = `질문 1/1: ${QUESTION}\n1. ${CHOICE}\n2. 개발 환경`;
+const codexIds = { threadId: "fake-codex-thread", turnId: "fake-codex-turn" };
+const MODEL = { claude: "claude-haiku-5-5", openai: "gpt-fake", gemini: "gemini-3.8-flash-low" };
+const BIN = { claude: "claude", openai: "codex", gemini: "agy" };
+const MODES = { claude: ["manual", "acceptEdits", "auto", "plan"], openai: ["auto", "plan"], gemini: ["acceptEdits", "auto", "plan"] };
+
+function claudeText(text) {
+  return [
+    { type: "assistant", message: { content: [{ type: "text", text }] } },
+    { type: "result", subtype: "success" },
+  ];
+}
+
+function structured(provider) {
+  if (provider === "claude") return [
+    { type: "control_request", request_id: "ask", request: { subtype: "can_use_tool", tool_name: "AskUserQuestion", input: { questions } } },
+  ];
+  if (provider === "openai") return [
+    { id: 10, method: "item/tool/requestUserInput", params: { ...codexIds, questions } },
+  ];
+  return [
+    { event: "init", conversation_id: "fake-agy-question" },
+    { event: "step_update", step_update: { step_type: "tool", state: "ACTIVE", tool_name: "ask_user", tool_info: { parameters: { questions } } } },
+    { event: "result", result: { status: "SUCCESS", response: "", denied_actions: [{ display_name: "ask_user" }] } },
+  ];
+}
+
+async function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "dispatch-web-questions-"));
+  const git = (...args) => execFileSync("git", ["-C", root, ...args]);
+  git("init", "-qb", "develop");
+  git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
+  const workspaceDir = join(root, "workspace");
+  mkdirSync(workspaceDir);
+  const fake = fakeCliBin({ scenarios: { claude: [], codex: [], agy: [] } });
+  const abort = new AbortController();
+  let app;
+  t.after(async () => {
+    abort.abort();
+    await app?.close();
+    fake.cleanup();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const put = (provider, lines) => writeFileSync(fake.env[`FAKE_CLI_SCENARIO_${BIN[provider].toUpperCase()}`], lines.map(line => JSON.stringify(line)).join("\n"));
+  const spawn = fakeSpawner(fake);
+  const inputs = [];
+  const connected = { installed: true, connected: true };
+  const moduleList = modules.map(module => {
+    if (module.name === "notifications") return { ...module, setup: ctx => module.setup(ctx, { notify: () => {} }) };
+    if (module.name !== "dispatch") return module;
+    return { ...module, setup: ctx => module.setup(ctx, {
+      limitsFile: join(root, "limits.json"), claudeAccount: async () => null,
+      providerStatus: async () => Object.fromEntries(Object.keys(BIN).map(provider => [provider, connected])),
+      codexModels: async () => [{ id: MODEL.openai, provider: "openai", efforts: ["low"] }],
+      spawnCli(name, args, opts) {
+        const proc = spawn(name, args, opts);
+        const id = opts.env?.DRAWING_SESSION;
+        if (id && name === "agy") inputs.push({ id, args });
+        if (id && proc.stdin) {
+          const write = proc.stdin.write.bind(proc.stdin);
+          proc.stdin.write = (line, ...rest) => {
+            inputs.push({ id, message: JSON.parse(line) });
+            return write(line, ...rest);
+          };
+        }
+        return proc;
+      },
+    }) };
+  });
+  app = await createApp({ workspaceDir, projectMode: true }, { publicDir: join(ROOT, "public"), moduleList });
+  await new Promise(resolve => app.server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const post = async (route, body, headers = { "x-dispatch": "1" }) => {
+    const res = await fetch(base + route, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: body && JSON.stringify(body) });
+    return { status: res.status, body: await res.json() };
+  };
+  const { hub, store } = app.ctx.modules.dispatch;
+  store.data.settings.team = { ...store.data.settings.team, autoRemoveDone: false };
+  for (const provider of Object.keys(BIN)) assert.equal((await post(`/api/providers/${provider}/login`)).body.connected, true);
+  const stream = await fetch(base + "/api/events", { signal: abort.signal });
+  assert.equal(stream.status, 200);
+  assert.equal(app.ctx.hub.size, 1);
+  assert.ok(app.ctx.modules.notifications.routes);
+  void stream.body.pipeTo(new WritableStream()).catch(() => {});
+  const offers = [];
+  app.ctx.hub.onBroadcast((event, data) => { if (event === "notification-offer" && data.question) offers.push(data); });
+  const start = async (provider, perm, lines, parent = null) => {
+    put(provider, lines);
+    const result = await post("/api/sessions", {
+      items: [{ role: parent ? "test" : "lead", model: MODEL[provider], perm }],
+      parent, worktree: false, commonPrompt: "fixture",
+    });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    return result.body.sessions[0].id;
+  };
+  const lead = await start("claude", "manual", claudeText("준비됐어요."));
+  await until(() => hub.get(lead).status === "idle");
+  return { base, hub, lead, inputs, offers, start, post, put };
+}
+
+test("fake providers route supported structured questions and a teammate's plain question to the original session", async t => {
+  const { hub, inputs, lead, offers, post, put, start } = await fixture(t);
+  const wire = id => inputs.filter(input => input.id === id);
+  for (const [provider, modes] of Object.entries(MODES)) {
+    for (const perm of modes) {
+      const leadInputs = wire(lead).length;
+      const id = await start(provider, perm, structured(provider), lead);
+      await until(() => offers.some(offer => offer.sessionId === id));
+      const view = hub.publicSession(hub.get(id));
+      assert.equal(view.state, "waiting", `${provider} ${perm}`);
+      assert.equal(wire(lead).length, leadInputs);
+      assert.equal(hub.rt(id).pendingReports.length, 0);
+      assert.equal(offers.filter(offer => offer.sessionId === id).length, 1);
+      if (provider === "gemini") {
+        assert.equal(view.pending.length, 0);
+        assert.equal(view.ask, `질문 1/1: ${QUESTION}`);
+        await until(() => !hub.rt(id).proc);
+        put(provider, [{ event: "result", result: { status: "SUCCESS", response: "적용했어요." } }]);
+        assert.equal((await post(`/api/sessions/${id}/message`, { text: CHOICE })).status, 200);
+        await until(() => wire(id).length === 2);
+        assert.ok(wire(id)[1].args.includes("fake-agy-question"));
+        assert.ok(wire(id)[1].args.includes(CHOICE));
+        await until(() => !hub.rt(id).proc && hub.get(lead).status === "idle");
+      } else {
+        const [{ requestId }] = view.pending;
+        const route = `/api/sessions/${id}/permission`;
+        const body = { requestId, behavior: "allow", answers: { "question:0": CHOICE } };
+        assert.equal((await post(route, body, {})).status, 403);
+        if (provider === "openai") assert.equal((await post(route, { ...body, answers: {} })).status, 400);
+        assert.equal((await post(route, body)).status, 200);
+        const wireAnswer = wire(id).at(-1).message;
+        if (provider === "claude") {
+          assert.deepEqual(wireAnswer.response.response.updatedInput.answers, { [QUESTION]: CHOICE });
+        } else {
+          assert.deepEqual(wireAnswer, { id: 10, result: { answers: { path: { answers: [CHOICE] } } } });
+        }
+        assert.equal((await post(route, body)).status, 400);
+      }
+      hub.kill(id);
+    }
+  }
+
+  const leadInputs = wire(lead).length;
+  const id = await start("claude", "auto", claudeText(plain), lead);
+  await until(() => offers.some(offer => offer.sessionId === id));
+  assert.equal(hub.publicSession(hub.get(id)).state, "waiting");
+  assert.equal(wire(lead).length, leadInputs);
+  assert.equal((await post(`/api/sessions/${id}/message`, { text: CHOICE })).status, 200);
+  assert.equal(wire(id).at(-1).message.message.content, CHOICE);
+});
+
+test("Codex form responses preserve the server request ID and approval and URL requests remain refused", async t => {
+  const { hub, inputs, lead, offers, post, start } = await fixture(t);
+  const rpc = (id, method, params) => ({ id, method, params: { ...codexIds, ...params } });
+  const id = await start("openai", "plan", [
+    rpc(20, "item/commandExecution/requestApproval", {}),
+    rpc(21, "mcpServer/elicitation/request", { mode: "url", url: "https://example.invalid" }),
+    rpc(22, "item/tool/requestUserInput", { turnId: "old-turn", questions }),
+    rpc(23, "mcpServer/elicitation/request", {
+      mode: "form", message: QUESTION,
+      requestedSchema: { type: "object", properties: { path: { type: "string", enum: OPTIONS.map(o => o.label) } }, required: ["path"] },
+    }),
+  ], lead);
+  await until(() => offers.some(offer => offer.sessionId === id));
+  const [{ requestId }] = hub.publicSession(hub.get(id)).pending;
+  const route = `/api/sessions/${id}/permission`;
+  const answer = value => post(route, { requestId, behavior: "allow", answers: { "question:0": value } });
+  assert.equal((await answer("없는 선택지")).status, 400);
+  assert.equal((await answer(CHOICE)).status, 200);
+  const wire = inputs.filter(input => input.id === id).map(input => input.message);
+  assert.equal(wire.find(message => message.method === "thread/start").params.approvalPolicy, "never");
+  assert.equal(wire.find(message => message.id === 20).error.code, -32000);
+  assert.deepEqual(wire.find(message => message.id === 21).result, { action: "cancel", content: null, _meta: null });
+  assert.equal(wire.find(message => message.id === 22).error.code, -32000);
+  assert.deepEqual(wire.find(message => message.id === 23).result, { action: "accept", content: { path: CHOICE }, _meta: null });
+});
+
+const browserEnabled = process.env.DRAW_E2E === "1" && process.env.CHROME && process.env.PLAYWRIGHT_CORE;
+test("headless: notifications open the exact web question and submit into the asking session", { skip: !browserEnabled }, async t => {
+  const { base, hub, lead, inputs, put, start } = await fixture(t);
+  const { chromium } = await import(pathToFileURL(join(process.env.PLAYWRIGHT_CORE, "index.mjs")));
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.addInitScript(() => {
+    localStorage.setItem("drawing:alerts", "1");
+    window.questionNotices = [];
+    window.Notification = class extends EventTarget {
+      static permission = "granted";
+      constructor(title, options) {
+        super();
+        if (options.body === "세션이 답을 기다려요") window.questionNotices.push(this);
+      }
+      close() {}
+    };
+  });
+  await page.goto(base + "/dispatch");
+  await page.getByRole("heading", { name: "세션 보드" }).waitFor();
+  const answer = async (id, index, route, choice) => {
+    await page.waitForFunction(i => window.questionNotices.length > i, index);
+    await page.evaluate(i => window.questionNotices[i].onclick(), index);
+    const dialog = page.locator(`dialog[data-agent-live="${id}"]`);
+    const card = dialog.getByRole("region", { name: "답할 것" });
+    await card.getByRole("button", { name: choice, exact: true }).waitFor();
+    assert.equal(await dialog.getByRole("tab", { name: "대화" }).getAttribute("aria-selected"), "true");
+    const response = page.waitForResponse(r => r.url().endsWith(`/sessions/${id}/${route}`) && r.request().method() === "POST");
+    await card.getByRole("button", { name: choice, exact: true }).click();
+    assert.equal((await response).status(), 200);
+  };
+  const other = "임시 환경";
+  const codex = await start("openai", "plan", [
+    ...structured("openai"),
+    { id: 11, method: "item/tool/requestUserInput", params: { ...codexIds, questions: [
+      { id: "alternate", question: "어느 임시 경로를 쓸까요?", options: [{ label: other }] },
+    ] } },
+  ], lead);
+  await answer(codex, 1, "permission", other);
+  await answer(codex, 0, "permission", CHOICE);
+  assert.deepEqual(inputs.find(input => input.id === codex && input.message?.id === 11).message.result,
+    { answers: { alternate: { answers: [other] } } });
+  const claude = await start("claude", "manual", structured("claude"), lead);
+  await answer(claude, 2, "permission", CHOICE);
+  const control = inputs.find(input => input.id === claude && input.message?.type === "control_response").message;
+  assert.deepEqual(control.response.response.updatedInput.answers, { [QUESTION]: CHOICE });
+  const gemini = await start("gemini", "plan", structured("gemini"), lead);
+  await until(() => hub.get(gemini).turns === 1 && !hub.rt(gemini).proc);
+  put("gemini", [{ event: "result", result: { status: "SUCCESS", response: "적용했어요." } }]);
+  await answer(gemini, 3, "message", CHOICE);
+  await until(() => inputs.filter(input => input.id === gemini).length === 2);
+  const resume = inputs.filter(input => input.id === gemini)[1].args;
+  assert.ok(resume.includes("fake-agy-question"));
+  assert.ok(resume.some(arg => arg.includes(`답: ${CHOICE}`)));
+});

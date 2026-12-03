@@ -5,7 +5,7 @@ import { taskUsesEta } from "./tasks.js";
 // attention strip, sorting) reads the same answer instead of re-deriving it from `status`.
 //
 //   working  — a turn is running
-//   waiting  — a person has to act: a permission prompt, or a top-level session ended its turn asking the user
+//   waiting  — a person has to act: a permission prompt or a question from any session
 //   waiting-teammate — a final question addressed to a session, or an idle lead with working teammates
 //   stuck    — looks stuck (set by the per-session stuck check; s.stuck = { reason, label, count?, sinceMs })
 //   failed   — the last turn ended in an error
@@ -68,16 +68,15 @@ export function questionRecipientOf(sender, text, sessions) {
 
 /**
  * A session's monitoring state. `pending` is the number of open permission prompts.
- * Only a session without a lead asks *the user*: a teammate's question goes to its lead.
  */
 export function sessionState(s, pending = 0, hasWorkingTeammates = false) {
   if (s.status === "done") return "done";
   if (s.status === "error") return "failed";
   if (pending > 0 || s.status === "waiting") return "waiting";
+  // A final question still needs its answer if the previous work tripped a watchdog.
+  if (s.status === "idle" && s.asksUser && s.ask) return "waiting";
   if (s.stuck) return "stuck";
   if (s.status === "running" || s.status === "starting") return "working";
-  // Waiting on the user only with a question to show (#886): a flag without one (an older record) rests.
-  if (s.asksUser && s.ask && !s.parent) return "waiting";
   if (s.status === "idle" && (s.questionRecipient || (s.canSpawn && hasWorkingTeammates))) return "waiting-teammate";
   return "resting";
 }
@@ -107,10 +106,15 @@ export function longOver(s, cfg) {
 }
 
 /** Why a person should look, or null when nothing is needed. `level` maps to the --bad / --warn colours. */
-export function attentionOf(s, state, pending = 0, since = null) {
+export function attentionOf(s, state, pending = 0, since = null, question = false) {
   switch (state) {
     case "failed": return { level: "bad", reason: "오류로 멈췄어요", since };
-    case "waiting": return { level: "warn", reason: pending > 0 || s.status === "waiting" ? "권한 승인을 기다려요" : s.ask ? `답을 기다려요: ${s.ask}` : "답을 기다려요(내용 없음) · 세션 열기", since };
+    case "waiting": {
+      if (question) return { level: "warn", reason: "답을 기다려요", since };
+      const reason = pending > 0 || s.status === "waiting" ? "권한 승인을 기다려요"
+        : s.ask ? `답을 기다려요: ${s.ask}` : "답을 기다려요(내용 없음) · 세션 열기";
+      return { level: "warn", reason, since };
+    }
     case "stuck": return { level: "warn", reason: s.stuck?.label || "멈춘 것 같아요", since: s.stuck?.sinceMs ?? since };
     default:
       // Over the context guard: not stuck, but the next message starts a fresh CLI session.

@@ -31,6 +31,7 @@ let target: string | null = null;
 let trigger: HTMLElement | null = null;
 /** The path the panel head shows before the agent's name (#942), e.g. ['대시보드', '실행 중인 세션']. */
 let trail: readonly string[] = [];
+let chatRequest: { requestId?: string } | null = null;
 let hashRead = false;
 let sheets = 0;
 const subs = new Set<() => void>();
@@ -68,15 +69,17 @@ export function followHash(): void {
   target = sid;
   trigger = null;
   trail = [];
+  chatRequest = null;
   notify();
 }
 
 /** Opens the live view of `sid`. Opening the one already open closes it (a toggle from the same trigger). */
-export function openAgentLive(sid: string, opts: { trigger?: HTMLElement | null; from?: LiveFrom; trail?: readonly string[] } = {}): void {
+export function openAgentLive(sid: string, opts: { trigger?: HTMLElement | null; from?: LiveFrom; trail?: readonly string[]; chat?: { requestId?: string } } = {}): void {
   readHashOnce();
   if (!sid) return;
-  if (target === sid && opts.from !== 'sheet') return closeAgentLive();
+  if (target === sid && opts.from !== 'sheet' && !opts.chat) return closeAgentLive();
   target = sid;
+  chatRequest = opts.chat ?? null;
   trigger = opts.trigger !== undefined ? opts.trigger : (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null);
   trail = opts.trail ?? [];
   writeHash(sid);
@@ -90,6 +93,7 @@ export function openAgentLive(sid: string, opts: { trigger?: HTMLElement | null;
 export function closeAgentLive(): void {
   if (!target) return;
   target = null;
+  chatRequest = null;
   const back = trigger;
   trigger = null;
   trail = [];
@@ -103,6 +107,8 @@ const subscribe = (f: () => void) => {
   subs.add(f);
   return () => void subs.delete(f);
 };
+
+export const useAgentLiveChatRequest = () => useSyncExternalStore(subscribe, () => chatRequest);
 const read = () => target;
 const readTrail = () => trail;
 const readSheets = () => sheets > 0;

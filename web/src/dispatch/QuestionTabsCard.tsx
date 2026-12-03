@@ -24,7 +24,7 @@ export function QuestionTabsCard({ items, onSubmit, onDecline }: {
   items: readonly QuestionItem[];
   /** Sends every answer; resolves false when the send failed (the card stays for another try). */
   onSubmit: (answers: QuestionAnswer[]) => Promise<boolean>;
-  /** Claude's prompt can be declined; a text question cannot (the message box is there). */
+  /** Structured prompts can be declined through their provider. */
   onDecline?: () => void;
 }) {
   const count = items.length;
