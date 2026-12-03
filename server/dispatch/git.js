@@ -246,29 +246,94 @@ async function resolveBranchRevision(root, ref) {
   return (await resolveBranchTip(root, ref)) ?? resolveRefTip(root, `refs/remotes/${ref}`);
 }
 
+// Remote checks can run from timers. Bound the wait and keep credential prompts out of the server.
+const remoteGit = (root, ...args) => runCli("git", ["-C", root, ...args], {
+  timeout: 10_000, env: { ...ownGitEnv(), GIT_TERMINAL_PROMPT: "0" },
+});
+
+async function remoteIntegrationTip(root, base) {
+  const refs = [...new Set(["refs/heads/develop", localBranchRef(base)])];
+  const { stdout } = await remoteGit(root, "ls-remote", "--refs", "--exit-code", "origin", ...refs);
+  const tips = new Map(stdout.trim().split("\n").map(line => {
+    const [tip, ref] = line.split("\t");
+    return [ref, tip];
+  }));
+  const remoteBase = tips.has(refs[0]) ? "develop" : base;
+  const remoteRef = localBranchRef(remoteBase);
+  const tip = tips.get(remoteRef);
+  if (!tip || !/^[0-9a-f]{40}$/.test(tip)) throw new Error("Missing remote integration tip");
+  // Pin the proof to the advertised object. Fetch missing objects without updating any ref or FETCH_HEAD.
+  if (!await resolveCommitSha(root, tip)) {
+    await remoteGit(root, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", "origin", remoteRef);
+    if (!await resolveCommitSha(root, tip)) throw new Error("Remote integration tip changed");
+  }
+  return { base: remoteBase, tip };
+}
+
+async function localIntegrationState(root, base, remoteTip) {
+  const localTip = await resolveBranchTip(root, base);
+  if (!localTip) return "missing";
+  if (localTip === remoteTip) return "current";
+  try {
+    const { stdout } = await git(root, "rev-list", "--left-right", "--count", `${localTip}...${remoteTip}`);
+    const [ahead, behind] = stdout.trim().split(/\s+/).map(Number);
+    if (behind === 0) return "ahead";
+    if (ahead === 0) return "behind";
+    return "diverged";
+  } catch {
+    return "unknown";
+  }
+}
+
+async function branchBirth(root, ref) {
+  try {
+    const { stdout } = await git(root, "reflog", "show", "--format=%H", ref);
+    return stdout.trim().split("\n").at(-1) || null;
+  } catch { return null; }
+}
+
 /**
- * Whether `commit` (a hash or branch name) is already part of the integration branch in the
- * project folder — `git merge-base --is-ancestor`. Leads closed tasks as merged that were not on
- * develop; this is the check behind closing one. Returns { ok, commit, base, reason }.
+ * Prove the exact candidate is on the live origin integration branch. Repositories without a
+ * remote use their local integration branch. localSync describes the local branch independently.
  */
 export async function verifyMerged(root, commit) {
   const ref = String(commit || "").trim();
-  const base = await integrationBranch(root);
-  // A leading "-" would read as an option to git.
+  let base = await integrationBranch(root);
   if (!ref || ref.startsWith("-")) return { ok: false, commit: ref, base, reason: "커밋을 알 수 없어요" };
-  const [sha, baseTip] = await Promise.all([
-    resolveBranchRevision(root, ref),
-    base === "HEAD" ? resolveHead(root) : resolveBranchTip(root, base),
-  ]);
-  if (!sha) return { ok: false, commit: ref, base, reason: `${ref} 커밋을 프로젝트 폴더에서 찾을 수 없어요` };
+  let baseTip;
+  let proof = {};
+  try {
+    const { stdout } = await git(root, "remote");
+    const remotes = stdout.trim().split("\n").filter(Boolean);
+    if (remotes.length || await resolveRefTip(root, "refs/remotes/origin/develop") ||
+        await resolveRefTip(root, `refs/remotes/origin/${base}`)) {
+      if (!remotes.includes("origin")) throw new Error("Missing origin");
+      const remote = await remoteIntegrationTip(root, base);
+      base = remote.base;
+      baseTip = remote.tip;
+      proof = { remoteTip: baseTip, localSync: await localIntegrationState(root, base, baseTip) };
+    } else {
+      baseTip = base === "HEAD" ? await resolveHead(root) : await resolveBranchTip(root, base);
+    }
+  } catch {
+    return { ok: false, commit: await resolveBranchRevision(root, ref) ?? ref, base,
+      reason: `원격 origin/${base} 브랜치를 확인하지 못했어요` };
+  }
+  const sha = await resolveBranchRevision(root, ref);
+  if (!sha) return { ok: false, commit: ref, base, ...proof, reason: `${ref} 커밋을 프로젝트 폴더에서 찾을 수 없어요` };
   if (!baseTip) return { ok: false, commit: sha, base, reason: `${base} 브랜치를 프로젝트 폴더에서 찾을 수 없어요` };
   try {
     await git(root, "merge-base", "--is-ancestor", sha, baseTip);
-    return { ok: true, commit: sha, base, reason: null };
+    if (proof.remoteTip && !isCommitSha(ref) && ref !== "HEAD") {
+      const localRef = localBranchRef(ref);
+      const born = await branchBirth(root, localRef);
+      proof.branchHasCommits = !!born && born !== sha && await resolveBranchTip(root, localRef) === sha;
+    }
+    return { ok: true, commit: sha, base, ...proof, reason: null };
   } catch (e) {
-    // Exit 1 means "not an ancestor"; anything else is git failing.
-    if (e.code === 1) return { ok: false, commit: sha, base, reason: `${sha.slice(0, 7)} 커밋이 아직 ${base}에 없어요. 병합하고 프로젝트 폴더의 ${base} 브랜치를 최신으로 맞춘 뒤 다시 닫으세요` };
-    return { ok: false, commit: sha, base, reason: `병합 확인에 실패했어요: ${String(e.stderr || e.message).trim().slice(0, 120)}` };
+    const target = proof.remoteTip ? `origin/${base}` : base;
+    const reason = e.code === 1 ? `${sha.slice(0, 7)} 커밋이 아직 ${target}에 없어요` : "커밋의 병합 여부를 확인하지 못했어요";
+    return { ok: false, commit: sha, base, ...proof, reason };
   }
 }
 
@@ -287,7 +352,7 @@ export async function branchStatus(root, branch, base) {
   const [counts, ct, born] = await Promise.all([
     baseTip && tip ? sh("rev-list", "--left-right", "--count", `${baseTip}...${tip}`) : "",
     tip ? sh("log", "-1", "--format=%ct", tip) : "",
-    tip ? sh("reflog", "show", "--format=%H", ref).then(r => r.split("\n").filter(Boolean).at(-1) || "") : "",
+    tip ? branchBirth(root, ref) : null,
   ]);
   const [behind, ahead = 0] = counts.split(/\s+/).map(n => +n || 0);
   const state = !counts || ahead > 0 ? "open" : born && born !== tip ? "merged" : "empty";

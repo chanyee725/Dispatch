@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { branchStatus, diff, integrationBranch, verifyMerged } from "../../server/dispatch/git.js";
@@ -150,4 +150,57 @@ test("diff leaves saved chat history (.dispatch/chat/) out but keeps look-alike 
     assert.deepEqual([...d.untracked].sort(), [".dispatch/chat.dpx.json", ".dispatch/chats/notes.dpx.json"]);
     assert.equal(d.files, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("remote proof fetches a missing tip without changing refs, FETCH_HEAD or the checkout", async t => {
+  const { dir, g } = scratchRepo();
+  const writer = mkdtempSync(path.join(tmpdir(), "dispatch-merge-remote-"));
+  t.after(() => { rmSync(dir, { recursive: true, force: true }); rmSync(writer, { recursive: true, force: true }); });
+  const writeGit = (...a) => execFileSync("git", ["-C", writer, ...a], { encoding: "utf8" }).trim();
+  const localTip = g("rev-parse", "HEAD");
+  g("clone", "-q", "--no-local", dir, writer);
+  writeGit("config", "user.name", "Test");
+  writeGit("config", "user.email", "test@example.invalid");
+  writeGit("merge", "-q", "--no-ff", "-m", "merge", "origin/feat/x");
+  const remoteTip = writeGit("rev-parse", "HEAD");
+  g("remote", "add", "origin", writer);
+  g("update-ref", "refs/remotes/origin/develop", localTip);
+  const before = g("show-ref");
+  const fetchHead = path.join(dir, ".git", "FETCH_HEAD");
+  assert.equal(existsSync(fetchHead), false);
+
+  const proof = await verifyMerged(dir, remoteTip);
+  assert.deepEqual(proof, {
+    ok: true, commit: remoteTip, base: "develop", remoteTip, localSync: "behind", reason: null,
+  });
+  assert.equal(g("show-ref"), before);
+  assert.equal(g("rev-parse", "HEAD"), localTip);
+  assert.equal(existsSync(fetchHead), false);
+  assert.equal(readFileSync(path.join(dir, "a.txt"), "utf8"), "a\n");
+  assert.equal(existsSync(path.join(dir, "b.txt")), false);
+
+  // Ref mismatch is reported even when the candidate itself is already on the remote.
+  g("commit", "--allow-empty", "-qm", "local work");
+  const divergence = await verifyMerged(dir, "feat/x");
+  assert.deepEqual([divergence.ok, divergence.localSync], [true, "diverged"]);
+  g("switch", "-q", "main");
+  g("branch", "-D", "develop");
+  const withoutLocalDevelop = await verifyMerged(dir, remoteTip);
+  assert.deepEqual([withoutLocalDevelop.ok, withoutLocalDevelop.base, withoutLocalDevelop.localSync],
+    [true, "develop", "missing"]);
+});
+
+test("remote proof separates the local branch being ahead from the candidate being integrated", async t => {
+  const { dir, g } = scratchRepo();
+  const remote = mkdtempSync(path.join(tmpdir(), "dispatch-merge-remote-"));
+  t.after(() => { rmSync(dir, { recursive: true, force: true }); rmSync(remote, { recursive: true, force: true }); });
+  g("clone", "-q", "--bare", dir, remote);
+  g("remote", "add", "origin", remote);
+  const remoteTip = g("rev-parse", "develop");
+  g("merge", "-q", "--ff-only", "feat/x");
+
+  const integrated = await verifyMerged(dir, remoteTip);
+  const localOnly = await verifyMerged(dir, "feat/x");
+  assert.deepEqual([integrated.ok, integrated.localSync], [true, "ahead"]);
+  assert.deepEqual([localOnly.ok, localOnly.localSync], [false, "ahead"]);
 });
