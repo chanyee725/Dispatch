@@ -45,6 +45,15 @@ test('Windows and WSL run one fixed PowerShell program and send text only on std
   assert.deepEqual(JSON.parse(Buffer.from(input, 'base64').toString()), { title, body });
 });
 
+test('Windows uses the exact PowerShell shortcut AppID', async () => {
+  const windows = sample('win32');
+  assert.equal(await windows.deliver(), true);
+  const [[, args]] = windows.calls;
+  const code = Buffer.from(args[args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
+  const shortcutAppId = code.match(/'([^'\r\n]+powershell\.exe)'/)?.[1];
+  assert.equal(shortcutAppId, String.raw`{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe`);
+});
+
 test('WSL falls back to Linux when Windows is unavailable, and other failures are quiet', async () => {
   const wsl = sample('linux', '5.15.167.4-microsoft-standard-WSL2', (cmd) => cmd === 'powershell.exe');
   assert.equal(await wsl.deliver(), true);

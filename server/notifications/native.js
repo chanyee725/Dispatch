@@ -19,7 +19,7 @@ $null = $text.Item(1).AppendChild($xml.CreateTextNode($data.body))
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 $app = Get-StartApps | Where-Object { $_.AppID -in @(
   'Microsoft.Windows.PowerShell',
-  '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'
+  '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
 ) } | Select-Object -First 1
 if (!$app) { throw 'Windows PowerShell shortcut unavailable' }
 $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app.AppID)
