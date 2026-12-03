@@ -12,12 +12,13 @@ description: Run and steer single Dispatch agent sessions — start one Claude, 
 Read the project’s `GET /api/state` before every managed request. Use the lead’s inbox once for teammate additions, pause, resume, stop, scope changes, progress and success checks on its feature. Start a separate lead for a new feature or fix through [dispatch-team](../dispatch-team/SKILL.md#route-managed-work).
 
 1. For an existing lead, send `POST /api/sessions/<lead-id>/message '{"text":"<current instruction>","messageId":"<stable-id>"}'`. Include the exact project and server URL, the current instruction, and the [API guide](../dispatch/reference/api.md).
-2. Treat HTTP 200 as accepted for delivery. The inbox is in memory and normally processes items in arrival order. The user’s web reply to a waiting lead’s final question takes priority. It can defer delivery while the lead is busy or held. Pause and steering messages follow the same delivery order. The inbox has no per-message cancellation. A fresh message can release an inbox held after an interrupt or failure and let an older item run first. Reuse the same `messageId` on a transport retry. If the inbox is full or delivery is blocked, report the concrete failure and leave the work with the lead.
-3. Use the lead’s acknowledgment for the applied state and its report for the outcome. The lead applies the newest instruction it has received and keeps paused work paused until the user authorizes resuming. A parked task is separate from the inbox and resumes with a new lead only after manual resume.
+2. Check the receipt. HTTP 200 means accepted. `delivered: true` means the CLI has accepted the message. Reuse the original `messageId` after a transport failure or when retrying a 429 after space opens. A duplicate returns the current delivery receipt. Report blocked delivery and leave the work with the lead.
+3. Expect operator instructions to reach the next available turn in FIFO order ahead of queued teammate traffic. A batch keeps the latest ordinary automatic report per teammate and retains explicit messages, session questions, review findings and notices. Image requests get a separate turn. The user’s final text answer gets a reserved slot and a turn of its own first. See the [lead inbox contract](../dispatch/reference/api.md#lead-inbox) for batch limits and recovery.
+4. Use the lead’s acknowledgment for the applied state and its report for the outcome. The lead keeps paused work paused until the user authorizes resuming. A parked task resumes with a new lead after manual resume.
 
 ## Direct the user to a web question
 
-When `questionPending` is true, tell the user which session is waiting. Give the board link `<server-url>/dispatch#agent=<encoded-session-id>` and point them to **대화** (Chat). Clicking a browser question notification opens **대화** directly. The user submits the answer in the card.
+When `questionPending` is true, tell the user which session is waiting. Give the board link `<server-url>/dispatch#agent=<encoded-session-id>` and point them to **대화** (Chat). Clicking a browser question notification opens **대화** directly. The user submits the answer in the card. For a final text question, the answer gets the next available turn on its own.
 
 ## Operate a standalone session
 

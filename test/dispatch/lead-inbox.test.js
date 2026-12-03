@@ -60,28 +60,153 @@ function messagePost(hub, pathname) {
   };
 }
 
-test("busy Claude lead accepts burst traffic FIFO and drains one item per completed turn", () => {
-  const { hub, lead, a, b, done, report, inboxCount, messages } = fixture();
+test("batch prioritizes operator FIFO over reports while the lead is working", () => {
+  const { hub, lead, a, b, work, report, done, inboxCount } = fixture();
+  report(a, "earliest report");
+  hub.messageSession(lead.id, "first instruction");
+  report(b, "later report");
+  hub.messageSession(lead.id, "second instruction");
+  assert.equal(hub.publicSession(lead).state, "working");
+  assert.equal(work.length, 0);
+  done();
+  assert.deepEqual(work, [
+    "first instruction\n\nsecond instruction\n\n[a(팀원) 보고]\nearliest report\n\n[b(팀원) 보고]\nlater report",
+  ]);
+  assert.equal(inboxCount(), 0);
+});
+
+test("batch coalesces automatic reports while retaining explicit messages, questions and receipts", () => {
+  const { hub, lead, a, b, work, report, done, inboxCount } = fixture({ limit: 8 });
+  hub.boardNote = () => "\n\n[작업 보드] card";
+  report(a, "superseded report");
+  hub.messageLead(a.id, "explicit one", "one");
+  report(b, "another worker");
+  hub.messageLead(b.id, "worker follow-up", "one");
+  hub.queueSessionQuestion(a, lead, "which target?");
+  hub.messageLead(a.id, "explicit two", "two");
+  report(a, "latest report");
+  done();
+  assert.deepEqual(work, [
+    "[a(팀원) 메시지]\nexplicit one\n\n[b(팀원) 보고]\nanother worker\n\n[b(팀원) 메시지]\nworker follow-up\n\n[a 세션 질문]\nwhich target?\n\n[a(팀원) 메시지]\nexplicit two\n\n[a(팀원) 보고]\nlatest report\n\n[작업 보드] card",
+  ]);
+  assert.equal(inboxCount(), 0);
+  for (const key of ["one", "two"]) {
+    assert.deepEqual(hub.messageLead(a.id, "ignored duplicate", key), { ok: true, delivered: true, duplicate: true });
+  }
+  assert.deepEqual(hub.messageLead(b.id, "ignored duplicate", "one"), { ok: true, delivered: true, duplicate: true });
+  for (const sender of [a, b]) {
+    assert.equal(hub.rt(sender.id).pendingReports.length, 0);
+    assert.ok(hub.rt(sender.id).autoRemove);
+    hub.cancelAutoRemove(sender.id);
+  }
+});
+
+test("a newer automatic report preserves a question addressed to the parent lead", () => {
+  const { hub, lead, a, attach, work, done, inboxCount } = fixture();
+  attach(a);
+  const finish = text => {
+    hub.onClaude(a, { type: "assistant", message: { content: [{ type: "text", text }] } });
+    done(a);
+  };
+  const question = "@lead: 어느 후보를 검증할까요?";
+  hub.send(a.id, "Check the candidate");
+  finish(question);
+  assert.equal(a.questionRecipient?.id, lead.id);
+  hub.send(a.id, "Continue checking");
+  finish("Latest progress");
+  assert.equal(inboxCount(), 2);
+
+  done(lead);
+  assert.equal(work.at(-1), `[a(팀원) 보고]\n${question}\n\n[a(팀원) 보고]\nLatest progress`);
+  assert.equal(inboxCount(), 0);
+  hub.cancelAutoRemove(a.id);
+});
+
+test("batch bounds aggregate text and leaves whole overflow entries queued", () => {
+  const { hub, lead, a, work, done, inboxCount } = fixture({ limit: 20 });
+  hub.boardNote = () => "\n\n[작업 보드] " + "b".repeat(40_000);
+  for (let i = 0; i < 3; i++) {
+    hub.messageSession(lead.id, ("instruction-" + i + "-").padEnd(12_000, "x"), { messageId: "instruction-" + i });
+  }
+  hub.queueLeadReport(a, "[a(팀원) 보고]\nreport body");
+  done();
+  assert.deepEqual(work[0].split("\n\n").map(text => [text.slice(0, 14), text.length]), [
+    ["instruction-0-", 12_000], ["instruction-1-", 12_000],
+  ]);
+  assert.equal(inboxCount(), 2);
+  assert.equal(hub.messageSession(lead.id, "ignored", { messageId: "instruction-2" }).delivered, false);
+  done();
+  assert.match(work[1], /^instruction-2-[x]+\n\n\[a\(팀원\) 보고\]\nreport body\n\n\[작업 보드\]/);
+  assert.ok(work[1].length <= 32_000);
+  assert.match(work[1], /…$/);
+  assert.equal(inboxCount(), 0);
+});
+
+test("batch failure preserves all queued receipts and long-run delivery effects until successful retry", () => {
+  const { hub, lead, a, b, proc, done, inboxCount, work } = fixture({ limit: 8 });
+  a.longRun = { told: false };
+  hub.queueLeadReport(a, "[a(팀원) 보고]\nlength warning", { tellsLong: true });
+  hub.messageLead(b.id, "explicit", "one");
+  hub.messageSession(lead.id, "instruction", { messageId: "operator" });
+  const write = proc.stdin.write;
+  let complete;
+  proc.stdin.write = (_line, callback) => { complete = callback; };
+  done();
+  complete(new Error("broken pipe"));
+  assert.equal(inboxCount(), 3);
+  assert.equal(a.longRun.told, false);
+  assert.equal(hub.rt(a.id).autoRemove, undefined);
+  assert.equal(hub.messageLead(b.id, "ignored", "one").delivered, false);
+  assert.equal(hub.messageSession(lead.id, "ignored", { messageId: "operator" }).delivered, false);
+  proc.stdin.write = write;
+  hub.messageSession(lead.id, "resume");
+  assert.deepEqual(work, ["instruction\n\nresume\n\n[a(팀원) 보고]\nlength warning\n\n[b(팀원) 메시지]\nexplicit"]);
+  assert.equal(inboxCount(), 0);
+  assert.equal(a.longRun.told, true);
+  assert.ok(hub.rt(a.id).autoRemove);
+  assert.equal(hub.messageLead(b.id, "ignored", "one").delivered, true);
+  assert.equal(hub.messageSession(lead.id, "ignored", { messageId: "operator" }).delivered, true);
+});
+
+test("batch preserves image requests as independent operator turns ahead of reports", () => {
+  const { hub, lead, a, report, done, inboxCount, work } = fixture();
+  const images = [{ mediaType: "image/png", data: "aW1hZ2U=" }];
+  report(a, "older report");
+  hub.messageSession(lead.id, "before image");
+  hub.messageSession(lead.id, "image description", { images, messageId: "image" });
+  hub.messageSession(lead.id, "after image");
+  done();
+  assert.deepEqual(work, ["before image"]);
+  assert.equal(inboxCount(), 3);
+  done();
+  assert.deepEqual(work[1], [
+    { type: "image", source: { type: "base64", media_type: "image/png", data: images[0].data } },
+    { type: "text", text: "image description" },
+  ]);
+  assert.equal(hub.messageSession(lead.id, "ignored duplicate", { messageId: "image" }).delivered, true);
+  assert.doesNotMatch(JSON.stringify(hub.transcript(lead.id)), /aW1hZ2U=/);
+  done();
+  assert.equal(work[2], "after image\n\n[a(팀원) 보고]\nolder report");
+  assert.equal(inboxCount(), 0);
+});
+
+test("busy Claude lead accepts burst traffic FIFO and drains the burst in one turn", () => {
+  const { hub, lead, a, b, done, report, inboxCount, work } = fixture();
   hub.messageLead(a.id, "first", "one");
   report(b, "second");
   hub.messageLead(a.id, "third", "three");
   assert.equal(inboxCount(), 3);
-  assert.deepEqual(messages(), []);
+  assert.deepEqual(work, []);
   assert.deepEqual(hub.transcript(lead.id), []);
-  for (const [index, text] of ["first", "second", "third"].entries()) {
-    done();
-    assert.equal(inboxCount(), 2 - index);
-    assert.equal(messages().at(-1), text);
-    assert.equal(messages().length, index + 1);
-  }
   done();
-  assert.deepEqual(messages(), ["first", "second", "third"]);
-  assert.equal(hub.transcript(lead.id).filter(e => e.kind === "user").length, 3);
+  assert.equal(inboxCount(), 0);
+  assert.deepEqual(work, ["[a(팀원) 메시지]\nfirst\n\n[b(팀원) 보고]\nsecond\n\n[a(팀원) 메시지]\nthird"]);
+  assert.equal(hub.transcript(lead.id).filter(e => e.kind === "user").length, 1);
 });
 
 test("Codex and Gemini wait for the old process to close before starting the next queued turn", () => {
   for (const provider of ["openai", "gemini"]) {
-    const { hub, lead, a, b, proc, report, inboxCount, messages } = fixture({ provider });
+    const { hub, lead, a, b, proc, report, inboxCount, work } = fixture({ provider });
     if (provider === "gemini") {
       hub.spawnCli = () => proc;
       hub.startGemini(lead, "lead turn");
@@ -98,15 +223,15 @@ test("Codex and Gemini wait for the old process to close before starting the nex
     }
     assert.equal(lead.status, "idle", provider);
     assert.equal(inboxCount(), 2, provider);
-    assert.deepEqual(messages(), [], provider);
+    assert.deepEqual(work, [], provider);
     proc.emit("close", 0);
-    assert.deepEqual(messages(), ["first"], provider);
-    assert.equal(inboxCount(), 1, provider);
+    assert.deepEqual(work, ["[a(팀원) 보고]\nfirst\n\n[b(팀원) 보고]\nsecond"], provider);
+    assert.equal(inboxCount(), 0, provider);
   }
 });
 
 test("full requests are explicit, sender reports stay pending in cross-sender order, and retries are idempotent", () => {
-  const { hub, store, lead, a, b, done, report, inboxCount, messages } = fixture({ limit: 1 });
+  const { hub, store, lead, a, b, done, report, inboxCount, work } = fixture({ limit: 1 });
   assert.deepEqual(hub.messageLead(a.id, "same text", "one"), { ok: true, delivered: false });
   assert.deepEqual(hub.messageLead(a.id, "same text", "one"), { ok: true, delivered: false, duplicate: true });
   assert.throws(() => hub.messageLead(a.id, "same text", "two"), e => e.status === 429 && e.code === "lead_inbox_full" && e.waiting === 1 && e.limit === 1);
@@ -116,14 +241,14 @@ test("full requests are explicit, sender reports stay pending in cross-sender or
   assert.equal(hub.rt(b.id).pendingReports.length, 1);
   assert.equal(hub.autoRemoveBlocked(b), "report");
   assert.doesNotMatch(JSON.stringify({ state: store.data, session: hub.publicSession(lead) }), /private-pending|same text/);
-  for (let index = 0; index < 3; index++) done();
-  assert.deepEqual(messages(), ["same text", "private-pending report B", "private-pending report A"]);
+  done();
+  assert.deepEqual(work, ["[a(팀원) 메시지]\nsame text\n\n[b(팀원) 보고]\nprivate-pending report B\n\n[a(팀원) 보고]\nprivate-pending report A"]);
   assert.equal(hub.rt(b.id).pendingReports.length, 0);
   assert.equal(inboxCount(), 0);
   assert.deepEqual(hub.messageLead(a.id, "same text", "one"), { ok: true, delivered: true, duplicate: true });
   assert.deepEqual(hub.messageLead(a.id, "same text", "two"), { ok: true, delivered: false });
   done();
-  assert.deepEqual(messages(), ["same text", "private-pending report B", "private-pending report A", "same text"]);
+  assert.equal(work[1], "[a(팀원) 메시지]\nsame text");
 });
 
 test("a team hold, Claude quota, and provider guard prevent draining until the hold clears", () => {
@@ -179,23 +304,27 @@ test("a new report wakes an idle lead only once after restarting without inbox s
   restarted.cancelAutoRemove(a.id);
 });
 
-test("a cancel or an errored turn holds the inbox until a new user instruction resumes FIFO", () => {
+test("a cancel or an errored turn holds the inbox until a new user instruction resumes delivery", () => {
   for (const outcome of ["cancel", "error"]) {
-    const { hub, lead, a, done, inboxCount, messages } = fixture({ limit: outcome === "error" ? 1 : 4 });
+    const { hub, lead, a, done, inboxCount, work } = fixture({ limit: outcome === "error" ? 1 : 4 });
     hub.messageLead(a.id, outcome);
     if (outcome === "cancel") hub.interrupt(lead.id);
     else hub.onClaude(lead, { type: "result", is_error: true, result: "failed" });
     hub.checkTeams();
     assert.equal(inboxCount(), 1);
-    assert.deepEqual(messages(), []);
+    assert.deepEqual(work, []);
     if (outcome === "error") {
       assert.throws(() => hub.messageSession(lead.id, "continue"), { status: 429, code: "lead_inbox_full" });
+      assert.deepEqual(work, ["[a(팀원) 메시지]\nerror"]);
+      hub.messageSession(lead.id, "continue");
+      done();
+      assert.equal(work[1], "continue");
+    } else {
+      hub.messageSession(lead.id, "continue");
+      done();
+      assert.deepEqual(work, ["continue\n\n[a(팀원) 메시지]\ncancel"]);
     }
-    hub.messageSession(lead.id, "continue");
-    if (outcome === "cancel") done();
-    assert.deepEqual(messages(), [outcome]);
-    done();
-    assert.deepEqual(messages(), [outcome, undefined]);
+    assert.equal(inboxCount(), 0);
   }
 });
 
@@ -216,7 +345,7 @@ test("a queued report follows a reparent, including after its old lead is killed
 });
 
 test("a card handoff drains the moved teammates' pending reports in order with the transferred board", async () => {
-  const { hub, lead, a, b, add, report, done, inboxCount, work } = fixture();
+  const { hub, lead, a, b, add, report, inboxCount, work } = fixture();
   const next = add("next");
   next.status = "idle";
   hub.boardNote = Hub.prototype.boardNote;
@@ -226,22 +355,16 @@ test("a card handoff drains the moved teammates' pending reports in order with t
 
   hub.handoffTask(card.id, { fromLead: lead.id, toLead: next.id, sessionIds: [a.id, b.id] });
   assert.equal(inboxCount(lead), 0);
-  assert.equal(inboxCount(next), 1);
   assert.equal(work.length, 1);
-  assert.match(work[0], /\nfirst\n/);
+  assert.match(work[0], /\nfirst\n[\s\S]*\nsecond\n/);
   assert.ok(work[0].includes(card.id));
-  done(next);
-  assert.equal(work.length, 2);
-  assert.match(work[1], /\nsecond\n/);
-  assert.ok(work[1].includes(card.id));
-  done(next);
   assert.equal(inboxCount(next), 0);
   for (const session of [a, b]) assert.equal(hub.rt(session.id).pendingReports.length, 0);
-  assert.equal(hub.transcript(next.id).filter(e => e.kind === "user").length, 2);
+  assert.equal(hub.transcript(next.id).filter(e => e.kind === "user").length, 1);
 });
 
 test("handoff replaces only a queued finding confirmed resolved on a previous candidate", async () => {
-  const { hub, lead, a, b, add, report, done, work } = fixture({ limit: 7 });
+  const { hub, lead, a, b, add, report, work } = fixture({ limit: 7 });
   const next = add("next");
   next.status = "idle";
   a.role = b.role = "review";
@@ -265,15 +388,13 @@ test("handoff replaces only a queued finding confirmed resolved on a previous ca
   assert.equal(card.lead, lead.id);
   hub.handoffTask(card.id, { ...handoff, resolvedReviewCommits: [oldCommit] });
   assert.equal(work.length, 1);
-  assert.doesNotMatch(work[0], /Reopen the previous candidate|set_task/);
+  assert.doesNotMatch(work[0], /Reopen the previous candidate|Progress note|Finding with two matching cards|Finding after one of two cards advanced/);
   assert.match(work[0], /aaaaaaa.*해결/);
   assert.deepEqual([card.commit, card.stage], [currentCommit, "merge"]);
-  for (const expected of ["Progress note", "Finding with two matching cards", "Finding after one of two cards advanced", "Current candidate finding", "Unattributed finding", "Explicit report"]) {
-    done(next);
-    assert.ok(work.at(-1).includes(expected), expected);
+  for (const expected of ["Current candidate finding", "Unattributed finding", "Explicit report"]) {
+    assert.ok(work[0].includes(expected), expected);
   }
-  done(next);
-  assert.equal(hub.transcript(next.id).filter(e => e.kind === "user").length, 7);
+  assert.equal(hub.transcript(next.id).filter(e => e.kind === "user").length, 1);
   assert.deepEqual(hub.messageLead(a.id, "Explicit report", "report-1"), { ok: true, delivered: true, duplicate: true });
 });
 
@@ -282,7 +403,7 @@ for (const [name, abbreviated] of [
   ["a finding recorded with only a short SHA and resolved by full SHA", true],
 ]) {
   test(`handoff resolves ${name}`, async () => {
-    const { hub, lead, a, add, report, done, work } = fixture();
+    const { hub, lead, a, add, report, work } = fixture();
     const next = add("next");
     next.status = "idle";
     a.role = "review";
@@ -303,13 +424,10 @@ for (const [name, abbreviated] of [
       fromLead: lead.id, toLead: next.id, sessionIds: [a.id], resolvedReviewCommits: [previousCommit],
     });
     assert.equal(work.length, 1);
-    assert.doesNotMatch(work[0], /Previous finding|set_task/);
+    assert.doesNotMatch(work[0], /Previous finding/);
     assert.ok(work[0].includes(previousCommit));
     assert.match(work[0], /해결/);
-    done(next);
-    assert.match(work[1], /Current finding[\s\S]*set_task/);
-    done(next);
-    assert.equal(work.length, 2);
+    assert.match(work[0], /Current finding[\s\S]*set_task/);
     assert.deepEqual([card.commit, card.stage], [currentCommit, "merge"]);
   });
 }
@@ -352,7 +470,7 @@ for (const [name, heading, resolvedLength, old = "a".repeat(40), extraUnscoped =
   ],
 ]) {
   test(`handoff recognizes ${name}`, async () => {
-    const { hub, lead, a, add, report, done, work } = fixture();
+    const { hub, lead, a, add, report, work } = fixture();
     const next = add("next");
     next.status = "idle";
     a.role = "review";
@@ -363,7 +481,10 @@ for (const [name, heading, resolvedLength, old = "a".repeat(40), extraUnscoped =
       `${heading(old)} in another report\nHeading with trailing prose`,
       ...extraUnscoped.map(format => format(old)),
     ];
-    for (const text of unscoped) report(a, text);
+    for (const text of unscoped) {
+      report(a, text);
+      assert.equal(hub.rt(a.id).pendingReports.at(-1).review, undefined);
+    }
     await hub.setTask(lead.id, { id: card.id, commit: "b".repeat(40), stage: "merge" });
 
     hub.handoffTask(card.id, { fromLead: lead.id, toLead: next.id, sessionIds: [a.id], resolvedReviewCommits: [old.slice(0, resolvedLength)] });
@@ -371,17 +492,13 @@ for (const [name, heading, resolvedLength, old = "a".repeat(40), extraUnscoped =
     assert.doesNotMatch(work[0], /Previous finding/);
     assert.ok(work[0].includes(old));
     assert.match(work[0], /해결/);
-    for (const text of unscoped) {
-      done(next);
-      assert.ok(work.at(-1).endsWith(text), text);
-    }
-    done(next);
-    assert.equal(work.length, unscoped.length + 1);
+    assert.ok(work[0].endsWith(unscoped.at(-1)));
+    for (const text of unscoped.slice(0, -1)) assert.ok(!work[0].includes(text), text);
   });
 }
 
 test("handoff preserves both findings when an abbreviated resolution SHA matches two candidates", async () => {
-  const { hub, lead, a, add, report, done, work } = fixture();
+  const { hub, lead, a, add, report, work } = fixture();
   const next = add("next");
   next.status = "idle";
   a.role = "review";
@@ -395,15 +512,12 @@ test("handoff preserves both findings when an abbreviated resolution SHA matches
   await hub.setTask(lead.id, { id: card.id, commit: "c".repeat(40), stage: "merge" });
 
   hub.handoffTask(card.id, { fromLead: lead.id, toLead: next.id, sessionIds: [a.id], resolvedReviewCommits: [prefix] });
-  assert.match(work[0], /First finding/);
-  done(next);
-  assert.match(work[1], /Second finding/);
-  done(next);
-  assert.equal(work.length, 2);
+  assert.match(work[0], /First finding[\s\S]*Second finding/);
+  assert.equal(work.length, 1);
 });
 
 test("handoff keeps ambiguous short findings when a full SHA resolves only one candidate", async () => {
-  const { hub, lead, a, add, report, done, work } = fixture();
+  const { hub, lead, a, add, report, work } = fixture();
   const next = add("next");
   next.status = "idle";
   a.role = "review";
@@ -421,17 +535,12 @@ test("handoff keeps ambiguous short findings when a full SHA resolves only one c
   hub.handoffTask(card.id, {
     fromLead: lead.id, toLead: next.id, sessionIds: [a.id], resolvedReviewCommits: [resolved],
   });
-  assert.match(work[0], /Ambiguous finding/);
-  done(next);
-  assert.match(work[1], /해결/);
-  assert.doesNotMatch(work[1], /Resolved finding/);
-  done(next);
-  assert.match(work[2], /Unresolved finding/);
-  done(next);
-  assert.equal(work.length, 3);
+  assert.match(work[0], /Ambiguous finding[\s\S]*해결[\s\S]*Unresolved finding/);
+  assert.doesNotMatch(work[0], /Resolved finding/);
+  assert.equal(work.length, 1);
 });
 
-test("accepted explicit messages follow a reparent ahead of newer items even when the new inbox is full", () => {
+test("accepted explicit messages follow a reparent with newer items even when the new inbox is full", () => {
   const { hub, lead, a, b, add, attach, done, report, inboxCount, work } = fixture({ limit: 2 });
   const next = add("next");
   attach(next);
@@ -448,15 +557,55 @@ test("accepted explicit messages follow a reparent ahead of newer items even whe
   assert.throws(() => hub.messageLead(a.id, "same", "second"), { status: 429, code: "lead_inbox_full" });
   done(lead);
   assert.deepEqual(work, []);
-  for (const text of [/\nsame$/, /\nreport between$/, /^new lead instruction$/, /\nnew lead report$/]) {
-    done(next);
-    assert.match(work.at(-1), text);
-  }
+  done(next);
+  assert.deepEqual(work, [
+    "new lead instruction\n\n[a(팀원) 메시지]\nsame\n\n[a(팀원) 보고]\nreport between\n\n[b(팀원) 보고]\nnew lead report",
+  ]);
   assert.equal(hub.rt(a.id).pendingReports.length, 0);
   hub.messageLead(a.id, "same", "second");
   done(next);
   assert.match(work.at(-1), /\nsame$/);
-  assert.equal(hub.transcript(next.id).filter(e => e.kind === "user").length, 5);
+  assert.equal(hub.transcript(next.id).filter(e => e.kind === "user").length, 2);
+});
+
+test("a report acknowledged after teammate replacement is removed from the successor queue", () => {
+  const { hub, lead, a, store, proc, work, done, report, inboxCount } = fixture();
+  const reportText = "Final progress before replacement";
+  const explicitText = "Explicit message before replacement";
+  report(a, reportText);
+  hub.messageLead(a.id, explicitText, "before-replacement");
+  let acknowledge;
+  const write = proc.stdin.write;
+  proc.stdin.write = (line, callback) => {
+    write(line);
+    acknowledge = callback;
+  };
+  done(lead);
+  assert.equal(typeof acknowledge, "function");
+  assert.equal(inboxCount(), 2);
+
+  store.data.settings.team.handoffMTokens = 2;
+  a.usage.input = 2_000_000;
+  a.longRun = { told: true };
+  hub.send(a.id, "Continue after handoff");
+  const successor = hub.sessions.find(s => s.rotatedFrom?.id === a.id);
+  assert.ok(successor);
+  assert.deepEqual(hub.messageLead(successor.id, explicitText, "before-replacement"), { ok: true, delivered: false, duplicate: true });
+  done(successor);
+  assert.equal(hub.autoRemoveBlocked(successor), "report");
+
+  acknowledge();
+  const pending = inboxCount();
+  const cleanupArmed = Boolean(hub.rt(successor.id).autoRemove);
+  proc.stdin.write = write;
+  done(lead);
+
+  assert.equal(work.filter(text => text.includes(reportText)).length, 1);
+  assert.equal(work.filter(text => text.includes(explicitText)).length, 1);
+  assert.equal(pending, 0);
+  assert.equal(cleanupArmed, true);
+  assert.deepEqual(hub.messageLead(successor.id, explicitText, "before-replacement"), { ok: true, delivered: true, duplicate: true });
+  hub.cancelAutoRemove(successor.id);
 });
 
 test("if sending fails before dispatch, the head stays queued and the retry only appends once", () => {
@@ -502,10 +651,10 @@ test("a failed CLI launch keeps reports pending and only records delivery after 
     hub.messageSession(lead.id, "resume");
     assert.equal(inboxCount(), 2, failure);
     retry.stdout.write(JSON.stringify({ event: "result", result: { status: "OK" } }) + "\n");
-    assert.equal(inboxCount(), 1, failure);
+    assert.equal(inboxCount(), 0, failure);
     assert.equal(hub.rt(a.id).pendingReports.length, 0, failure);
     assert.ok(hub.rt(a.id).autoRemove, failure);
-    assert.match(hub.transcript(lead.id).filter(e => e.kind === "user")[0].text, /keep this report$/);
+    assert.match(hub.transcript(lead.id).filter(e => e.kind === "user")[0].text, /^resume[\s\S]*keep this report$/);
     hub.cancelAutoRemove(a.id);
   }
 });
@@ -556,10 +705,10 @@ for (const provider of ["claude", "gemini"]) {
     assertPending(2);
     retry.emit(claude ? { type: "assistant", message: { content: [{ type: "text", text: "Ready" }] } }
       : { event: "step_update", step_update: { step_type: "agent_response", text_delta: "Ready" } });
-    assert.equal(inboxCount(), 1);
+    assert.equal(inboxCount(), 0);
     assert.equal(hub.rt(a.id).pendingReports.length, 0);
     assert.ok(hub.rt(a.id).autoRemove);
-    assert.match(hub.transcript(lead.id).find(e => e.kind === "user").text, /keep this report$/);
+    assert.match(hub.transcript(lead.id).find(e => e.kind === "user").text, /^resume[\s\S]*keep this report$/);
     hub.cancelAutoRemove(a.id);
   });
 }
@@ -606,23 +755,20 @@ test("Codex keeps a rotated handoff and pending report until turn/start is accep
   hub.messageSession(lead.id, "resume");
   retry.ready();
   assert.equal(retry.requests[2].method, "thread/resume");
-  assert.match(retry.prompt(), /^\[역할\][\s\S]*old handoff summary[\s\S]*codex pending$/);
+  assert.match(retry.prompt(), /^\[역할\][\s\S]*old handoff summary[\s\S]*resume[\s\S]*codex pending[\s\S]*later$/);
   assert.equal(inboxCount(), 3);
   retry.proc.stdout.write(JSON.stringify({ id: 3, result: { turn: { id: "turn" } } }) + "\n");
-  assert.equal(inboxCount(), 2);
-  assert.equal(hub.rt(newer.id).pendingReports.length, 1);
+  assert.equal(inboxCount(), 0);
+  assert.equal(hub.rt(newer.id).pendingReports.length, 0);
   const user = hub.transcript(lead.id).filter(e => e.kind === "user");
   assert.equal(user.length, 1);
-  assert.match(user[0].text, /codex pending$/);
+  assert.match(user[0].text, /resume[\s\S]*codex pending[\s\S]*later$/);
 
-  const next = start();
   retry.proc.stdout.write(JSON.stringify({
     method: "turn/completed", params: { threadId: "thread", turn: { id: "turn", status: "completed" } },
   }) + "\n");
   retry.proc.emit("close", 0);
-  next.ready();
-  assert.match(next.prompt(), /later$/);
-  assert.doesNotMatch(next.prompt(), /old handoff summary/);
+  assert.equal(hub.transcript(lead.id).filter(e => e.kind === "user").length, 1);
   assert.equal(lead.rotations, 1);
   hub.cancelAutoRemove(a.id);
 });
@@ -673,11 +819,8 @@ test("lead replacement moves the queue with its teammates and board tasks, and r
   assert.deepEqual(hub.messageLead(a.id, "first", "one"), { ok: true, delivered: false, duplicate: true });
   assert.deepEqual(hub.messageSession(successor.id, "user instruction", { messageId: "user-1" }), { ok: true, delivered: false, duplicate: true });
   done(successor);
-  done(successor);
-  done(successor);
-  assert.match(work[1], /\nfirst$/);
-  assert.equal(work[2], "user instruction");
-  assert.match(work[3], /\nsecond$/);
+  assert.equal(work.length, 2);
+  assert.equal(work[1], "user instruction\n\n[a(팀원) 메시지]\nfirst\n\n[b(팀원) 보고]\nsecond");
   assert.equal(inboxCount(successor), 0);
 });
 
@@ -696,7 +839,7 @@ test("the HTTP route returns structured backpressure with no payload, and retrie
   assert.deepEqual(await post({ text: "keep at sender", messageId: "two" }), { status: 200, body: { ok: true, delivered: false, duplicate: true } });
 });
 
-test("busy lead HTTP user requests share report FIFO and backpressure while guards hold delivery", async () => {
+test("busy lead HTTP user requests share backpressure while guards hold delivery", async () => {
   const { hub, lead, a, done, report, inboxCount, work } = fixture({ limit: 3 });
   const post = messagePost(hub, `/api/sessions/${lead.id}/message`);
   const postUser = messageId => post({ text: "same instruction", messageId });
@@ -716,16 +859,13 @@ test("busy lead HTTP user requests share report FIFO and backpressure while guar
   assert.deepEqual(work, []);
   hub.pausedFor = () => false;
   hub.checkTeams();
-  assert.deepEqual(work, ["same instruction"]);
+  assert.deepEqual(work, ["same instruction\n\nsame instruction\n\n[a(팀원) 보고]\nteammate report"]);
   assert.deepEqual(await postUser("user-3"), accepted);
   assert.deepEqual(await postUser("user-1"), { status: 200, body: { ok: true, delivered: true, duplicate: true } });
   done();
-  assert.match(work.at(-1), /\nteammate report$/);
-  done();
-  done();
   assert.equal(inboxCount(), 0);
-  assert.deepEqual(work.filter(text => text === "same instruction"), Array(3).fill("same instruction"));
-  assert.equal(hub.transcript(lead.id).filter(e => e.kind === "user").length, 4);
+  assert.equal(work[1], "same instruction");
+  assert.equal(hub.transcript(lead.id).filter(e => e.kind === "user").length, 2);
 
   const worker = fixture({ provider: "openai" });
   worker.attach(worker.a);
@@ -756,12 +896,7 @@ test("waiting-teammate delivers operator instructions FIFO before older reports 
   assert.deepEqual(work, []);
   perms.clear();
   hub.checkTeams();
-  assert.deepEqual(work, ["first instruction"]);
-  hub.touch(b, { status: "idle" });
-  done();
-  assert.deepEqual(work, ["first instruction", "second instruction"]);
-  done();
-  assert.match(work[2], /older report$/);
+  assert.deepEqual(work, ["first instruction\n\nsecond instruction\n\n[a(팀원) 보고]\nolder report"]);
   assert.equal(inboxCount(), 0);
 });
 
