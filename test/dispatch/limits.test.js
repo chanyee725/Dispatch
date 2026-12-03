@@ -12,6 +12,49 @@ async function tmpFile(t) {
 }
 const claude = (five, updatedAt) => ({ five, seven: 0.1, fiveReset: 1e13, sevenReset: 1e13, updatedAt });
 
+test("Claude usage polling shares a lease, keeps newer session values and retries failed reads", async t => {
+  const file = await tmpFile(t);
+  const a = new SharedLimits(file), b = new SharedLimits(file);
+  let clock = Date.now();
+  const now = () => clock;
+  let reads = 0;
+  let release;
+  let started;
+  const waiting = new Promise(resolve => { started = resolve; });
+  const read = () => {
+    reads++;
+    started();
+    return new Promise(resolve => { release = resolve; });
+  };
+  const poll = a.pollClaude(read, now);
+  await waiting;
+  await b.pollClaude(read, now);
+  assert.equal(reads, 1);
+  clock += 100;
+  await b.observeClaude({ five: { utilization: 0.95, resetsAt: 2_000_000_000 } });
+  release({
+    five: { utilization: 0.1, resetsAt: 1_900_000_000 },
+    seven: { utilization: 0.2, resetsAt: 1_900_000_000 },
+  });
+  await poll;
+  assert.equal(a.claude.five, 0.95);
+  assert.equal(a.claude.fiveReset, 2_000_000_000_000);
+  assert.equal(a.claude.seven, 0.2);
+  assert.ok(a.claude.fiveObservedAt > a.claude.sevenObservedAt);
+  const fail = async () => { reads++; throw new Error("fixture failure"); };
+  clock += 299_999;
+  await b.pollClaude(fail, now);
+  assert.equal(reads, 1);
+  clock++;
+  await b.pollClaude(fail, now);
+  await a.pollClaude(fail, now);
+  assert.equal(reads, 2);
+  clock += 10_000;
+  await a.pollClaude(fail, now);
+  assert.equal(reads, 3);
+  assert.equal(a.claude.five, 0.95);
+});
+
 test("mergeLimits: the Claude section with the newer updatedAt wins", () => {
   const a = { claude: claude(0.5, 200) };
   const b = { claude: claude(0.2, 100) };

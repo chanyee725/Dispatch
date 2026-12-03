@@ -1,8 +1,44 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { accountUsage, cachedCodexUsage, codexAccountUsage } from "../../server/dispatch/account-usage.js";
+import { accountUsage, cachedCodexUsage, codexAccountUsage, readClaudeUsage, supportsClaudeUsage } from "../../server/dispatch/account-usage.js";
 import { geminiUsageResult, resetGeminiUsageCache } from "../../server/dispatch/limits.js";
 import { fakeCliBin, fakeSpawner } from "../fixtures/fake-cli/index.mjs";
+
+test("Claude /usage reads only verified subscription meters from a zero-token command", async () => {
+  const resets_at = "2030-01-02T00:00:00Z";
+  const fable = { model: { display_name: "Claude Fable" } };
+  const limits = [
+    { kind: "session", percent: 0, resets_at },
+    { kind: "weekly_all", percent: 55, resets_at },
+    { kind: "weekly_scoped", percent: 20, resets_at, scope: { model: { display_name: "Claude Sonnet" } } },
+    { kind: "weekly_scoped", percent: 31, resets_at, scope: fable },
+    { kind: "weekly_all", percent: -1, resets_at },
+    { kind: "session", percent: 85, resets_at, scope: { surface: { display_name: "Other" } } },
+  ];
+  const result = { type: "result", subtype: "success", is_error: false, total_cost_usd: 0,
+    usage: { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 } };
+  const read = (end = result) => readClaudeUsage(async (bin, args, opts) => {
+    assert.equal(bin, "claude");
+    assert.deepEqual(args.slice(-2), ["--", "/usage"]);
+    for (const flag of ["--no-session-persistence", "--strict-mcp-config", "--max-turns"]) assert.ok(args.includes(flag));
+    assert.ok(opts.timeout > 0);
+    return { stdout: [JSON.stringify({ type: "assistant", usage_report: { rate_limits: { limits } } }), JSON.stringify(end)].join("\n") };
+  });
+  const resetsAt = Date.parse(resets_at) / 1_000;
+  assert.deepEqual(await read(), {
+    five: { utilization: 0, resetsAt }, seven: { utilization: 0.55, resetsAt }, fable: { utilization: 0.31, resetsAt },
+  });
+  assert.deepEqual(await read({ ...result, usage: { ...result.usage, cache_creation_input_tokens: 1 } }), {});
+  assert.deepEqual(await read({ ...result, is_error: true }), {});
+});
+
+test("Claude background usage requires a connected subscription with a verified CLI version", () => {
+  const provider = { connected: true, method: "구독 계정 (claude.ai)", cli: "2.1.335 (Claude Code)" };
+  assert.equal(supportsClaudeUsage(provider), true);
+  assert.equal(supportsClaudeUsage({ ...provider, cli: "2.1.334 (Claude Code)" }), false);
+  assert.equal(supportsClaudeUsage({ ...provider, method: "API 키 / Console" }), false);
+  assert.equal(supportsClaudeUsage({ ...provider, connected: false }), false);
+});
 
 test("Codex reads only the signed-in account bucket and distinguishes partial, unavailable and failed reads", async t => {
   const read = async payload => {
