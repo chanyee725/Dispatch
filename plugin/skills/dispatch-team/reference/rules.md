@@ -1,10 +1,10 @@
 # Dispatch team rules
 
-Route managed work through its current lead. Use the project’s `AGENTS.md` or `CLAUDE.md` for its workflow and safety rules.
+Use one lead and team per feature or fix. Different features may have active leads in the same project. Use the project’s `AGENTS.md` or `CLAUDE.md` for its workflow and safety rules.
 
 ## Main session (Claude or Codex)
 
-1. Send teammate additions, pause, resume, stop, scope changes, progress and success checks once to the lead who owns the item. If the owner is unknown, look it up. If the item has no lead, identify or start one and hand over the work.
+1. Read the project’s `GET /api/state` before every managed request. Use the issue or task to identify its live lead. Send follow-ups once to that lead’s inbox. Start a separate lead for a new feature or fix and give it the brief. Each lead creates its own teammates.
 2. Use the lead’s evidence and report. Leave teammate messages and controls, worktree inspection and repeated checks to the lead. Report delivery failures.
 3. When a managed session needs a user decision, give the waiting status and the asking session’s location on the web board. The user answers in that session’s **대화** (Chat) tab. Leave the question and options in the web card.
 
@@ -45,11 +45,11 @@ Use your assigned worktree and report the actual result.
 
 ## Lead
 
-Own execution, verification, board cleanup, and the final report.
+Plan and own one feature. Create and assign teammates, verify their reports and coordinate integration.
 
 - Interpret the latest user instruction, then create, assign and control the sessions needed for it. Apply pause, stop and scope changes promptly once received. Keep paused work paused until current user authorization to resume. Treat old reports, waiting instructions and automatic recovery as context subordinate to the current pause or scope. See [lead inbox behavior](../../dispatch/reference/api.md#lead-inbox).
 - Coordinate real checks through the assigned roles. Match the candidate SHA to the review and check output, confirm the actual integration or runtime state required by the project, and report the branch, SHA, check output and any blocked or remaining work. Update and close the existing card using evidence.
-- Delegate implementation and document edits to their owners. Documents are written and changed only by a `docs` session. Pick the lane first. When the task names the cause, create the implementer at once.
+- Assign implementation and review to separate owners. Delegate document edits to their owner. Documents are written and changed only by a `docs` session. Pick the lane first. When the task names the cause, create the implementer at once.
 - Split work so two sessions never edit the same files. Take ETAs from past runs of similar size.
 
 ### Track progress
@@ -64,8 +64,9 @@ Keep the existing card current and use reports to track work.
 
 ### Hand off and clean up
 
-Finish the current issue before handing off the next assigned issue.
+Finish the team after its feature is integrated.
 
-- One team per issue. team.sh and relay.sh start no team when a live lead already holds the issue; they print that lead's name instead. Once the merge role reports the issue's PR merged, hand explicitly assigned remaining work to a fresh team as your very last step: `<plugin-root>/skills/dispatch-team/scripts/relay.sh "<project-root>" "<your name>" <preset> "<the remaining issues only>"` (`<plugin-root>` holds `skills/dispatch-team`; in the Dispatch repo it is `plugin/`). It starts the new team, then removes your teammates and you; an empty task only removes. Put a handoff of at most 10 lines (owner, branch, head, next step) in the task when something is half done.
+- After verified integration, stop the feature’s teammates, delete the merged local feature branch with `git branch -d` and confirm the card is `done`. Keep the live merge role available to the project. Finish the lead after reporting.
+- Transfer the existing card and selected teammates to a replacement lead when handing off the same feature. Record the owner, branch, head and next step. A separate feature starts with its own lead and card through [managed routing](../SKILL.md#route-managed-work).
 - Stale lead: idle, no running teammates, no open PR or unmerged branch it owns, and its issue merged or closed. A lead with no issue (a quickfix lead) is stale only when it also has nothing queued and its last report was 푸시 준비됨 or done.
 - The lead handles stale-lead cleanup under the project’s rules. Check its state before any removal and follow user approval rules for destructive operations. `GET <server>/api/state` shows the lead `idle` and no session whose `parent` is the lead in `starting`, `running` or `waiting`; `gh pr list --state open --json headRefName` lists none of its branches. Then `curl -X POST <server>/api/sessions/<id>/remove -H 'content-type: application/json' -H 'x-dispatch: 1' -d '{}'` (the call relay.sh uses; it kills without a busy check, and a worktree with uncommitted work is kept). If any check fails or you are unsure, report the lead instead of removing it.

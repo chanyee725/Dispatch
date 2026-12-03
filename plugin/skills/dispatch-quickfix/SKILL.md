@@ -5,7 +5,7 @@ description: Land a 1–3 file change fast in Dispatch's quickfix lane — one s
 
 # Dispatch quickfix
 
-For managed work, send the change once to the owning lead. The lead assigns one worker to the quickfix and coordinates the checks and integration. Apply the [team rules](../dispatch-team/reference/rules.md) to a managed quickfix. The lane uses the PR as its record and skips a separate issue, plan gate and web-guidance lookup.
+For a managed quickfix, read `GET /api/state` first and follow [dispatch-team](../dispatch-team/SKILL.md#route-managed-work). Start a lead for the fix unless a live lead already owns that same fix. The lead assigns one worker to the quickfix and coordinates the checks and integration. Apply the [team rules](../dispatch-team/reference/rules.md) to a managed quickfix. The lane uses the PR as its record and skips a separate issue, plan gate and web-guidance lookup.
 
 ## Steps
 
@@ -24,5 +24,5 @@ For managed work, send the change once to the owning lead. The lead assigns one 
 
 ## When it grows
 
-The change passes 3 files, or a check fails twice: stop, commit what you have, open a GitHub issue that names the branch and head, and move the work to the normal lane (`dispatch-team`).
+The change passes 3 files, or a check fails twice: stop, commit what you have, open a GitHub issue that names the branch and head, and move the same fix to the normal lane with its current lead (`dispatch-team`).
 Done when: the issue exists and the lead or the user has it.

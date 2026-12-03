@@ -39,14 +39,13 @@ Monitoring fields, decided on the server so every view agrees:
 
 ## Create sessions
 
+Read the project’s `GET /api/state` before routing each managed request. Match the issue or task to its live lead. For the same feature, send the request once to that lead’s inbox. For a new feature or fix, create just its lead, even when another lead is active. The lead uses MCP `create_sessions` to create its own teammates.
+
 ```bash
 curl -s -X POST http://127.0.0.1:4330/api/sessions "${H[@]}" -d '{
-  "commonPrompt": "Refactor the refund flow and add tests. Summarise the change when done.",
   "worktree": true,
   "items": [
-    { "role": "lead" },
-    { "role": "impl", "n": 2, "effort": "high" },
-    { "role": "review", "model": "gpt-5.6-luna", "perm": "plan" }
+    { "role": "lead", "task": "Own issue #123. Scope: add refund receipts. Done when the reviewed change is integrated." }
   ]
 }'
 ```
@@ -76,6 +75,8 @@ Direct the user to the asking session’s **대화** (Chat) tab. The browser sen
 3. For browser notifications, the live `notification-offer` event carries `question: true`, the `sessionId`, and a `requestId` for an immediate structured-question offer. Clicking opens the session’s **대화** tab and selects that request when it is still pending. Question alerts are browser-only. Open the board’s **확인 필요** group if no notification appears.
 
 ### Lead inbox
+
+Use this inbox for the lead’s own feature. A same-feature handoff transfers the existing card and selected teammates to a replacement lead. Start an independent feature with its own lead and card.
 
 Reuse the same `messageId` when retrying a request to either inbox route. IDs are case-sensitive and use 1–128 ASCII letters, digits, underscores, dots or hyphens. The server generates an ID when omitted. During the current server run, user IDs are tracked per lead and teammate IDs per sender. Requests with the same text and different IDs are separate entries.
 

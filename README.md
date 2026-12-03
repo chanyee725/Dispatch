@@ -26,7 +26,7 @@ A browser question notification opens the asking session’s chat directly. If y
 - **Session board**. **전체** groups sessions by lead and includes a **관리자 연결 없음** group for unlinked sessions. Select a lead to see their subordinate sessions.
 - **Task board**. Check the stage, ETA and assignee in each task row. The ETA shows time remaining or time overdue when available. Unassigned tasks show **맡은 사람 없음**.
 - **Projects**. The sidebar shows the names and count of projects with confirmed running Dispatch services. Select a name to open that service’s board. Open the session board to see sessions.
-- **Agent teams**. A lead, implementers and reviewers (Claude Code, Codex or Gemini) work in their own git worktrees, review changes and open PRs.
+- **Agent teams**. Each feature has a lead who assigns work in separate git worktrees. Reviewers verify changes, and dedicated roles open and merge PRs.
 - **Branches and usage**. Open these views from the sidebar to check branches, costs and provider usage limits.
 
 ## 🚀 Quick start
@@ -93,15 +93,15 @@ Dispatch 1.0 is the app that was called Atelier, under the Dispatch name. Nothin
 
 ## 🧭 How a team runs
 
-Send each request about managed work once to its current lead through the [dispatch-session skill](plugin/skills/dispatch-session/SKILL.md#route-managed-work). This includes adding teammates, pausing, resuming, stopping, changing scope and checking progress or success.
+Use one lead and team per feature or fix. Check the project with `GET /api/state` before routing each managed request.
 
-1. Identify the lead for the issue or task. If the work has no owner, start with the [dispatch-team skill](plugin/skills/dispatch-team/SKILL.md).
-2. Ask the lead to act. The lead applies the latest instruction it receives, runs the team, verifies results and updates the task board.
+1. Send follow-ups once to the lead for that same feature through [dispatch-session](plugin/skills/dispatch-session/SKILL.md#route-managed-work).
+2. Start a separate lead for a new feature or fix through [dispatch-team](plugin/skills/dispatch-team/SKILL.md). Different features can run in parallel in one project. The lead creates and assigns teammates.
 3. Use the lead’s report to confirm what happened. If instructions cannot be delivered or a decision needs your approval, the main session brings it to you.
 
 Check the lead’s card or live view for **메시지 N건 대기** when messages are queued. The in-memory inbox delivers user instructions, teammate messages and automatic reports in arrival order, one per turn. A queued pause or stop takes effect when the lead receives and acts on it. Set the waiting limit per lead in **Settings → 관리자와 팀 → 관리자 메시지 최대 대기** (default 20, range 1–100). The displayed count is capped at this limit.
 
-When automatic replacement switches a lead to a fresh session, the handoff, teammates, task board and queued messages follow. For a manual handoff, use `POST /api/tasks/:id/handoff` to transfer a task card and selected teammates to another lead in the same project. The card’s ID and stage history stay with it.
+When automatic replacement switches a lead to a fresh session, the handoff, teammates, task board and queued messages follow. To hand the same feature to a replacement lead, use `POST /api/tasks/:id/handoff` to transfer a task card and selected teammates to another lead in the same project. The card’s ID and stage history stay with it.
 
 To enable cleanup for finished leads, turn on **Settings → 관리자와 팀 → 끝난 관리자 자동 정리**. An idle lead with at least one card qualifies once all cards have verified merges, the team has finished, and no work or responses are pending. The default grace period is 120 seconds. A lead can also request cleanup with `finish`. Cleanup preserves worktrees and task cards.
 

@@ -9,7 +9,7 @@ description: Run and steer single Dispatch agent sessions — start one Claude, 
 
 ## Route managed work
 
-Send a single request to the owning lead for teammate additions, pause, resume, stop, scope changes, progress and success checks. If the owner is unknown, look it up once. If there is no lead, use [dispatch-team](../dispatch-team/SKILL.md#route-managed-work) to get an owner and hand over the work.
+Read the project’s `GET /api/state` before every managed request. Use the lead’s inbox once for teammate additions, pause, resume, stop, scope changes, progress and success checks on its feature. Start a separate lead for a new feature or fix through [dispatch-team](../dispatch-team/SKILL.md#route-managed-work).
 
 1. For an existing lead, send `POST /api/sessions/<lead-id>/message '{"text":"<current instruction>","messageId":"<stable-id>"}'`. Include the exact project and server URL, the current instruction, and the [API guide](../dispatch/reference/api.md).
 2. Treat HTTP 200 as accepted for delivery. The inbox is in memory and normally processes items in arrival order. The user’s web reply to a waiting lead’s final question takes priority. It can defer delivery while the lead is busy or held. Pause and steering messages follow the same delivery order. The inbox has no per-message cancellation. A fresh message can release an inbox held after an interrupt or failure and let an older item run first. Reuse the same `messageId` on a transport retry. If the inbox is full or delivery is blocked, report the concrete failure and leave the work with the lead.

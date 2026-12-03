@@ -49,10 +49,9 @@ export class HubRunners {
 
   /** @this {import("./hub-util.js").HubThis} */
   systemPrompt(s) {
-    // A lead works in its own worktree; without the project folder spelled out it merged into its own branch.
-    // Since #768 the lead merges the PR on GitHub, then fast-forwards the project folder.
+    // The merge role integrates in the project folder, which is separate from the lead's worktree.
     const where = s.canSpawn && s.worktree
-      ? `\n\n[병합 위치] 네 작업 폴더 ${s.cwd}(브랜치 ${s.branch})는 통합 브랜치가 아니다. gh pr merge --merge 뒤 프로젝트 폴더를 맞춘다: git -C ${this.root} fetch, git -C ${this.root} merge --ff-only origin/develop. 보고에 git -C ${this.root} log --oneline -1 결과를 적는다.`
+      ? `\n\n[병합 위치] 네 작업 폴더 ${s.cwd}(브랜치 ${s.branch})는 통합 브랜치가 아니다. 머지 담당에게 통합 위치인 프로젝트 폴더 ${this.root}를 알려 준다. 통합 후 git -C ${this.root} log --oneline -1로 확인한다.`
       : "";
     // The role prompt is not saved (state.json keeps metadata only): after a restart it comes from the role.
     const prompt = s.prompt ?? effectiveRoles(this.roles, this.store, this.models).find(r => r.id === s.role)?.prompt;
