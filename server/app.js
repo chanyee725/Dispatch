@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHub } from './events.js';
-import { HUB_EVENTS } from './dispatch/index.js';
+import { remoteBoardEvent } from './dispatch/index.js';
 import { isRemoteBoardRoute } from './dispatch/routes.js';
 import { isInstanceId } from './dispatch/service-projects.js';
 import { serveStatic } from './static.js';
@@ -15,7 +15,8 @@ const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 /**
  * Feature module contract (see server/modules.js):
  *   export async function setup(ctx) -> { routes?: Route[], close?: () => any }
- *   Route = { method: 'GET', path: '/api/x' | RegExp, handler(req, res, ctx, match, url) }
+ *   Route = { method: 'GET', path: '/api/x' | RegExp, handler(req, res, ctx, match, url, validateRemote) }
+ *   validateRemote is present for an authorized cross-origin request and rechecks the peer registration.
  *   match is the RegExp match (or [pathname] for a string path); url is the parsed URL.
  * Modules are closed in reverse setup order.
  * A module may also return listening(): run once the server listens (ctx.port is known then).
@@ -40,7 +41,6 @@ const BROWSER_HEADERS = new Set([
   'accept', 'accept-encoding', 'accept-language', 'cache-control', 'connection', 'content-length',
   'dnt', 'host', 'origin', 'pragma', 'priority', 'referer', 'user-agent',
 ]);
-const REMOTE_BOARD_EVENTS = new Set([...HUB_EVENTS, 'snapshot', 'settings', 'models', 'providers']);
 
 function isCrossOrigin(headers) {
   if (headers.origin !== undefined) return headers.origin !== `http://${headers.host}`;
@@ -75,9 +75,13 @@ async function authorizeProjectConnection(req, res, url, dispatch) {
     return false;
   }
 
-  const projects = await dispatch.serviceProjects(sourcePort);
-  const source = projects.find(project => !project.current && project.port === sourcePort)?.identity;
-  if (!source || (!preflight && source.instanceId !== headers['x-dispatch-source-instance'])) return false;
+  const sourceInstance = headers['x-dispatch-source-instance'];
+  const validateRemote = async () => {
+    const projects = await dispatch.serviceProjects(sourcePort);
+    const source = projects.find(project => !project.current && project.port === sourcePort)?.identity;
+    return !!source && (preflight || source.instanceId === sourceInstance);
+  };
+  if (!(await validateRemote())) return false;
 
   res.setHeader('Access-Control-Allow-Origin', origin);
   if (preflight) {
@@ -85,7 +89,7 @@ async function authorizeProjectConnection(req, res, url, dispatch) {
     res.setHeader('Access-Control-Allow-Headers', requested.join(', '));
     res.setHeader('Cache-Control', 'no-store');
   }
-  return true;
+  return validateRemote;
 }
 
 /**
@@ -121,7 +125,8 @@ export async function createApp(opts = {}, { publicDir = PUBLIC_DIR, moduleList 
   const base = [
     {
       method: 'GET', path: '/api/events',
-      handler: (req, res) => hub.attach(req, res, isCrossOrigin(req.headers) ? REMOTE_BOARD_EVENTS : null),
+      handler: (req, res, _ctx, _match, _url, validateRemote) =>
+        hub.attach(req, res, validateRemote ? remoteBoardEvent : null, validateRemote),
     },
     // Folder name only, never the full path.
     {
@@ -248,8 +253,10 @@ export async function createApp(opts = {}, { publicDir = PUBLIC_DIR, moduleList 
         res.setHeader('Vary', req.method === 'OPTIONS'
           ? 'Origin, Access-Control-Request-Method, Access-Control-Request-Headers'
           : 'Origin');
+        let validateRemote;
         if (isCrossOrigin(req.headers)) {
-          if (!(await authorizeProjectConnection(req, res, url, ctx.modules.dispatch))) {
+          validateRemote = await authorizeProjectConnection(req, res, url, ctx.modules.dispatch);
+          if (!validateRemote) {
             return sendJson(res, 403, { error: 'forbidden' });
           }
           if (req.method === 'OPTIONS') return res.writeHead(204).end();
@@ -264,7 +271,7 @@ export async function createApp(opts = {}, { publicDir = PUBLIC_DIR, moduleList 
         for (const r of [...base, ...active.routes]) {
           if (r.method !== req.method) continue;
           const match = r.path instanceof RegExp ? url.pathname.match(r.path) : r.path === url.pathname ? [url.pathname] : null;
-          if (match) return await r.handler(req, res, ctx, match, url);
+          if (match) return await r.handler(req, res, ctx, match, url, validateRemote);
         }
         return sendJson(res, 404, { error: 'not found' });
       }
