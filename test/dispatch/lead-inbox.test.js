@@ -101,6 +101,27 @@ test("batch coalesces automatic reports while retaining explicit messages, quest
   }
 });
 
+test("a newer automatic report preserves a question addressed to the parent lead", () => {
+  const { hub, lead, a, attach, work, done, inboxCount } = fixture();
+  attach(a);
+  const finish = text => {
+    hub.onClaude(a, { type: "assistant", message: { content: [{ type: "text", text }] } });
+    done(a);
+  };
+  const question = "@lead: 어느 후보를 검증할까요?";
+  hub.send(a.id, "Check the candidate");
+  finish(question);
+  assert.equal(a.questionRecipient?.id, lead.id);
+  hub.send(a.id, "Continue checking");
+  finish("Latest progress");
+  assert.equal(inboxCount(), 2);
+
+  done(lead);
+  assert.equal(work.at(-1), `[a(팀원) 보고]\n${question}\n\n[a(팀원) 보고]\nLatest progress`);
+  assert.equal(inboxCount(), 0);
+  hub.cancelAutoRemove(a.id);
+});
+
 test("batch bounds aggregate text and leaves whole overflow entries queued", () => {
   const { hub, lead, a, work, done, inboxCount } = fixture({ limit: 20 });
   hub.boardNote = () => "\n\n[작업 보드] " + "b".repeat(40_000);
@@ -545,6 +566,46 @@ test("accepted explicit messages follow a reparent with newer items even when th
   done(next);
   assert.match(work.at(-1), /\nsame$/);
   assert.equal(hub.transcript(next.id).filter(e => e.kind === "user").length, 2);
+});
+
+test("a report acknowledged after teammate replacement is removed from the successor queue", () => {
+  const { hub, lead, a, store, proc, work, done, report, inboxCount } = fixture();
+  const reportText = "Final progress before replacement";
+  const explicitText = "Explicit message before replacement";
+  report(a, reportText);
+  hub.messageLead(a.id, explicitText, "before-replacement");
+  let acknowledge;
+  const write = proc.stdin.write;
+  proc.stdin.write = (line, callback) => {
+    write(line);
+    acknowledge = callback;
+  };
+  done(lead);
+  assert.equal(typeof acknowledge, "function");
+  assert.equal(inboxCount(), 2);
+
+  store.data.settings.team.handoffMTokens = 2;
+  a.usage.input = 2_000_000;
+  a.longRun = { told: true };
+  hub.send(a.id, "Continue after handoff");
+  const successor = hub.sessions.find(s => s.rotatedFrom?.id === a.id);
+  assert.ok(successor);
+  assert.deepEqual(hub.messageLead(successor.id, explicitText, "before-replacement"), { ok: true, delivered: false, duplicate: true });
+  done(successor);
+  assert.equal(hub.autoRemoveBlocked(successor), "report");
+
+  acknowledge();
+  const pending = inboxCount();
+  const cleanupArmed = Boolean(hub.rt(successor.id).autoRemove);
+  proc.stdin.write = write;
+  done(lead);
+
+  assert.equal(work.filter(text => text.includes(reportText)).length, 1);
+  assert.equal(work.filter(text => text.includes(explicitText)).length, 1);
+  assert.equal(pending, 0);
+  assert.equal(cleanupArmed, true);
+  assert.deepEqual(hub.messageLead(successor.id, explicitText, "before-replacement"), { ok: true, delivered: true, duplicate: true });
+  hub.cancelAutoRemove(successor.id);
 });
 
 test("if sending fails before dispatch, the head stays queued and the retry only appends once", () => {

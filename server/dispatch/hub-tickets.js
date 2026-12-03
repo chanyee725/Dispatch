@@ -364,6 +364,7 @@ export class HubTickets {
     // The length-guard note rides with the report even if the finding is later resolved.
     if (longNote) { report += `\n\n${longNote}`; s.longNote = null; }
     r.lastText = null;
-    this.queueLeadReport(s, report, { tellsLong: Boolean(longNote), review });
+    const question = Boolean(s.questionRecipient && s.questionRecipient.id === s.parent);
+    this.queueLeadReport(s, report, { tellsLong: Boolean(longNote), review, question });
   }
 }

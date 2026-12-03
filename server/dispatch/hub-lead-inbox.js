@@ -99,10 +99,10 @@ export class HubLeadInbox {
   }
 
   /** @this {import("./hub-util.js").HubThis} */
-  queueLeadReport(sender, text, { board = true, tellsLong = false, receipt, review } = {}) {
+  queueLeadReport(sender, text, { board = true, tellsLong = false, receipt, review, question = false } = {}) {
     // Interruption handoffs and lifecycle notices carry instructions of their own.
     const notice = !board || text.startsWith(`[${sender.name}(${sender.roleName}) 중단`);
-    const source = receipt ? "teammate" : notice ? "notice" : "report";
+    const source = receipt ? "teammate" : question ? "question" : notice ? "notice" : "report";
     this.rt(sender.id).pendingReports.push({
       sender: sender.id, source, text: redact(text), board, tellsLong, receipt, review, order: ++this.leadReportSeq,
     });
@@ -279,8 +279,10 @@ export class HubLeadInbox {
           // applying delivery effects to any teammate.
           if (delivered) {
             for (const { item, queue } of entries) {
-              const index = queue.indexOf(item);
-              if (index >= 0) queue.splice(index, 1);
+              // A teammate can be replaced while this delivery is awaiting confirmation.
+              const currentQueue = this.live.get(item.sender)?.pendingReports ?? queue;
+              const index = currentQueue.indexOf(item);
+              if (index >= 0) currentQueue.splice(index, 1);
             }
           }
           const parents = new Set();
