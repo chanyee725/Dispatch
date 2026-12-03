@@ -12,6 +12,7 @@ import * as workspace from '../server/workspace/index.js';
 import * as dispatch from '../server/dispatch/index.js';
 import * as notifications from '../server/notifications/index.js';
 import * as userDefaults from '../server/user-defaults.js';
+import { DEPLOYMENTS } from '../server/dispatch/paths.js';
 import { createPrStatus } from '../server/dispatch/pr-status.js';
 import { defaultsFile, KEY_ORDER, readDefaultsSync, serialize, startDefaults, UserDefaults } from '../server/user-defaults.js';
 
@@ -108,8 +109,8 @@ test('startDefaults: workspace, then lastWorkspace; DRAW_PORT, then the file, th
   assert.deepEqual(startDefaults({ lastWorkspace: '/l', port: 4400 }, { DRAW_PORT: '4999' }, 4330), { workspaceDir: '/l', port: 4999 });
 });
 
-function scratchRepo() {
-  const root = mkdtempSync(join(tmpdir(), 'drawing-e555-'));
+function scratchRepo(root = mkdtempSync(join(tmpdir(), 'drawing-e555-'))) {
+  mkdirSync(root, { recursive: true });
   const git = (...a) => execFileSync('git', ['-C', root, ...a], { encoding: 'utf8' });
   git('init', '-q', '-b', 'develop');
   git('config', 'user.name', 'test');
@@ -145,6 +146,40 @@ async function start(ws, file, deps, notify) {
   const base = `http://127.0.0.1:${app.server.address().port}`;
   return { base, app, stop: async () => { await app.close(); rmSync(pub, { recursive: true, force: true }); } };
 }
+
+test('migration with an explicit defaults file ignores the ambient HOME deployment registry', async (t) => {
+  const fixtureHome = tempHome();
+  const ambientHome = tempHome();
+  const project = scratchRepo();
+  t.after(() => {
+    fixtureHome.done();
+    ambientHome.done();
+    rmSync(project.root, { recursive: true, force: true });
+  });
+  const decoy = scratchRepo(userDefaults.expandHome(DEPLOYMENTS[0], { HOME: ambientHome.home }));
+  const writeState = (root, maxChildren, mtime) => {
+    const dir = join(root, '.dispatch');
+    mkdirSync(dir);
+    const file = join(dir, 'state.json');
+    writeFileSync(file, JSON.stringify({ settings: { team: { maxChildren } } }));
+    utimesSync(file, mtime, mtime);
+  };
+  writeState(project.root, 4, 10);
+  writeState(decoy.root, 15, 20);
+
+  const previousHome = process.env.HOME;
+  let server;
+  try {
+    process.env.HOME = ambientHome.home;
+    server = await start(project.ws, fixtureHome.file, fakeDeps(project.root));
+    const state = await (await fetch(server.base + '/api/state')).json();
+    assert.equal(state.settings.team.maxChildren, 4);
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    await server?.stop();
+  }
+});
 
 test('project servers share concurrent patches and migrate the newest known project only once', async (t) => {
   const h = tempHome();
