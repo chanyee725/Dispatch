@@ -113,7 +113,7 @@ export class HubTickets {
     const ticket = {
       id: randomUUID(), kind: "parked", sourceTaskId: id, lead: task.lead,
       folder: task.folder ?? lead?.folder ?? archived?.folder ?? null, lane: task.lane,
-      title: parkText(task.title), commonPrompt: lead?.commonPrompt || archived?.commonPrompt || parkText(commonPrompt),
+      title: parkText(task.title), commonPrompt: parkText(lead?.commonPrompt || archived?.commonPrompt || commonPrompt),
       revisions: allRevisions, note: parkText(task.note), reason,
       settings: archived?.settings ?? leadSettings(lead), status: "parking", createdAt: now, updatedAt: now,
     };

@@ -230,7 +230,8 @@ export async function resolveHead(root) {
   catch { return null; }
 }
 
-async function resolveCommitSha(root, candidate) {
+export async function resolveCommitSha(root, candidate) {
+  if (typeof candidate !== "string" || !isCommitSha(candidate)) return null;
   try {
     const sha = (await git(root, "rev-parse", "--verify", "--quiet", `${candidate}^{commit}`)).stdout.trim();
     return sha.startsWith(candidate.toLowerCase()) ? sha : null;

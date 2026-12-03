@@ -240,13 +240,14 @@ test("parking preserves ignored files and unreachable detached commits", async t
 });
 
 test("a dead lead can be parked and startup completes a committed park intent", async t => {
-  const { hub, store, open, root } = await setup(t);
+  const { hub, store, open, root, git } = await setup(t);
+  const sha = git("rev-parse", "HEAD");
   const task = await hub.setTask("missing-lead", { title: "Old card", note: "Wait for review" });
   const parked = await hub.parkTask(task.id, {
-    reason: "Legacy work", commonPrompt: "Continue the original work", revisions: [{ branch: "feat/old", sha: "abcdef0" }],
+    reason: "Legacy work", commonPrompt: "Continue the original work", revisions: [{ branch: "feat/old", sha }],
   });
   assert.equal(store.data.tickets[parked.id].commonPrompt, "Continue the original work");
-  assert.deepEqual(parked.revisions, [{ branch: "feat/old", sha: "abcdef0" }]);
+  assert.deepEqual(parked.revisions, [{ branch: "feat/old", sha }]);
 
   store.data.tickets[parked.id].status = "parking";
   store.data.tasks[task.id] = task;
@@ -272,4 +273,58 @@ test("parking a card after its lead was removed uses the archived brief", async 
   const parked = await open(reopened).parkTask(task.id, { reason: "Wait for the next review" });
   assert.equal(reopened.data.tickets[parked.id].commonPrompt, "Finish the saved work");
   assert.equal(reopened.data.parkLeads[lead.id], undefined);
+});
+
+test("parked free text is masked on disk and only Git commits survive as revisions", async t => {
+  const { hub, store, root, git, open } = await setup(t);
+  const synthetic = "0".repeat(40);
+  const sha = git("rev-parse", "HEAD");
+  const text = `Continue ${synthetic} and ${sha}`;
+  const masked = "Continue [가림] and [가림]";
+  hub.start = () => {};
+  const [lead] = await hub.create({ items: [{ role: "lead" }], commonPrompt: text, worktree: false });
+  const task = await hub.setTask(lead.id, { title: "Mask the handoff", stage: "blocked", blocked_reason: text, note: text });
+  await hub.remove(lead.id);
+  await store.flush();
+
+  const archived = new Store(root);
+  await archived.load();
+  assert.equal(archived.data.parkLeads[lead.id].commonPrompt, masked);
+  assert.equal(archived.data.tasks[task.id].blockedReason, masked);
+  const parked = await open(archived).parkTask(task.id, {
+    reason: text, revisions: [{ sha: synthetic }, { branch: "develop", sha: sha.slice(0, 12) }],
+  });
+
+  const raw = await readFile(archived.file, "utf8");
+  assert.equal(raw.includes(synthetic), false);
+  const reopened = new Store(root);
+  await reopened.load();
+  const saved = reopened.data.tickets[parked.id];
+  assert.equal(saved.commonPrompt, masked);
+  assert.equal(saved.reason, masked);
+  assert.deepEqual(saved.revisions, [{ branch: "develop", sha }]);
+
+  const fresh = open(reopened);
+  const fallback = await fresh.setTask(null, { title: text, note: text });
+  const next = await fresh.parkTask(fallback.id, { reason: text, commonPrompt: text });
+  const persisted = JSON.parse(await readFile(reopened.file, "utf8")).tickets[next.id];
+  for (const key of ["title", "note", "reason", "commonPrompt"]) assert.equal(persisted[key], masked, key);
+});
+
+test("reopening legacy parked state masks old free text and validates saved revision IDs", async t => {
+  const { hub, store, git } = await setup(t);
+  const sha = git("rev-parse", "HEAD");
+  const synthetic = "0".repeat(40);
+  const task = await hub.setTask(null, { title: "Legacy handoff" });
+  const ticket = await hub.parkTask(task.id, { reason: "Pause" });
+  const legacy = JSON.parse(await readFile(store.file, "utf8"));
+  legacy.tickets[ticket.id].note = `Continue ${synthetic}`;
+  legacy.tickets[ticket.id].revisions = [{ branch: null, sha: synthetic }, { branch: "develop", sha }];
+  await writeFile(store.file, JSON.stringify(legacy));
+
+  await store.load();
+  assert.equal(store.data.tickets[ticket.id].note, "Continue [가림]");
+  assert.deepEqual(store.data.tickets[ticket.id].revisions, [{ branch: "develop", sha }]);
+  await store.flush();
+  assert.equal((await readFile(store.file, "utf8")).includes(synthetic), false);
 });

@@ -1,9 +1,9 @@
 import { chatRedact } from "./chat-redact.js";
-import { currentBranch, isCommitSha, resolveBranchTip, resolveHead } from "./git.js";
+import { currentBranch, isCommitSha, resolveBranchTip, resolveCommitSha, resolveHead } from "./git.js";
 import { badRequest } from "./hub-util.js";
 
 // The source is the initial work instruction or explicit board metadata, never a session transcript.
-export const parkText = text => chatRedact(typeof text === "string" ? text : "", { keepCommitShas: true });
+export const parkText = text => chatRedact(typeof text === "string" ? text : "");
 
 export function waitingReason(value, label) {
   const text = typeof value === "string" ? value.trim() : "";
@@ -22,6 +22,15 @@ export function leadSettings(lead) {
 const branchName = value => typeof value === "string" && /^[\p{L}\p{N}_./-]{1,200}$/u.test(value) &&
   !value.startsWith("-") && !value.includes("..") && parkText(value) === value;
 
+export async function verifiedParkRevisions(root, revisions) {
+  const checked = await Promise.all(revisions.map(async revision => {
+    const branch = branchName(revision?.branch) ? revision.branch : null;
+    const sha = await resolveCommitSha(root, revision?.sha);
+    return sha || (branch && revision.sha == null) ? { branch, sha } : null;
+  }));
+  return checked.filter(Boolean);
+}
+
 export async function parkRevisions(root, sessions, commits, supplied) {
   if (!Array.isArray(supplied) || supplied.length > 30 || supplied.some(r =>
     !r || (r.branch != null && !branchName(r.branch)) || typeof r.sha !== "string" || !isCommitSha(r.sha)
@@ -34,13 +43,13 @@ export async function parkRevisions(root, sessions, commits, supplied) {
     const [branch, sha] = await Promise.all([currentBranch(cwd), resolveHead(cwd)]);
     return { branch: branch !== "HEAD" && branchName(branch) ? branch : null, sha };
   }));
+  const verified = await verifiedParkRevisions(root, supplied);
+  const board = await verifiedParkRevisions(root, commits.filter(isCommitSha).map(sha => ({ sha })));
   const combined = [
-    ...supplied.map(({ branch, sha }) => ({ branch: branch ?? null, sha: sha.toLowerCase() })),
-    ...tips.filter(r => r.sha || !supplied.some(s => s.branch === r.branch)),
+    ...verified,
+    ...tips.filter(r => r.sha || !verified.some(s => s.branch === r.branch)),
     ...checkedOut.filter(r => r.sha),
-    ...commits.filter(isCommitSha).filter(sha => ![...supplied, ...tips].some(r =>
-      r.sha?.toLowerCase().startsWith(sha.toLowerCase())
-    )).map(sha => ({ branch: null, sha: sha.toLowerCase() })),
+    ...board.filter(r => ![...verified, ...tips].some(other => other.sha === r.sha)),
   ];
   return [...new Map(combined.map(r => [JSON.stringify(r), r])).values()];
 }

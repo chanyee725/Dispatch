@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { stateLayout } from "./paths.js";
+import { parkText, verifiedParkRevisions } from "./park-ticket.js";
 
 // Persists session metadata and usage totals to <project>/.dispatch/state.json (paths.js). Transcripts are
 // never written: the Hub keeps them in memory only. Free text that came from a person or a CLI is
@@ -9,12 +10,17 @@ import { stateLayout } from "./paths.js";
 // a reply ends with, #886).
 const MEMORY_ONLY = ["last", "prompt", "error", "ask"];
 
+function maskParkFields(record, fields) {
+  for (const key of fields) if (typeof record[key] === "string") record[key] = parkText(record[key]);
+  return record;
+}
+
 export function diskView(data) {
   const sessions = {};
   for (const [id, s] of Object.entries(data.sessions || {})) {
     const out = { ...s };
     for (const k of MEMORY_ONLY) delete out[k];
-    sessions[id] = out;
+    sessions[id] = maskParkFields(out, ["commonPrompt"]);
   }
   // Limit tickets carry clips of the lead's and teammates' last replies and task notes; those stay
   // in memory too. So do task notes on the board. Parked work instructions and board handoffs
@@ -24,19 +30,22 @@ export function diskView(data) {
     const { leadLast, ...out } = t;
     if (Array.isArray(t.team)) out.team = t.team.map(({ last, ...m }) => m);
     if (Array.isArray(t.items)) out.items = t.items.map(({ note, ...i }) => i);
-    tickets[id] = out;
+    tickets[id] = t.kind === "parked" ? maskParkFields(out, ["title", "note", "reason", "commonPrompt"]) : out;
   }
   const tasks = {};
   for (const [id, t] of Object.entries(data.tasks || {})) {
     const { note, ...out } = t;
-    tasks[id] = out;
+    tasks[id] = maskParkFields(out, ["title", "blockedReason"]);
   }
-  return { ...data, sessions, ...(data.tickets && { tickets }), ...(data.tasks && { tasks }) };
+  const parkLeads = Object.fromEntries(Object.entries(data.parkLeads || {}).map(([id, lead]) =>
+    [id, maskParkFields({ ...lead }, ["commonPrompt"])]));
+  return { ...data, sessions, ...(data.tickets && { tickets }), ...(data.tasks && { tasks }), ...(data.parkLeads && { parkLeads }) };
 }
 
 export class Store {
   /** `layout` (paths.js stateLayout) names the folder; a not-yet-copied .atelier/ passes its own. */
   constructor(root, layout = stateLayout(root)) {
+    this.root = root;
     this.layout = layout;
     this.file = layout.stateFile;
     this.data = { seq: 0, sessions: {}, daily: {}, settings: { guard: { enabled: true, five: 0.9, seven: 0.85 }, enabled: { claude: false, openai: false, gemini: false } } };
@@ -48,8 +57,20 @@ export class Store {
   async load() {
     try {
       const saved = JSON.parse(await readFile(this.file, "utf8"));
-      for (const x of Object.values(saved.sessions || {})) { x.last ??= ""; x.error ??= null; }
-      for (const t of Object.values(saved.tasks || {})) t.note ??= "";
+      for (const session of Object.values(saved.sessions || {})) {
+        session.last ??= "";
+        session.error ??= null;
+        maskParkFields(session, ["commonPrompt"]);
+      }
+      for (const task of Object.values(saved.tasks || {})) {
+        task.note ??= "";
+        maskParkFields(task, ["title", "blockedReason"]);
+      }
+      for (const lead of Object.values(saved.parkLeads || {})) maskParkFields(lead, ["commonPrompt"]);
+      await Promise.all(Object.values(saved.tickets || {}).filter(t => t.kind === "parked").map(async ticket => {
+        maskParkFields(ticket, ["title", "note", "reason", "commonPrompt"]);
+        ticket.revisions = await verifiedParkRevisions(this.root, Array.isArray(ticket.revisions) ? ticket.revisions : []);
+      }));
       this.data = { ...this.data, ...saved, settings: { ...this.data.settings, ...saved.settings } };
     } catch { /* first run */ }
     return this.data;
