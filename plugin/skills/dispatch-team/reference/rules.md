@@ -4,7 +4,7 @@ Use one lead and team per feature or fix. Different features may have active lea
 
 ## Main session (Claude or Codex)
 
-1. Read the project’s `GET /api/state` before every managed request. Match `sessions[].issue` or, for an issue-free quickfix, find the short, unique title in `tasks[].title` and use its `tasks[].lead`. Set `items[].issue` for issue work and include the work title in the first brief. Send follow-ups once to that lead’s inbox. Start a separate lead for a new feature or fix and give it the brief. Each lead creates its own teammates.
+1. Read the project’s `GET /api/state` before every managed request. Match the issue number in `sessions[].issue` to a live lead, or find the existing card with the exact `#<issue>` marker in `tasks[].title` and resolve its live lead via `tasks[].lead`. For an issue-free quickfix, match the short, unique work title in `tasks[].title` and resolve its live lead the same way. Set `items[].issue` for issue work and include the work title in the first brief. Send follow-ups once to that lead’s inbox. Start a separate lead for a new feature or fix and give it the brief. Each lead creates its own teammates. When a quickfix gains an issue, keep its lead and append `#<issue>` to its existing card title by ID using [the task API](../../dispatch/reference/api.md#task-board), so follow-ups by issue number find that lead.
 2. Use the lead’s evidence and report. Leave teammate messages and controls, worktree inspection and repeated checks to the lead. Report delivery failures.
 3. When a managed session needs a user decision, give the waiting status and the asking session’s location on the web board. The user answers in that session’s **대화** (Chat) tab. Leave the question and options in the web card.
 

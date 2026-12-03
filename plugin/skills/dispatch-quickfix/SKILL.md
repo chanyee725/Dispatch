@@ -25,4 +25,5 @@ For a managed quickfix, read `GET /api/state` first and follow [dispatch-team](.
 ## When it grows
 
 The change passes 3 files, or a check fails twice: stop, commit what you have, open a GitHub issue that names the branch and head, and move the same fix to the normal lane with its current lead (`dispatch-team`).
-Done when: the issue exists and the lead or the user has it.
+Append `#<issue>` to the existing card title through `POST /api/tasks` with the same card `id`, current `lead`, and updated `title`. Move the existing card to `lane: "normal"` with that update.
+Done when: the issue exists, the same card ID has the issue marker, and `GET /api/state` shows that card with its current live lead.
