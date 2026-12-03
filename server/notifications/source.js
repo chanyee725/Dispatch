@@ -26,7 +26,7 @@ function notificationLabel(value) {
   if (typeof value !== 'string') return '';
   const text = chatRedact(value).replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim();
   // Reject remaining path or markup syntax before passing plain text to either display surface.
-  if (text === MASK || /[<>\\]|(?:^|[^\p{L}\p{N}])\/(?!\s|$)/u.test(text)) return '';
+  if (text === MASK || /[<>\\]|(?:^|[^\p{L}\p{N}])\//u.test(text)) return '';
   return [...text].slice(0, 80).join('').trimEnd();
 }
 
@@ -35,6 +35,7 @@ function trackSession(s) {
   const { id, name, role, parent, status, state, startedAt, updatedAt, stateSince, attention, stall, stuck, interrupted } = s;
   return {
     id, name, role, parent, status, state, startedAt, updatedAt, stateSince, attention, stall, stuck, interrupted,
+    folder: s.folder ?? null,
     task: notificationLabel(s.task),
     pending: { length: s.pending.length },
     ask: s.ask ? createHash('sha256').update(s.ask).digest('hex') : null,
@@ -83,14 +84,16 @@ export function createNotificationSource({
   }
 
   function startCopy(body, session, eventTitle) {
+    const title = session?.folder == null ? project : notificationLabel(session.folder) || 'Dispatch';
     let topic = notificationLabel(eventTitle) || session?.task;
     if (!topic && session) {
-      const cards = tasks().filter((task) => task.stage !== 'done' && task.lead === (session.parent ?? session.id));
-      const assigned = cards.filter((task) => taskOwner(task) === session.id);
-      const relevant = assigned.length ? assigned : cards;
-      if (relevant.length === 1) topic = notificationLabel(relevant[0].title);
+      const cards = tasks().filter((task) => task.stage !== 'done'
+        && task.folder === session.folder
+        && task.lead === (session.parent ?? session.id)
+        && (task.owner ? taskOwner(task) === session.id : task.lead === session.id));
+      if (cards.length === 1) topic = notificationLabel(cards[0].title);
     }
-    return { title: project, body: topic ? `${body} · ${topic}` : body };
+    return { title, body: topic ? `${body} · ${topic}` : body };
   }
 
   function appAlert(event) {

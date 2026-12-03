@@ -12,12 +12,12 @@ const session = {
   status: 'idle', state: 'resting', startedAt: now, stateSince: now,
 };
 
-function fixture(sessions = [], clock, board = []) {
+function fixture(sessions = [], clock, board = [], taskOwner) {
   const published = [];
   let at = now;
   const source = createNotificationSource({
     projectName: 'Example Project', sessions, providers: { openai: { connected: false } },
-    tasks: () => board, limits: () => null, guard: () => undefined,
+    tasks: () => board, taskOwner, limits: () => null, guard: () => undefined,
     publish: (key, event) => published.push([key, event]),
     now: clock ?? (() => at),
   });
@@ -77,11 +77,11 @@ test('the remaining app and activity events only deliver notification-safe metad
 });
 
 test('creation uses board metadata and a later turn uses the registered session task', () => {
-  const lead = { ...session, role: 'lead', status: 'starting' };
+  const lead = { ...session, role: 'lead', status: 'starting', folder: null };
   const board = [
-    { id: 'board-1', lead: lead.id, title: '알림 제목 정리', stage: 'impl' },
-    { id: 'board-2', lead: lead.id, title: '지난 작업', stage: 'done' },
-    { id: 'board-3', lead: 'other-lead', title: '다른 팀 작업', stage: 'impl' },
+    { id: 'board-1', lead: lead.id, folder: null, title: '알림 제목 정리', stage: 'impl' },
+    { id: 'board-2', lead: lead.id, folder: null, title: '지난 작업', stage: 'done' },
+    { id: 'board-3', lead: 'other-lead', folder: null, title: '다른 팀 작업', stage: 'impl' },
   ];
   const { source, published } = fixture([], undefined, board);
   source.observe('session', lead);
@@ -95,6 +95,27 @@ test('creation uses board metadata and a later turn uses the registered session 
     ['Example Project', '팀을 만들었어요 · 알림 제목 정리', 'sessions'],
     ['Example Project', '에이전트가 작업을 시작했어요 · 브라우저/OS 알림 확인', 'activity'],
   ]);
+});
+
+for (const [scenario, folder, ownerId, expectedBody] of [
+  ['another assignee', 'Widget', 'other-session', '에이전트가 작업을 시작했어요'],
+  ['another project', 'Other', session.id, '에이전트가 작업을 시작했어요'],
+  ['unknown project', undefined, session.id, '에이전트가 작업을 시작했어요'],
+  ['matching assignee and project', 'Widget', session.id, '에이전트가 작업을 시작했어요 · 카드 제목'],
+]) {
+  test(`an open team card with ${scenario} supplies only directly attributed copy`, () => {
+    const member = { ...session, parent: 'lead', folder: 'Widget' };
+    const board = [{ id: 'board-1', lead: member.parent, folder, owner: 'fixture-owner', title: '카드 제목', stage: 'impl' }];
+    const { source, published } = fixture([member], undefined, board, () => ownerId);
+    source.observe('session', { ...member, status: 'running' });
+    assert.deepEqual(published.map(([, e]) => e.body), [expectedBody]);
+  });
+}
+
+test('a task with a space at the start of a POSIX path component uses fixed start copy', () => {
+  const { source, published } = fixture([session]);
+  source.observe('session', { ...session, status: 'running', task: '파일 확인 (/ Example/Report)' });
+  assert.deepEqual(published.map(([, e]) => e.body), ['에이전트가 작업을 시작했어요']);
 });
 
 test('explicit activity titles are bounded and sensitive or unrelated fields stay out of start alerts', () => {
@@ -114,14 +135,16 @@ test('explicit activity titles are bounded and sensitive or unrelated fields sta
   ]);
 });
 
-test('the live session path shares start copy across browser offers and native delivery', (t) => {
+test('the live session path shares its workspace project across browser offers and native delivery', async (t) => {
   const hub = createHub();
   const sent = [];
   const existing = { ...session, interrupted: true };
   const dispatchHub = Object.assign(Object.create(Hub.prototype), {
     live: new Map(), store: { data: { sessions: { [existing.id]: existing }, settings: {} }, save() {} },
-    currentLimits: () => null,
+    currentLimits: () => null, topFolders: async () => ['Workspace Project'],
   });
+  existing.folder = await dispatchHub.resolveFolder('Workspace Project', null);
+  existing.cwd = '/example/Widget/.dispatch/wt/member-1';
   const notifications = setup({ hub, modules: { dispatch: {
     projectRoot: '/example/Widget', store: dispatchHub.store, hub: dispatchHub, providers: () => ({}),
   } } }, { notify: (...text) => sent.push(text) });
@@ -134,7 +157,7 @@ test('the live session path shares start copy across browser offers and native d
   dispatchHub.setSessionTask(existing.id, '--작업 제목');
   dispatchHub.touch(existing, { status: 'running' });
   dispatchHub.touch(existing, { status: 'running' });
-  assert.deepEqual(sent, [['Widget', '에이전트가 작업을 시작했어요 · --작업 제목']]);
+  assert.deepEqual(sent, [['Workspace Project', '에이전트가 작업을 시작했어요 · --작업 제목']]);
 
   dispatchHub.touch(existing, { status: 'idle' });
   const offers = [];
