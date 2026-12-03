@@ -25,6 +25,7 @@ import { createConnectionIdentity, listServiceProjects, registeredIdentity } fro
 import { claimState } from "./state-migrate.js";
 import { SharedLimits } from "./limits.js";
 import { codexModels, staticModels } from "./models.js";
+import { remoteBoardSession } from "./remote-board-session.js";
 import { PERMS, ROLES } from "./roles.js";
 import { adapt, routeTable } from "./routes.js";
 import { CWD_ERROR, refreshSessionCwds } from "./session-cwd.js";
@@ -69,14 +70,15 @@ function remoteBoardSnapshot({ project, roles, perms, models, providers, limits,
     providers: boardProviders(providers),
     limits: boardLimits(limits),
     settings: boardSettings(settings),
-    sessions, tasks, tickets,
+    sessions: sessions.map(remoteBoardSession), tasks, tickets,
   };
 }
 
-const REMOTE_BOARD_EVENTS = new Set(["session", "message", "live", "removed", "tasks", "tickets"]);
+const REMOTE_BOARD_EVENTS = new Set(["message", "live", "removed", "tasks", "tickets"]);
 export function remoteBoardEvent(event, data) {
   switch (event) {
     case "snapshot": return remoteBoardSnapshot(data);
+    case "session": return remoteBoardSession(data);
     case "providers": return boardProviders(data);
     case "settings": return boardSettings(data);
     case "limits": return boardLimits(data);

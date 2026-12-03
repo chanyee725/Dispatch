@@ -8,6 +8,7 @@ import { createApp, sendJson } from '../../server/app.js';
 import * as dispatch from '../../server/dispatch/index.js';
 import { claimWorkspace } from '../../server/lock.js';
 import { UserDefaults } from '../../server/user-defaults.js';
+import { fakeCliBin, fakeSpawner, until } from '../fixtures/fake-cli/index.mjs';
 
 const DISPATCH_HEADERS = {
   'x-dispatch': '1',
@@ -40,7 +41,10 @@ async function fixture(t) {
   await mkdir(publicDir);
   await writeFile(join(publicDir, 'index.html'), '<!doctype html>');
 
-  return async function start(name, { port = 0, identity, register = true, providerStatus } = {}) {
+  return async function start(name, {
+    port = 0, identity, register = true, providerStatus,
+    spawnCli = () => assert.fail('No agent CLI should start'),
+  } = {}) {
     // Use only the existing built-in registry paths, under this test's HOME.
     const root = join(home, name === 'Dispatch' ? 'personal' : 'ws/physical-ai', name);
     const workspaceDir = join(root, '.dispatch');
@@ -63,7 +67,7 @@ async function fixture(t) {
           userDefaults: new UserDefaults(null),
           issues: async () => ({ ok: true, issues: [] }),
           ...(providerStatus && { providerStatus }),
-          spawnCli: () => assert.fail('No agent CLI should start'),
+          spawnCli,
         });
         if (identity !== undefined) {
           const index = mod.routes.findIndex(route => route.path instanceof RegExp && route.path.test('/api/projects'));
@@ -412,6 +416,116 @@ test('remote HTTP and SSE snapshots only expose board data while local clients k
   } finally {
     await Promise.all([remote.close(), sameOrigin.close()]);
   }
+});
+
+test('remote session summaries omit local-only fields across HTTP and SSE', async t => {
+  const fake = fakeCliBin();
+  t.after(() => fake.cleanup());
+  const start = await fixture(t);
+  const source = await start('Dispatch');
+  const target = await start('sim-client', {
+    providerStatus: async () => ({ claude: PROVIDER_FIXTURE }),
+    spawnCli: fakeSpawner(fake),
+  });
+  const d = target.app.ctx.modules.dispatch;
+  const accountLabel = 'fixture-account-alias';
+  const providerSessionId = 'fake-claude-session';
+  d.hub.accountLabel = () => accountLabel;
+  d.setEnabled('claude', true);
+  await d.refreshProviders();
+
+  const headers = await connection(source, target);
+  const localHeaders = { origin: target.base, 'x-dispatch': '1' };
+  async function create(requestHeaders) {
+    const response = await target.request('/api/sessions', {
+      method: 'POST',
+      headers: { ...requestHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ items: [{ role: 'impl', resume: providerSessionId }], worktree: false }),
+    });
+    assert.equal(response.status, 200);
+    const { sessions: [session] } = await response.json();
+    await until(() => d.hub.get(session.id)?.status === 'idle');
+    return session;
+  }
+
+  const created = await create(localHeaders);
+  const { id } = created;
+  const privateFields = ['cwd', 'accountLabel', 'providerSessionId'];
+  const checkLocal = session => {
+    assert.equal(session.cwd, d.projectRoot);
+    assert.equal(session.accountLabel, accountLabel);
+    assert.equal(session.providerSessionId, providerSessionId);
+    assert.equal(typeof session.prompt, 'string');
+  };
+  function checkRemote(session, expectedId, state) {
+    assert.deepEqual(privateFields.filter(key => Object.hasOwn(session, key)), []);
+    assert.equal(Object.hasOwn(session, 'prompt'), false);
+    assert.equal(Object.hasOwn(session, 'last'), false);
+    assert.equal(session.id, expectedId);
+    assert.equal(session.state, state);
+    assert.equal(session.role, 'impl');
+    assert.equal(session.provider, 'claude');
+    assert.equal(typeof session.name, 'string');
+    assert.deepEqual(session.pending, []);
+    assert.equal(typeof session.usage.input, 'number');
+  }
+
+  checkLocal(created);
+  const local = (await snapshotOf(target, localHeaders)).sessions.find(s => s.id === id);
+  checkLocal(local);
+  await t.test('HTTP state', async () => {
+    const remote = (await snapshotOf(target, headers)).sessions.find(s => s.id === id);
+    checkRemote(remote, id, 'resting');
+  });
+
+  const remote = await openStream(target, headers);
+  const sameOrigin = await openStream(target, localHeaders);
+  try {
+    const [remoteInitial, localInitial] = await Promise.all([
+      readThrough(remote, 'snapshot'), readThrough(sameOrigin, 'snapshot'),
+    ]);
+    checkLocal(localInitial.at(-1).data.sessions.find(s => s.id === id));
+    await t.test('initial SSE snapshot', () => {
+      checkRemote(remoteInitial.at(-1).data.sessions.find(s => s.id === id), id, 'resting');
+    });
+    await t.test('broadcast SSE snapshot', async () => {
+      target.app.ctx.hub.broadcast('snapshot', await snapshotOf(target, localHeaders));
+      const frames = await readThrough(remote, 'snapshot');
+      checkRemote(frames.at(-1).data.sessions.find(s => s.id === id), id, 'resting');
+    });
+    await t.test('SSE session update', async () => {
+      d.hub.touch(d.hub.get(id), { task: 'fixture task' });
+      const [updates, localUpdates] = await Promise.all([
+        readThrough(remote, 'session'), readThrough(sameOrigin, 'session'),
+      ]);
+      const update = updates.at(-1).data;
+      checkLocal(localUpdates.at(-1).data);
+      checkRemote(update, id, 'resting');
+      assert.equal(update.task, 'fixture task');
+    });
+  } finally {
+    await Promise.all([remote.close(), sameOrigin.close()]);
+  }
+
+  for (const detail of ['messages', 'live']) {
+    await t.test('HTTP session ' + detail, async () => {
+      const url = `/api/sessions/${id}/${detail}`;
+      const [localResponse, remoteResponse] = await Promise.all([
+        target.request(url, { headers: localHeaders }), target.request(url, { headers }),
+      ]);
+      assert.equal(localResponse.status, 200);
+      assert.equal(remoteResponse.status, 200);
+      const localDetail = await localResponse.json();
+      const remoteDetail = await remoteResponse.json();
+      checkLocal(localDetail.session);
+      checkRemote(remoteDetail.session, id, 'resting');
+      assert.deepEqual(remoteDetail[detail], localDetail[detail]);
+    });
+  }
+  await t.test('HTTP session creation', async () => {
+    const session = await create(headers);
+    checkRemote(session, d.hub.sessions.at(-1).id, 'working');
+  });
 });
 
 test('an open remote SSE ends before sending data after the source loses its registration', async t => {
