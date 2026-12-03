@@ -2,10 +2,6 @@
 
 One folder for two hosts: Claude Code (`.claude-plugin/`) and Codex CLI (`.codex-plugin/`, marketplace in `.agents/plugins/`). Both load the same `skills/`. Installed from GitHub, the Claude Code plugin `dispatch` is the repository root (`../.claude-plugin/plugin.json` points at `plugin/skills/` and `plugin/hooks/hooks.json`; the hook commands run `../hooks/*.mjs`, which load the hooks here), so the server comes with it. This folder on its own is the plugin of a release bundle and of Codex. Install steps and the skill list are in the [main README](../README.md#-install-the-skills).
 
-## Managed work
-
-Read the project’s `GET /api/state` before routing. Reuse the lead for the same feature. Give a new feature or fix its own lead, which starts its teammates. See [dispatch-team](skills/dispatch-team/SKILL.md#route-managed-work).
-
 ## Where the server comes from
 
 Both hosts copy the plugin into a cache, so `scripts/start.sh` and the `dispatch` skill look for the server in `DRAWING_HOME` (a Dispatch checkout), else two levels up (the repository root, as the GitHub install has it; the first `setup.sh --install` there runs `npm ci` and `npm run build`), else in the release `dispatch-update` installed (`${DRAWING_INSTALL_BASE:-~/.dispatch/drawing}/current`).

@@ -26,7 +26,7 @@ A browser question notification opens the asking session’s chat directly. If y
 - **Session board**. **전체** groups sessions by lead and includes a **관리자 연결 없음** group for unlinked sessions. Select a lead to see their subordinate sessions.
 - **Task board**. Check the stage, ETA and assignee in each task row. The ETA shows time remaining or time overdue when available. Unassigned tasks show **맡은 사람 없음**.
 - **Projects**. The sidebar shows the names and count of projects with confirmed running Dispatch services. Select a name to open that service’s board. Open the session board to see sessions.
-- **Agent teams**. Each feature has a lead who assigns work in separate git worktrees. Reviewers verify changes, and dedicated roles open and merge PRs.
+- **Agent teams**. A lead, implementers and reviewers (Claude Code, Codex or Gemini) work in their own git worktrees, review changes and open PRs.
 - **Branches and usage**. Open these views from the sidebar to check branches, costs and provider usage limits.
 
 ## 🚀 Quick start
