@@ -387,6 +387,37 @@ test('작업 알림 saves each switch independently and restores both after relo
   if (SHOTS) await group.screenshot({ path: join(SHOTS, 'settings-work-notifications.png') });
 });
 
+test('작업 시작 알림 reflects each save while SSE returns 503', options, async (t) => {
+  const { BASE, state, browser } = await openSettingsBrowser(t);
+  const page = await browser.newPage({ viewport: { width: 1440, height: 860 } });
+  let unavailableStreams = 0;
+  await page.route(`${BASE}/api/events`, async (route) => {
+    await route.fulfill({ status: 503 });
+    unavailableStreams++;
+  });
+  await page.goto(BASE);
+
+  await page.getByRole('button', { name: '설정', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '설정' });
+  const group = dialog.getByRole('group', { name: '작업 알림' });
+  const start = group.getByRole('switch', { name: '작업 시작 알림' });
+  await start.waitFor();
+  assert.equal(await start.isChecked(), false);
+
+  for (const checked of [true, false]) {
+    const posted = page.waitForResponse((res) => res.url() === `${BASE}/api/settings` && res.request().method() === 'POST');
+    await start.click();
+    const result = await posted;
+    assert.equal(result.status(), 200);
+    assert.deepEqual(result.request().postDataJSON(), { workStartNotifications: checked });
+    assert.equal((await result.json()).workStartNotifications, checked);
+    await group.getByText('저장했어요.', { exact: true }).waitFor();
+    assert.ok(unavailableStreams > 0, 'the event stream received a 503');
+    assert.equal((await state()).settings.workStartNotifications, checked);
+    assert.equal(await start.isChecked(), checked, 'the switch reflects the saved value after POST');
+  }
+});
+
 test('운영체제 알림 arbitration gives only one browser tab a notification', options, async (t) => {
   const { BASE, browser } = await openSettingsBrowser(t);
   const context = await browser.newContext();

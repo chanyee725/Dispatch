@@ -3,7 +3,8 @@
 // style switch (a team setting, saved through POST /api/settings `team`; read-only with Dispatch off, #620).
 import { useId, useState } from 'react';
 import { Switch } from '../../components/ui/switch';
-import { api, useDispatch } from '../../dispatch/store';
+import { api, apply, getState, useDispatch } from '../../dispatch/store';
+import type { Settings } from '../../../../shared/dispatch/types';
 import { turnAlertsOff, turnAlertsOn, useAlertStatus } from '../../dispatch/lib/notify';
 import { cn } from '../../lib/utils';
 import { TOAST_CATEGORIES } from '../../activity/appEvents';
@@ -41,7 +42,8 @@ function NotificationSetting({ setting, label, hint, ready }: {
     setPending(checked);
     setNote({ text: '' });
     try {
-      await api('POST', '/api/settings', { [setting]: checked });
+      const confirmed = await api<Settings>('POST', '/api/settings', { [setting]: checked });
+      apply('settings', { ...getState().settings, [setting]: confirmed[setting] });
       setNote({ text: '저장했어요.' });
     } catch {
       setNote({ text: '알림 설정을 저장하지 못했어요.', bad: true });
