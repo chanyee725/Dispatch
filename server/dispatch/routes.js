@@ -129,10 +129,10 @@ export function adapt([method, path, fn, opts]) {
   return {
     method,
     path,
-    async handler(req, res, _ctx, match, url, remote) {
+    async handler(req, res, _ctx, match, url, validateRemote) {
       try {
         const body = method === "GET" ? {} : await readBody(req, opts?.maxBody);
-        send(res, 200, await fn(match.slice(1), body ?? {}, url, remote));
+        send(res, 200, await fn(match.slice(1), body ?? {}, url, !!validateRemote));
       } catch (e) {
         if (!res.headersSent) send(res, e.status || 400, {
           error: e.message,

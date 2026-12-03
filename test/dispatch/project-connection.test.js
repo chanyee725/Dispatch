@@ -414,6 +414,51 @@ test('remote HTTP and SSE snapshots only expose board data while local clients k
   }
 });
 
+test('an open remote SSE ends before sending data after the source loses its registration', async t => {
+  const start = await fixture(t);
+  const source = await start('Dispatch');
+  const target = await start('sim-client');
+  const remote = await openStream(target, await connection(source, target));
+  const local = await openStream(target, { origin: target.base });
+  try {
+    await Promise.all([readThrough(remote, 'snapshot'), readThrough(local, 'snapshot')]);
+    await rm(join(source.workspaceDir, 'server.pid'));
+    target.app.ctx.hub.broadcast('tasks', []);
+    await readThrough(local, 'tasks');
+    assert.ok(await remote.read() === null, 'revoked stream must end before sending the next event');
+    assert.equal(target.app.ctx.hub.size, 1);
+  } finally {
+    await Promise.all([remote.close(), local.close()]);
+  }
+});
+
+test('an idle remote SSE ends at heartbeat after the source instance is replaced on the same port', async t => {
+  const start = await fixture(t);
+  const source = await start('Dispatch');
+  const target = await start('sim-client');
+  const headers = await connection(source, target);
+  const schedule = t.mock.method(globalThis, 'setInterval');
+  const remote = await openStream(target, headers);
+  try {
+    const heartbeat = schedule.mock.calls.find(call => call.arguments[1] === 25_000)?.arguments[0];
+    schedule.mock.restore();
+    assert.equal(typeof heartbeat, 'function');
+    await readThrough(remote, 'snapshot');
+    heartbeat();
+    assert.deepEqual(await remote.read(), { event: ': ping' });
+
+    await source.close();
+    const replacement = await start('Dispatch', { port: source.port });
+    const current = await connection(replacement, target);
+    assert.notEqual(current['x-dispatch-source-instance'], headers['x-dispatch-source-instance']);
+    heartbeat();
+    assert.ok(await remote.read() === null, 'replaced source must end an otherwise idle stream');
+    assert.equal(target.app.ctx.hub.size, 0);
+  } finally {
+    await remote.close();
+  }
+});
+
 test('same-origin and origin-less clients still use the existing write gate', async t => {
   const start = await fixture(t);
   const target = await start('sim-client');
