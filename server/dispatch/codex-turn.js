@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { onJsonLines } from "./hub-util.js";
 import { codexQuestion } from "./codex-questions.js";
 
@@ -56,7 +57,8 @@ export function codexTurn(proc, { threadId: resumeId, cwd, model, sandbox, text,
         const prompt = codexQuestion(method, params);
         if (prompt) {
           if (requests.has(id)) return;
-          const requestId = `codex:${typeof id}:${id}`;
+          // The CLI can reuse its wire IDs in the next process. The web handle belongs to this prompt.
+          const requestId = `codex:${randomUUID()}`;
           requests.set(id, requestId);
           question({ requestId, tool: prompt.tool, input: prompt.input, description: "", suggestions: [],
             respond(behavior, answers) {

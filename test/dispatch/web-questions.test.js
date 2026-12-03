@@ -16,6 +16,9 @@ const OPTIONS = [{ label: CHOICE }, { label: "개발 환경" }];
 const questions = [{ id: "path", question: QUESTION, header: "환경", options: OPTIONS }];
 const plain = `질문 1/1: ${QUESTION}\n1. ${CHOICE}\n2. 개발 환경`;
 const codexIds = { threadId: "fake-codex-thread", turnId: "fake-codex-turn" };
+const codexCompleted = {
+  method: "turn/completed", params: { threadId: codexIds.threadId, turn: { id: codexIds.turnId, status: "completed" } },
+};
 const MODEL = { claude: "claude-haiku-5-5", openai: "gpt-fake", gemini: "gemini-3.8-flash-low" };
 const BIN = { claude: "claude", openai: "codex", gemini: "agy" };
 const MODES = { claude: ["manual", "acceptEdits", "auto", "plan"], openai: ["auto", "plan"], gemini: ["acceptEdits", "auto", "plan"] };
@@ -111,7 +114,7 @@ async function fixture(t) {
   };
   const lead = await start("claude", "manual", claudeText("준비됐어요."));
   await until(() => hub.get(lead).status === "idle");
-  return { base, hub, lead, inputs, offers, start, post, put };
+  return { base, hub, lead, inputs, offers, start, post, put, root };
 }
 
 test("fake providers route supported structured questions and a teammate's plain question to the original session", async t => {
@@ -189,6 +192,33 @@ test("Codex form responses preserve the server request ID and approval and URL r
   assert.deepEqual(wire.find(message => message.id === 21).result, { action: "cancel", content: null, _meta: null });
   assert.equal(wire.find(message => message.id === 22).error.code, -32000);
   assert.deepEqual(wire.find(message => message.id === 23).result, { action: "accept", content: { path: CHOICE }, _meta: null });
+});
+
+test("a Codex request ID replay cannot answer a new process that reuses the wire ID", async t => {
+  const { hub, inputs, lead, post, put, root, start } = await fixture(t);
+  const gate = join(root, "complete-first-turn");
+  const ask = items => ({ id: 0, method: "item/tool/requestUserInput", params: { ...codexIds, questions: items } });
+  const id = await start("openai", "plan", [ask(questions), { $waitFor: gate }, codexCompleted], lead);
+  const pending = () => hub.publicSession(hub.get(id)).pending;
+  await until(() => pending().length === 1);
+  const first = pending()[0].requestId;
+  const reply = requestId => post(`/api/sessions/${id}/permission`, { requestId, behavior: "allow", answers: { "question:0": CHOICE } });
+  assert.equal((await reply(first)).status, 200);
+  writeFileSync(gate, "");
+  await until(() => !hub.rt(id).proc);
+  assert.equal(pending().length, 0);
+
+  put("openai", [ask([{ ...questions[0], id: "second", question: "Which second path?" }])]);
+  assert.equal((await post(`/api/sessions/${id}/message`, { text: "New question" })).status, 200);
+  await until(() => pending().length === 1);
+  const second = pending()[0].requestId;
+  assert.equal((await reply(first)).status, 400);
+  assert.notEqual(second, first);
+  assert.equal(pending()[0].requestId, second);
+  const replies = () => inputs.filter(input => input.id === id && input.message?.id === 0);
+  assert.equal(replies().length, 1);
+  assert.equal((await reply(second)).status, 200);
+  assert.deepEqual(replies()[1].message, { id: 0, result: { answers: { second: { answers: [CHOICE] } } } });
 });
 
 const browserEnabled = process.env.DRAW_E2E === "1" && process.env.CHROME && process.env.PLAYWRIGHT_CORE;
