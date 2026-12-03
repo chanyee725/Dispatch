@@ -115,7 +115,7 @@ test("cli: the real seam runs each fake agent CLI from a marked folder; others a
 const MODELS = [
   { id: "claude-fable-5-2", provider: "claude", efforts: ["low"], contextWindow: 200000 },
   { id: "gpt-fake-codex", provider: "openai", efforts: ["low", "medium"], contextWindow: 272000 },
-  { id: "gemini-3.8-flash-low", provider: "gemini", efforts: ["low"], contextWindow: 1000000 },
+  { id: "gemini-4-hydrogen-low", provider: "gemini", efforts: ["low"], contextWindow: 1000000 },
 ];
 const ROLES = [{ id: "impl", name: "구현자", model: "claude-fable-5-2", perm: "plan", prompt: "" }];
 
@@ -160,7 +160,7 @@ test("permission matrix: 4 modes through hub.create, never looser than chosen", 
 const LOOSE = ["--dangerously-skip-permissions", "bypassPermissions", "--yolo", "danger-full-access", "--dangerously-bypass-approvals-and-sandbox", "--full-auto"];
 const OTHER_MATRIX = {
   "gpt-fake-codex": { bin: "codex", plan: 'sandbox_mode="read-only"', auto: 'sandbox_mode="workspace-write"', acceptEdits: null, manual: null },
-  "gemini-3.8-flash-low": { bin: "agy", plan: "plan", auto: "auto", acceptEdits: "accept-edits", manual: null },
+  "gemini-4-hydrogen-low": { bin: "agy", plan: "plan", auto: "auto", acceptEdits: "accept-edits", manual: null },
 };
 
 test("permission matrix: Codex and agy get their own strict flag per mode, and the looser modes are refused", async () => {
@@ -213,7 +213,7 @@ test("resumeInterrupted resumes Claude, Codex and Gemini sessions; an unknown pr
   store.data.sessions = {
     c: { ...base, id: "c", n: 1, name: "C", provider: "claude", model: "claude-fable-5-2", status: "running" },
     o: { ...base, id: "o", n: 2, name: "O", provider: "openai", model: "gpt-fake-codex", status: "running" },
-    g: { ...base, id: "g", n: 3, name: "G", provider: "gemini", model: "gemini-3.8-flash-low", status: "waiting" },
+    g: { ...base, id: "g", n: 3, name: "G", provider: "gemini", model: "gemini-4-hydrogen-low", status: "waiting" },
     x: { ...base, id: "x", n: 4, name: "X", provider: "cursor", model: "x-model", status: "running", interrupted: true },
   };
   store.save = () => {};
@@ -285,7 +285,7 @@ test("hub.create refuses an unknown model, an effort the model lacks, and a prov
   await assert.rejects(hub.create({ items: [ok, { role: "impl", model: "gpt-x" }], commonPrompt: "hi", worktree: false }), e => e.status === 400 && /알 수 없는 모델/.test(e.message));
   await assert.rejects(hub.create({ items: [ok, { role: "impl", model: "gpt-fake-codex", perm: "plan", effort: "max" }], commonPrompt: "hi", worktree: false }), e => e.status === 400);
   hub.isConnected = p => p === "claude";
-  await assert.rejects(hub.create({ items: [ok, { role: "impl", model: "gemini-3.8-flash-low" }], commonPrompt: "hi", worktree: false }), /Gemini가 Drawing에 연결되지 않았어요/);
+  await assert.rejects(hub.create({ items: [ok, { role: "impl", model: "gemini-4-hydrogen-low" }], commonPrompt: "hi", worktree: false }), /Gemini가 Drawing에 연결되지 않았어요/);
   await new Promise(r => setTimeout(r, 50));
   assert.deepEqual(bin.calls(), []);
   assert.deepEqual(store.data.sessions, {});

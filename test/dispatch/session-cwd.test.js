@@ -8,7 +8,7 @@ import { createApp } from "../../server/app.js";
 import { setup } from "../../server/dispatch/index.js";
 import { fakeCliBin, fakeSpawner, until } from "../fixtures/fake-cli/index.mjs";
 
-const MODEL = "gemini-3.8-flash-low";
+const MODEL = "gemini-4-hydrogen-low";
 const CWD_ERROR = "세션 작업 폴더를 찾을 수 없어요";
 const CLI_ERROR = "CLI를 찾을 수 없어요";
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
