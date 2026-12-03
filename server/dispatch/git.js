@@ -292,6 +292,24 @@ async function branchBirth(root, ref) {
   } catch { return null; }
 }
 
+async function branchHasOwnCommits(root, ref, tip) {
+  const log = await out(git(root, "reflog", "show", "--format=%H%x09%gs", ref));
+  for (const entry of log.split("\n")) {
+    const [sha, action] = entry.split("\t");
+    if (!action) continue;
+    // Fast-forwards only move the ref. A rebase onto the resulting tip also adds no work.
+    const onto = /^rebase \(finish\): .* onto ([0-9a-f]{40})$/.exec(action)?.[1];
+    if (!/^(?:commit(?: \([^)]+\))?|am|cherry-pick|revert):/.test(action) && (!onto || onto === sha)) continue;
+    if (sha === tip) return true;
+    // Work made on this branch may have been discarded by a later reset.
+    try {
+      await git(root, "merge-base", "--is-ancestor", sha, tip);
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
 /**
  * Prove the exact candidate is on the live origin integration branch. Repositories without a
  * remote use their local integration branch. localSync describes the local branch independently.
@@ -305,8 +323,10 @@ export async function verifyMerged(root, commit) {
   try {
     const { stdout } = await git(root, "remote");
     const remotes = stdout.trim().split("\n").filter(Boolean);
-    if (remotes.length || await resolveRefTip(root, "refs/remotes/origin/develop") ||
-        await resolveRefTip(root, `refs/remotes/origin/${base}`)) {
+    const trackedDevelop = await resolveRefTip(root, "refs/remotes/origin/develop");
+    // A tracking ref identifies the expected branch; only the live remote can prove its tip.
+    if (trackedDevelop) base = "develop";
+    if (remotes.length || trackedDevelop || await resolveRefTip(root, `refs/remotes/origin/${base}`)) {
       if (!remotes.includes("origin")) throw new Error("Missing origin");
       const remote = await remoteIntegrationTip(root, base);
       base = remote.base;
@@ -326,8 +346,8 @@ export async function verifyMerged(root, commit) {
     await git(root, "merge-base", "--is-ancestor", sha, baseTip);
     if (proof.remoteTip && !isCommitSha(ref) && ref !== "HEAD") {
       const localRef = localBranchRef(ref);
-      const born = await branchBirth(root, localRef);
-      proof.branchHasCommits = !!born && born !== sha && await resolveBranchTip(root, localRef) === sha;
+      proof.branchHasCommits = await branchHasOwnCommits(root, localRef, sha) &&
+        await resolveBranchTip(root, localRef) === sha;
     }
     return { ok: true, commit: sha, base, ...proof, reason: null };
   } catch (e) {

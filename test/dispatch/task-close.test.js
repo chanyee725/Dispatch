@@ -258,6 +258,48 @@ test("remote merge closes the candidate even while local develop needs a fast-fo
   assert.equal(readFileSync(path.join(dir, "a.txt"), "utf8"), "uncommitted\n");
 });
 
+test("manual and automatic close keep cards open when stale origin/develop is missing remotely", async () => {
+  const { dir, g } = scratchRepo();
+  const remote = tmp("drawing-autoclose-remote-");
+  const candidate = g("rev-parse", "feat/905-done");
+  g("branch", "-m", "main");
+  g("init", "-q", "--bare", remote);
+  g("push", "-q", remote, "main");
+  g("remote", "add", "origin", remote);
+  g("update-ref", "refs/remotes/origin/develop", g("rev-parse", "main"));
+  const { hub, store } = await makeHub(dir);
+  const issues = createIssueList({ cwd: dir, env: fakeGh({}).env });
+  store.data.tasks = {
+    auto: task("auto", { commit: "feat/905-done" }),
+    manual: task("manual", { commit: candidate, stage: "blocked" }),
+  };
+
+  const manual = await hub.setTask(null, { id: "manual", stage: "done" });
+  const closed = await hub.autoCloseTasks(issues);
+  assert.deepEqual([manual.stage, manual.mergeCheck.ok, closed, store.data.tasks.auto.stage],
+    ["blocked", false, [], "merge"]);
+  assert.match(manual.mergeCheck.reason, /origin\/develop/);
+  assert.match(store.data.tasks.auto.autoCheck.reason, /origin\/develop/);
+});
+
+test("automatic close keeps the card open when the branch only fast-forwarded to origin/develop", async () => {
+  const { dir, head, g } = scratchRepo();
+  const remote = tmp("drawing-autoclose-remote-");
+  g("clone", "-q", "--bare", dir, remote);
+  g("remote", "add", "origin", remote);
+  g("fetch", "-q", "origin");
+  g("reset", "--hard", head);
+  g("switch", "-qc", "feat/906-sync-only");
+  g("merge", "-q", "--ff-only", "origin/develop");
+  const { hub, store } = await makeHub(dir);
+  const issues = createIssueList({ cwd: dir, env: fakeGh({}).env });
+  store.data.tasks = { auto: task("auto", { commit: "feat/906-sync-only", stage: "impl" }) };
+
+  assert.deepEqual(await hub.autoCloseTasks(issues), []);
+  assert.equal(store.data.tasks.auto.stage, "impl");
+  assert.match(store.data.tasks.auto.autoCheck.reason, /새 커밋이 없어요/);
+});
+
 for (const available of [true, false]) {
   test(`unverified candidate stays open when origin/develop is ${available ? "behind stale refs" : "unavailable"}`, async () => {
     const { dir, head, g } = scratchRepo();
