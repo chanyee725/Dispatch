@@ -138,7 +138,8 @@ export class HubTickets {
       return false;
     }
     delete this.store.data.tasks?.[ticket.sourceTaskId];
-    for (const member of team.reverse()) this.remove(member.id, { strict: true, preserveUsageTickets: true });
+    // Git can remove ignored files even if a prior status check found no changes.
+    for (const member of team.reverse()) this.remove(member.id, { keepWorktree: true, preserveUsageTickets: true });
     this.forgetParkLead(ticket.lead);
     ticket.status = "open";
     this.store.save();

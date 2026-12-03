@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../../server/dispatch/dispatch-store.js";
@@ -277,6 +277,35 @@ test("parking preserves ignored files and unreachable detached commits", async t
       }
     });
   }
+});
+
+test("park cleanup preserves ignored local files in nested dist directories", async t => {
+  const { hub, root, git } = await setup(t);
+  hub.start = () => {};
+  hub.dropDelayMs = 0;
+  const [lead] = await hub.create({ items: [{ role: "lead" }] });
+  const task = await hub.setTask(lead.id, { title: "Preserve ignored fixtures" });
+  await writeFile(join(root, ".git", "info", "exclude"), "fixtures/dist/\n");
+  const dir = join(lead.cwd, "fixtures", "dist");
+  await mkdir(dir, { recursive: true });
+  const localFile = join(dir, "local-only.txt");
+  await writeFile(localFile, "local work");
+  assert.match(git("-C", lead.cwd, "status", "--porcelain", "--ignored=matching"), /!! fixtures\/dist\//);
+
+  const remove = hub.remove.bind(hub);
+  let removal;
+  t.mock.method(hub, "remove", (...args) => (removal = remove(...args)));
+  const ticket = await hub.parkTask(task.id, { reason: "Pause" });
+  const keepAlive = setTimeout(() => {}, 1000);
+  try {
+    await removal;
+  } finally {
+    clearTimeout(keepAlive);
+  }
+
+  assert.equal(ticket.status, "open");
+  assert.equal(hub.get(lead.id), undefined);
+  assert.equal(await readFile(localFile, "utf8"), "local work");
 });
 
 test("a dead lead can be parked and startup completes a committed park intent", async t => {
