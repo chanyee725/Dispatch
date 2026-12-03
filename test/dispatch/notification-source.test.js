@@ -12,17 +12,68 @@ const session = {
   status: 'idle', state: 'resting', startedAt: now, stateSince: now,
 };
 
-function fixture(sessions = [], clock, board = [], taskOwner) {
+function fixture(sessions = [], clock, board = [], taskOwner, preferences = { workStartNotifications: true, workEndNotifications: true }) {
   const published = [];
   let at = now;
   const source = createNotificationSource({
     projectName: 'Example Project', sessions, providers: { openai: { connected: false } },
-    tasks: () => board, taskOwner, limits: () => null, guard: () => undefined,
+    tasks: () => board, taskOwner, preferences: () => preferences, limits: () => null, guard: () => undefined,
     publish: (key, event) => published.push([key, event]),
     now: clock ?? (() => at),
   });
   return { source, published, advance: (ms) => { at += ms; } };
 }
+
+for (const start of [false, true]) {
+  for (const end of [false, true]) {
+    test(`work start ${start}, work end ${end}: session, turn and activity events are independent`, () => {
+      const { source, published } = fixture([], undefined, [], undefined, {
+        workStartNotifications: start, workEndNotifications: end,
+      });
+      const starting = { ...session, folder: 'Workspace Project', task: '알림 설정 검증', status: 'starting' };
+      const running = { ...starting, status: 'running', state: 'working' };
+      const completed = { ...running, status: 'idle', state: 'resting', turns: 1 };
+      source.observe('session', starting);
+      source.observe('session', running);
+      source.observe('session', completed, { turnCompleted: true });
+      source.observe('session', completed, { turnCompleted: true });
+      source.observe('session', running);
+      source.observe('session', completed); // An idle transition alone is not a successful turn.
+      source.observe('session', { ...completed, status: 'done', state: 'done' });
+      const activity = { id: '100-1', at: now, sid: 'external', name: 'agent', file: 'fixture' };
+      source.observe('activity', { ...activity, kind: 'start', title: '별도 작업' });
+      source.observe('activity', { ...activity, id: '100-2', kind: 'finish' });
+      source.observe('activity', { ...activity, id: '100-3', kind: 'error' });
+      assert.deepEqual(published.map(([, e]) => e.body), [
+        ...(start ? ['세션을 시작했어요 · 알림 설정 검증'] : []),
+        ...(end ? ['에이전트가 작업을 끝냈어요'] : []),
+        ...(start ? ['에이전트가 작업을 시작했어요 · 알림 설정 검증'] : []),
+        ...(end ? ['세션이 끝났어요'] : []),
+        ...(start ? ['에이전트가 작업을 시작했어요 · 별도 작업'] : []),
+        ...(end ? ['에이전트가 작업을 끝냈어요'] : []),
+        '에이전트가 작업 중에 멈췄어요',
+      ]);
+      if (start) assert.equal(published[0][1].title, 'Workspace Project');
+    });
+  }
+}
+
+test('questions and approvals keep their alerts with work notifications off', () => {
+  const running = { ...session, status: 'running', state: 'working' };
+  const { source, published, advance } = fixture([running], undefined, [], undefined, {});
+  const approval = { ...running, status: 'waiting', state: 'waiting', pending: [{ requestId: 'approval-fixture' }] };
+  source.observe('session', approval);
+  advance(3 * 60_000);
+  source.checkAttention();
+  source.checkAttention();
+  source.observe('session', running);
+  source.observe('session', {
+    ...session, state: 'waiting', stateSince: now + 3 * 60_000, ask: 'private question fixture',
+  }, { turnCompleted: true });
+  assert.deepEqual(published.map(([, e]) => e.body), [
+    '3분 넘게 사람을 기다려요', '세션이 답을 기다려요',
+  ]);
+});
 
 test('saved failures and reconnect snapshots do not enqueue alerts', () => {
   const failed = { ...session, status: 'error', state: 'failed' };
@@ -138,10 +189,10 @@ test('explicit activity titles are bounded and sensitive or unrelated fields sta
 test('the live session path shares its workspace project across browser offers and native delivery', async (t) => {
   const hub = createHub();
   const sent = [];
-  const existing = { ...session, interrupted: true };
+  const existing = { ...session, interrupted: true, turns: 0 };
   const dispatchHub = Object.assign(Object.create(Hub.prototype), {
-    live: new Map(), store: { data: { sessions: { [existing.id]: existing }, settings: {} }, save() {} },
-    currentLimits: () => null, topFolders: async () => ['Workspace Project'],
+    live: new Map(), store: { data: { sessions: { [existing.id]: existing }, settings: { workStartNotifications: true } }, save() {} },
+    currentLimits: () => null, topFolders: async () => ['Workspace Project'], endTurn() {},
   });
   existing.folder = await dispatchHub.resolveFolder('Workspace Project', null);
   existing.cwd = '/example/Widget/.dispatch/wt/member-1';
@@ -149,7 +200,7 @@ test('the live session path shares its workspace project across browser offers a
     projectRoot: '/example/Widget', store: dispatchHub.store, hub: dispatchHub, providers: () => ({}),
   } } }, { notify: (...text) => sent.push(text) });
   t.after(notifications.close);
-  dispatchHub.on('session', (data) => hub.broadcast('session', data));
+  dispatchHub.on('session', (data, options) => hub.broadcast('session', data, options));
 
   dispatchHub.touch(existing, { status: 'running', interrupted: false });
   assert.deepEqual(sent, []);
@@ -159,7 +210,17 @@ test('the live session path shares its workspace project across browser offers a
   dispatchHub.touch(existing, { status: 'running' });
   assert.deepEqual(sent, [['Workspace Project', '에이전트가 작업을 시작했어요 · --작업 제목']]);
 
-  dispatchHub.touch(existing, { status: 'idle' });
+  dispatchHub.onClaude(existing, { type: 'result', subtype: 'success' });
+  assert.equal(sent.length, 1, 'end is still disabled while start is enabled');
+
+  dispatchHub.store.data.settings.workEndNotifications = true;
+  dispatchHub.touch(existing, { status: 'running' });
+  dispatchHub.onClaude(existing, { type: 'result', subtype: 'success' });
+  assert.deepEqual(sent.slice(1), [
+    sent[0],
+    ['에이전트 활동', '에이전트가 작업을 끝냈어요'],
+  ]);
+
   const offers = [];
   const req = new EventEmitter();
   hub.attach(req, {
@@ -180,7 +241,39 @@ test('the live session path shares its workspace project across browser offers a
   dispatchHub.touch(fresh, { status: 'running' });
   assert.equal(offers.length, 2);
   assert.deepEqual([offers[1].title, offers[1].body], ['Widget', '세션을 시작했어요']);
-  assert.equal(sent.length, 1);
+  dispatchHub.onClaude(existing, { type: 'result', subtype: 'success' });
+  dispatchHub.touch(existing, { status: 'idle' });
+  dispatchHub.kill(existing.id);
+  dispatchHub.kill(fresh.id, { sessionCleanup: true });
+  assert.equal(offers.length, 3, 'duplicate idle and cleanup do not add a finish');
+  assert.deepEqual([offers[2].title, offers[2].body], sent[2]);
+  assert.equal(sent.length, 3);
+});
+
+test('a provider result after an idle process update still completes the work once', () => {
+  const running = { ...session, status: 'running', turns: 0 };
+  const { source, published } = fixture([running], undefined, [], undefined, { workEndNotifications: true });
+  source.observe('session', { ...session, turns: 0 });
+  source.observe('session', { ...session, turns: 1 }, { turnCompleted: true });
+  source.observe('session', { ...session, turns: 1 }, { turnCompleted: true });
+  assert.deepEqual(published.map(([, e]) => e.body), ['에이전트가 작업을 끝냈어요']);
+});
+
+test('Claude errors and interrupted turns do not count as normal completions', () => {
+  const working = { ...session, provider: 'claude', status: 'running', turns: 0 };
+  const hub = Object.assign(Object.create(Hub.prototype), {
+    live: new Map(), store: { data: { sessions: { [working.id]: working }, settings: {} }, save() {} },
+    endTurn() {},
+  });
+  const { source, published } = fixture([hub.publicSession(working)], undefined, [], undefined, { workEndNotifications: true });
+  hub.on('session', (data, options) => source.observe('session', data, options));
+  hub.onClaude(working, { type: 'result', subtype: 'error', is_error: true });
+  hub.touch(working, { status: 'running' });
+  const runtime = hub.rt(working.id);
+  runtime.proc = { stdin: { write() {} } };
+  hub.interrupt(working.id);
+  hub.onClaude(working, { type: 'result', subtype: 'success' });
+  assert.deepEqual(published, []);
 });
 
 test('the live server event path reaches the native notifier with no SSE clients', (t) => {

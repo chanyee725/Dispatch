@@ -535,3 +535,47 @@ test('lead finish uses the saved setting, lead-only MCP and one SSE event per re
   assert.deepEqual(events.filter((e) => e.event === 'removed').map((e) => e.data.id), ['child', 'lead', 'auto']);
   assert.equal(hub.store.data.tasks[card.id].stage, 'done', 'verified cards remain on the board');
 });
+
+test('work notification settings default off and persist independent partial updates', async () => {
+  const { root, ws } = scratchRepo();
+  const { deps } = fakeDeps(root);
+  const stateFile = join(root, '.dispatch', 'state.json');
+  const pair = ({ workStartNotifications, workEndNotifications }) => [workStartNotifications, workEndNotifications];
+  let running;
+  try {
+    running = await start(ws, deps);
+    const settings = async () => (await (await fetch(`${running.base}/api/state`)).json()).settings;
+    const post = (patch) => fetch(`${running.base}/api/settings`, { method: 'POST', headers: W, body: JSON.stringify(patch) });
+    const reopen = async () => {
+      await running.stop();
+      running = null;
+      running = await start(ws, deps);
+    };
+    assert.deepEqual(pair(await settings()), [false, false]);
+
+    await running.stop();
+    running = null;
+    writeFileSync(stateFile, JSON.stringify({ settings: { osNotifications: false } }));
+    running = await start(ws, deps);
+    assert.deepEqual(pair(await settings()), [false, false]);
+    assert.equal((await settings()).osNotifications, false);
+
+    const startOn = await post({ workStartNotifications: true });
+    assert.equal(startOn.status, 200);
+    assert.deepEqual(pair(await startOn.json()), [true, false]);
+    await reopen();
+    assert.deepEqual(pair(await settings()), [true, false]);
+
+    const endOn = await post({ workEndNotifications: true });
+    assert.equal(endOn.status, 200);
+    assert.deepEqual(pair(await endOn.json()), [true, true]);
+    const invalid = await post({ workStartNotifications: false, workEndNotifications: 'false' });
+    assert.equal(invalid.status, 400);
+    await reopen();
+    assert.deepEqual(pair(await settings()), [true, true]);
+    assert.equal((await settings()).osNotifications, false);
+  } finally {
+    await running?.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

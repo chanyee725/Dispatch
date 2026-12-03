@@ -22,6 +22,7 @@ export function setup(ctx, { notify = process.env.NODE_TEST_CONTEXT ? () => {} :
     taskOwner: (task) => hub.ownerSession(task)?.id,
     limits: (at) => hub.currentLimits(at),
     guard: () => store.data.settings.guard,
+    preferences: () => store.data.settings,
     publish: delivery.publish,
   });
   const unsubscribe = ctx.hub.onBroadcast(source.observe);

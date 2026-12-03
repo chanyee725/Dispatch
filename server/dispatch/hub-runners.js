@@ -137,6 +137,7 @@ export class HubRunners {
     const settleStart = this.attach(s, proc, "close", onStart);
     const r = this.rt(s.id);
     r.pauseInterrupted = false;
+    r.claudeInterrupted = false;
     proc.stdin.on("error", () => {
       if (r.proc === proc && !s._killed) settleStart(false);
     });
@@ -248,8 +249,10 @@ export class HubRunners {
         // Keep the last assistant text after tool activity as the successful turn's final answer.
         r.finalReportSeq = m.is_error || r.pauseInterrupted ? 0 : (r.claudeTextSeq ?? 0);
         r.claudeTextSeq = 0;
+        const turnCompleted = !m.is_error && !r.claudeInterrupted;
         r.pauseInterrupted = false;
-        this.touch(s, { status: "idle", turns: s.turns + 1, turnsSinceRotate: (s.turnsSinceRotate ?? s.turns ?? 0) + 1 });
+        r.claudeInterrupted = false;
+        this.touch(s, { status: "idle", turns: s.turns + 1, turnsSinceRotate: (s.turnsSinceRotate ?? s.turns ?? 0) + 1 }, { turnCompleted });
         this.endTurn(s);
         break;
       }
@@ -309,7 +312,7 @@ export class HubRunners {
         settleStart(false);
         if (status === "completed") {
           runtime.finalReportSeq = finalSeq;
-          this.touch(s, { status: "idle", turns: s.turns + 1, turnsSinceRotate: (s.turnsSinceRotate ?? s.turns ?? 0) + 1 });
+          this.touch(s, { status: "idle", turns: s.turns + 1, turnsSinceRotate: (s.turnsSinceRotate ?? s.turns ?? 0) + 1 }, { turnCompleted: true });
           this.endTurn(s);
         } else if (status === "interrupted") {
           this.touch(s, { status: "idle" });
@@ -408,7 +411,7 @@ export class HubRunners {
     if (!text) text = "[Dispatch] 답변 없이 턴이 끝났다.";
     s.last = redact(clip(text, 400));
     runtime.lastText = text;
-    this.touch(s, { status: "idle", turns: s.turns + 1, turnsSinceRotate: (s.turnsSinceRotate ?? s.turns ?? 0) + 1 });
+    this.touch(s, { status: "idle", turns: s.turns + 1, turnsSinceRotate: (s.turnsSinceRotate ?? s.turns ?? 0) + 1 }, { turnCompleted: !blocked.length });
     this.endTurn(s);
   }
 
