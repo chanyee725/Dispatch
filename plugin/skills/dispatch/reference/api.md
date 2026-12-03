@@ -39,18 +39,18 @@ Monitoring fields, decided on the server so every view agrees:
 
 ## Create sessions
 
-Read the project’s `GET /api/state` before routing each managed request. Match the issue or task to its live lead. For the same feature, send the request once to that lead’s inbox. For a new feature or fix, create just its lead, even when another lead is active. The lead uses MCP `create_sessions` to create its own teammates.
+Read the project’s `GET /api/state` before routing each managed request. Match `sessions[].issue` to the issue number. For a quickfix without an issue, match the short, unique work title in `tasks[].title` and use `tasks[].lead` to find its live lead. For the same feature, send the request once to that lead’s inbox. For a new feature or fix, create just its lead, even when another lead is active. Set `items[].issue` when the work has an issue. For an issue-free quickfix, put the work title in the first brief and have the lead create its matching card before spawning teammates. A quickfix is visible by title once its card exists.
 
 ```bash
 curl -s -X POST http://127.0.0.1:4330/api/sessions "${H[@]}" -d '{
   "worktree": true,
   "items": [
-    { "role": "lead", "task": "Own issue #123. Scope: add refund receipts. Done when the reviewed change is integrated." }
+    { "role": "lead", "issue": 123, "task": "Own issue #123. Scope: add refund receipts. Done when the reviewed change is integrated." }
   ]
 }'
 ```
 
-Per item: `role` (required), `n` (copies, default 1), `model`, `effort` (one of the model's `efforts`), `perm` (`manual` · `acceptEdits` · `auto` · `plan`), `prompt` (replaces the role prompt), `task` (replaces `commonPrompt` for this item). Omitted fields use the role defaults. Returns `{ sessions: [...] }`.
+Per item: `role` (required), `n` (copies, default 1), `model`, `effort` (one of the model's `efforts`), `perm` (`manual` · `acceptEdits` · `auto` · `plan`), `prompt` (replaces the role prompt), `issue` (issue number exposed on the session in `GET /api/state`), `task` (replaces `commonPrompt` for this item). Omitted fields use the role defaults. Returns `{ sessions: [...] }`.
 
 ## Control a session
 
@@ -76,7 +76,7 @@ Direct the user to the asking session’s **대화** (Chat) tab. The browser sen
 
 ### Lead inbox
 
-Use this inbox for the lead’s own feature. A same-feature handoff transfers the existing card and selected teammates to a replacement lead. Start an independent feature with its own lead and card.
+Use this inbox for the lead’s own feature, including results from the shared merge role. A same-feature handoff transfers the existing card and selected teammates to a replacement lead. Start an independent feature with its own lead and card.
 
 Reuse the same `messageId` when retrying a request to either inbox route. IDs are case-sensitive and use 1–128 ASCII letters, digits, underscores, dots or hyphens. The server generates an ID when omitted. During the current server run, user IDs are tracked per lead and teammate IDs per sender. Requests with the same text and different IDs are separate entries.
 

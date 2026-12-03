@@ -42,6 +42,9 @@ test("the merge role stops on two open PRs for one issue and checks review and r
   const at = order.map(s => p.indexOf(s));
   assert.ok(at.every(i => i >= 0), `all steps named: ${at}`);
   assert.deepEqual([...at].sort((a, b) => a - b), at, "checks, merge, fast-forward, then the task closes");
+  assert.match(p, /commit에는 develop에 들어간 검토 대상의 전체 SHA를 넣는다/);
+  assert.match(p, /요청 관리자 ID가 현재 parent면 정상 턴 보고로 한 번만/);
+  assert.match(p, /parent가 다르거나 없으면 POST \/api\/sessions\/<lead-id>\/message/);
   assert.match(p, /x-drawing: 1/);
 });
 
@@ -50,7 +53,13 @@ test("the lead hands PRs and merges to the two roles and runs neither command it
   assert.match(merge, /너와 구현자는 PR을 열거나 머지하지 않는다/);
   assert.match(merge, /PR 담당\(pr\)/);
   assert.match(merge, /머지 담당\(merge\)/);
-  assert.match(merge, /살아 있는 머지 담당이 있으면 새로 만들지 않고/);
+  assert.match(merge, /list_sessions\(mine: false\)/);
+  assert.match(merge, /같은 프로젝트에 살아 있는 머지 담당이 있으면 새로 만들지 않고/);
+  assert.match(merge, /요청 관리자 ID를 준다/);
+  const cleanup = SPAWN_PROMPT.slice(SPAWN_PROMPT.indexOf("[완료]"));
+  assert.match(cleanup, /전체 SHA의 mergeCheck\.ok가 true인지 확인한다.*git branch -d/);
+  assert.match(cleanup, /POST \/api\/sessions\/<merge-id>\/parent/);
+  assert.match(cleanup, /이번 팀에서만 썼고 idle인 머지 담당은 종료한다/);
   assert.doesNotMatch(SPAWN_PROMPT, /^1\. gh pr merge/m, "the lead's own merge step is gone");
   assert.doesNotMatch(SPAWN_PROMPT, /네가 병합/);
   assert.doesNotMatch(role("lead").prompt, /PR을 병합한다/);
