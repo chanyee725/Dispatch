@@ -1139,10 +1139,14 @@ export class Hub extends EventEmitter {
 
   interrupt(id, { pause = false } = {}) {
     const s = this.get(id), r = this.live.get(id);
-    if (!s || !r?.proc) return;
+    if (!s || !(r?.proc || r?.cwdRecovery)) return;
     if (s.canSpawn && !pause) {
       r.leadInboxHeld = true;
       r.leadInboxResume = false;
+    }
+    if (r.cwdRecovery) {
+      r.cwdRecovery.cancelled = true;
+      return;
     }
     if (s.provider === "claude") {
       r.claudeInterrupted = true;

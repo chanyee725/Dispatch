@@ -83,9 +83,10 @@ export class HubRunners {
         const runtime = this.rt(s.id);
         const { cwd, branch } = s;
         const alreadyPaused = this.pausedFor(s);
-        const stillCurrent = () => this.get(s.id) === s && !s._killed && !this.stopping &&
+        const recovery = { cancelled: false };
+        const stillCurrent = () => !recovery.cancelled && this.get(s.id) === s && !s._killed && !this.stopping &&
           !runtime.proc && s.cwd === cwd && s.branch === branch;
-        runtime.cwdRecovery = true;
+        runtime.cwdRecovery = recovery;
         void recoverSessionCwd(this.root, { cwd, branch, worktree: true }, stillCurrent).then(restored => {
           runtime.cwdRecovery = false;
           if (!stillCurrent()) return onStart?.(false);

@@ -226,3 +226,23 @@ test("a resume overlapping an external restoration keeps the newer CLI failure",
   await f.module().store.flush();
   assert.equal(f.saved(s.id).cwdMissing, undefined);
 });
+
+test("interrupt cancels a turn waiting on cwd recovery and allows a later resume", async t => {
+  const f = await fixture(t);
+  const s = await f.create();
+  renameSync(s.cwd, join(f.root, "displaced"));
+  const { hub } = f.module();
+  const runtime = hub.rt(s.id);
+  const delivered = new Promise(resolve => hub.send(s.id, "resume", { onDelivery: resolve }));
+  assert.ok(runtime.cwdRecovery);
+  assert.equal(runtime.proc, null);
+  hub.interrupt(s.id);
+
+  assert.equal(await delivered, false);
+  assert.equal(runtime.cwdRecovery, false);
+  assert.equal(runtime.proc, null);
+  assert.equal(f.fake.calls().length, 1);
+
+  await f.send(s.id);
+  await until(() => f.fake.calls().length === 2 && f.idle(s.id));
+});
