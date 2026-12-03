@@ -10,6 +10,28 @@ import { branchGraph, diff } from "./git.js";
 import { issueAccounts } from "./ledger.js";
 import { NOTIFICATION_KEYS } from "./settings-migration.js";
 
+// The selected project's board and session controls. Global settings, provider
+// credentials/accounts, chat storage, workspace management and discovery stay local.
+const REMOTE_BOARD_ROUTES = {
+  GET: [
+    /^\/api\/(info|dispatch|state|events|tasks|tickets|timeline|usage|limits|branches|prs|issues)$/,
+    /^\/api\/branches\/(live|tree)$/,
+    /^\/api\/workspace\/(projects|pr-tracking)$/,
+    /^\/api\/sessions\/[\w-]+\/(messages|live|diff)$/,
+  ],
+  POST: [
+    /^\/api\/sessions(\/(clear|clear-done))?$/,
+    /^\/api\/sessions\/[\w-]+\/(message|interrupt|kill|remove|permission)$/,
+    /^\/api\/tasks\/[\w-]+\/park$/,
+    /^\/api\/tickets\/[\w-]+\/resume$/,
+  ],
+};
+
+export function isRemoteBoardRoute(method, pathname) {
+  return Object.hasOwn(REMOTE_BOARD_ROUTES, method) &&
+    REMOTE_BOARD_ROUTES[method].some(route => route.test(pathname));
+}
+
 const MAX_BODY = 1e6;
 const PR_BRANCHES = 12;
 

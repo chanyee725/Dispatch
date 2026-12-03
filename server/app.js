@@ -3,6 +3,9 @@ import { createServer } from 'node:http';
 import { basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHub } from './events.js';
+import { HUB_EVENTS } from './dispatch/index.js';
+import { isRemoteBoardRoute } from './dispatch/routes.js';
+import { isInstanceId } from './dispatch/service-projects.js';
 import { serveStatic } from './static.js';
 import { modules } from './modules.js';
 import { WorkspaceError, workspaceRoutes } from './workspaces.js';
@@ -29,6 +32,61 @@ const PROJECT_MODE_BLOCKED = [
   ['POST', /^\/api\/workspaces(\/open)?$/],
   ['DELETE', /^\/api\/workspaces$/],
 ];
+
+const CONNECTION_HEADERS = [
+  'x-dispatch', 'x-dispatch-version', 'x-dispatch-protocol', 'x-dispatch-instance', 'x-dispatch-source-instance',
+];
+const BROWSER_HEADERS = new Set([
+  'accept', 'accept-encoding', 'accept-language', 'cache-control', 'connection', 'content-length',
+  'dnt', 'host', 'origin', 'pragma', 'priority', 'referer', 'user-agent',
+]);
+const REMOTE_BOARD_EVENTS = new Set([...HUB_EVENTS, 'snapshot', 'settings', 'models', 'providers']);
+
+function isCrossOrigin(headers) {
+  if (headers.origin !== undefined) return headers.origin !== `http://${headers.host}`;
+  // A browser can leave Origin off a cross-origin navigation or no-cors GET.
+  return headers['sec-fetch-site'] === 'same-site' || headers['sec-fetch-site'] === 'cross-site';
+}
+
+async function authorizeProjectConnection(req, res, url, dispatch) {
+  const { headers } = req;
+  const origin = headers.origin;
+  const match = /^http:\/\/(?:127\.0\.0\.1|localhost):([1-9][0-9]{0,4})$/.exec(origin);
+  const sourcePort = Number(match?.[1]);
+  const target = dispatch?.connectionIdentity;
+  if (!target || !sourcePort || sourcePort > 65535) return false;
+
+  const preflight = req.method === 'OPTIONS';
+  const method = preflight ? headers['access-control-request-method'] : req.method;
+  if (!isRemoteBoardRoute(method, url.pathname)) return false;
+
+  let requested;
+  if (preflight) {
+    requested = (headers['access-control-request-headers'] ?? '').toLowerCase().split(',').map(name => name.trim());
+    if (new Set(requested).size !== requested.length ||
+        CONNECTION_HEADERS.some(name => !requested.includes(name)) ||
+        requested.some(name => name !== 'content-type' && !CONNECTION_HEADERS.includes(name))) return false;
+  } else if (headers['x-dispatch'] !== '1' || headers['x-dispatch-version'] !== target.version ||
+             headers['x-dispatch-protocol'] !== String(target.protocol) || headers['x-dispatch-instance'] !== target.instanceId ||
+             !isInstanceId(headers['x-dispatch-source-instance']) ||
+             (headers['content-type'] !== undefined && headers['content-type'] !== 'application/json') ||
+             Object.keys(headers).some(name => !BROWSER_HEADERS.has(name) && !name.startsWith('sec-') &&
+               name !== 'content-type' && !CONNECTION_HEADERS.includes(name))) {
+    return false;
+  }
+
+  const projects = await dispatch.serviceProjects(sourcePort);
+  const source = projects.find(project => !project.current && project.port === sourcePort)?.identity;
+  if (!source || (!preflight && source.instanceId !== headers['x-dispatch-source-instance'])) return false;
+
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  if (preflight) {
+    res.setHeader('Access-Control-Allow-Methods', method);
+    res.setHeader('Access-Control-Allow-Headers', requested.join(', '));
+    res.setHeader('Cache-Control', 'no-store');
+  }
+  return true;
+}
 
 /**
  * The git project's folder name for /api/info: the Dispatch module's project root when it runs, else in project
@@ -61,7 +119,10 @@ export async function createApp(opts = {}, { publicDir = PUBLIC_DIR, moduleList 
     },
   };
   const base = [
-    { method: 'GET', path: '/api/events', handler: (req, res) => hub.attach(req, res) },
+    {
+      method: 'GET', path: '/api/events',
+      handler: (req, res) => hub.attach(req, res, isCrossOrigin(req.headers) ? REMOTE_BOARD_EVENTS : null),
+    },
     // Folder name only, never the full path.
     {
       method: 'GET',
@@ -184,6 +245,15 @@ export async function createApp(opts = {}, { publicDir = PUBLIC_DIR, moduleList 
     try {
       const url = new URL(req.url, 'http://127.0.0.1');
       if (url.pathname.startsWith('/api/')) {
+        res.setHeader('Vary', req.method === 'OPTIONS'
+          ? 'Origin, Access-Control-Request-Method, Access-Control-Request-Headers'
+          : 'Origin');
+        if (isCrossOrigin(req.headers)) {
+          if (!(await authorizeProjectConnection(req, res, url, ctx.modules.dispatch))) {
+            return sendJson(res, 403, { error: 'forbidden' });
+          }
+          if (req.method === 'OPTIONS') return res.writeHead(204).end();
+        }
         if (req.method !== 'GET' && req.method !== 'HEAD' && !writeAllowed(req.headers)) {
           return sendJson(res, 403, { error: 'forbidden' });
         }
@@ -199,7 +269,7 @@ export async function createApp(opts = {}, { publicDir = PUBLIC_DIR, moduleList 
         return sendJson(res, 404, { error: 'not found' });
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { error: 'method not allowed' });
-      return await serveStatic(req, res, url.pathname, publicDir);
+      return await serveStatic(req, res, url.pathname, publicDir, !!ctx.modules.dispatch?.connectionIdentity);
     } catch (err) {
       // err.message can hold absolute paths; log only the error kind.
       console.error('request failed:', err.code ?? err.name);
@@ -225,9 +295,8 @@ export async function createApp(opts = {}, { publicDir = PUBLIC_DIR, moduleList 
 }
 
 /**
- * Every non-GET /api request needs a custom header: a browser can't send it cross-origin without a
- * preflight this server never approves, so another site can't write here. x-drawing: 1 is
- * Dispatch's own; x-dispatch: 1 is accepted for the Dispatch plugin.
+ * Every non-GET /api request needs a custom header. Cross-origin board requests
+ * must also pass the project connection gate before reaching this check.
  */
 export function writeAllowed(headers) {
   return headers['x-drawing'] === '1' || headers['x-dispatch'] === '1';
