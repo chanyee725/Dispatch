@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHub } from '../../server/events.js';
+import { Hub } from '../../server/dispatch/hub.js';
 import { setup } from '../../server/notifications/index.js';
 import { createNotificationSource } from '../../server/notifications/source.js';
 
@@ -100,4 +101,28 @@ test('the live server event path reaches the native notifier with no SSE clients
   hub.broadcast('settings', store.data.settings, { baseline: true });
   hub.broadcast('session', { ...session, status: 'done', state: 'done' });
   assert.equal(sent.length, 1);
+});
+
+test('only the unaddressed final question produces new-question and delayed OS offers', () => {
+  const sender = { ...session, status: 'running', state: 'working', canSpawn: true };
+  const recipient = { ...session, id: 'peer', name: 'Bo', parent: sender.id, status: 'running' };
+  const sessions = { [sender.id]: sender, [recipient.id]: recipient };
+  const hub = Object.assign(Object.create(Hub.prototype), {
+    live: new Map(), store: { data: { sessions, settings: {} }, save() {} },
+  });
+  const { source, published, advance } = fixture([hub.publicSession(sender)]);
+  hub.on('session', (s) => source.observe('session', s));
+  hub.rt(sender.id).lastText = '@Bo, 확인할까요?';
+  hub.touch(sender, { status: 'idle' });
+  // The threshold clock follows the same state-since timestamp as production.
+  advance(sender.stateSince - now + 3 * 60_000);
+  source.checkAttention();
+  assert.deepEqual(published, []);
+
+  hub.touch(sender, { status: 'running' });
+  hub.rt(sender.id).lastText = '@Unknown, 확인할까요?';
+  hub.touch(sender, { status: 'idle' });
+  advance(3 * 60_000);
+  source.checkAttention();
+  assert.deepEqual(published.map(([, e]) => e.body), ['세션이 답을 기다려요', '3분 넘게 사람을 기다려요']);
 });

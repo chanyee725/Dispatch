@@ -337,7 +337,7 @@ export class HubTickets {
     // A lead left idle past the length guard (the setting just turned on, a failed try): swap it now (#969).
     for (const s of this.sessions) {
       if (!s.parent && !this.live.get(s.id)?.leadInboxHeld && this.replaceDue(s) && this.replaceSession(s)) continue;
-      if (!s.canSpawn || s.status === "done") continue;
+      if (s.status === "done" || (!s.canSpawn && !this.live.get(s.id)?.leadInbox.length)) continue;
       this.drainLeadInbox(s);
     }
     this.checkTaskStuck(now);

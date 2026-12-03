@@ -6,9 +6,9 @@ import { parkText, verifiedParkRevisions } from "./park-ticket.js";
 // Persists session metadata and usage totals to <project>/.dispatch/state.json (paths.js). Transcripts are
 // never written: the Hub keeps them in memory only. Free text that came from a person or a CLI is
 // kept in memory and left out of the file: `last` (a clip of the latest reply), `prompt` (the role
-// prompt, read from the role again after a restart), `error` (CLI error text) and `ask` (the question
-// a reply ends with, #886).
-const MEMORY_ONLY = ["last", "prompt", "error", "ask"];
+// prompt, read from the role again after a restart), `error` (CLI error text) `ask` (the question
+// a reply ends with, #886), and the recipient of an in-memory question.
+const MEMORY_ONLY = ["last", "prompt", "error", "ask", "questionRecipient"];
 
 function maskParkFields(record, fields) {
   for (const key of fields) if (typeof record[key] === "string") record[key] = parkText(record[key]);

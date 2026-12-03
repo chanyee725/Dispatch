@@ -71,7 +71,7 @@ export interface Session {
   leadInboxCount?: number;
   /** Server-decided state; older servers omit it (see stateOf). */
   state?: SessionState;
-  /** Display name when a waiting lead has exactly one working teammate. */
+  /** Display name of the question recipient, or the only working teammate an idle lead is waiting for. */
   waitingTeammate?: string | null;
   /** When the session entered its current state. */
   stateSince?: number;

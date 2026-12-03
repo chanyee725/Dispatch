@@ -16,7 +16,7 @@ export class HubAutoRemove {
     if (!s || !this.team().autoRemoveDone || this.isTeamParking(s.id)) return "off";
     if (!s.parent || s.canSpawn) return "lead"; // only teammates; a lead is never removed by the server
     if (s.status !== "idle") return s.status; // running, waiting, error, done
-    if (s.asksUser) return "asks";
+    if (s.asksUser || s.questionRecipient) return "asks";
     const r = this.live.get(s.id);
     if (r?.perms.size) return "perm";
     if (r?.proc && r.pendingClaudeInputs?.size) return "input";
