@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { geminiUsageResult, geminiUsageWindows, GEMINI_USAGE_MS, mergeLimits, resetGeminiUsageCache, SharedLimits } from "../../server/dispatch/limits.js";
+import { CLAUDE_USAGE_MS, geminiUsageResult, geminiUsageWindows, GEMINI_USAGE_MS, mergeLimits, resetGeminiUsageCache, SharedLimits } from "../../server/dispatch/limits.js";
 
 async function tmpFile(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "dispatch-limits-"));
@@ -53,6 +53,35 @@ test("Claude usage polling shares a lease, keeps newer session values and retrie
   await a.pollClaude(fail, now);
   assert.equal(reads, 3);
   assert.equal(a.claude.five, 0.95);
+});
+
+test("Claude usage polling keeps a known reset for the observed window without expiring a fresh window", async t => {
+  const { Hub } = await import("../../server/dispatch/hub.js");
+  const shared = new SharedLimits(await tmpFile(t));
+  const start = 2_000_000_000_000;
+  const reset = start + 1_000;
+  let clock = start;
+  t.mock.method(Date, "now", () => clock);
+  await shared.setClaude({ five: 0.96, fiveReset: reset, sevenReset: start - 1_000, updatedAt: start - 1 });
+  const store = { data: { sessions: {}, settings: { guard: { enabled: true, five: 0.9, seven: 0.85 } } }, save() {} };
+  const hub = new Hub({ root: path.dirname(shared.file), store, models: [], roles: [], port: 0, limits: shared });
+  const weeklyReset = start + 604_800_000;
+
+  await shared.pollClaude(async () => ({
+    five: { utilization: 0.95, resetsAt: null },
+    seven: { utilization: 0.1, resetsAt: weeklyReset / 1000 },
+  }));
+  assert.match(hub.guardCheck(1), /5시간 한도 95%/);
+  assert.equal(shared.claude.sevenReset, weeklyReset);
+  assert.equal(shared.claude.fiveObservedAt, start);
+  clock = reset;
+  assert.equal(hub.guardCheck(1), null);
+  assert.equal(shared.claude.fiveReset, reset);
+
+  clock = start + CLAUDE_USAGE_MS;
+  await shared.pollClaude(async () => ({ five: { utilization: 0.97, resetsAt: null } }));
+  assert.equal(shared.claude.fiveReset, null);
+  assert.match(hub.guardCheck(1), /5시간 한도 97%/);
 });
 
 test("mergeLimits: the Claude section with the newer updatedAt wins", () => {

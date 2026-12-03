@@ -358,7 +358,9 @@ export class SharedLimits extends EventEmitter {
         next[slot] = used;
         next[observed] = startedAt;
         const reset = `${slot}Reset`;
-        if (claude[reset] === previous[reset]) {
+        // A missing reset can inherit the known boundary only if it belongs to this observation's window.
+        if (claude[reset] === previous[reset]
+          && (window.resetsAt != null || (claude[reset] != null && claude[reset] <= startedAt))) {
           next[reset] = window.resetsAt == null ? null : window.resetsAt * 1000;
         }
         changed = true;
