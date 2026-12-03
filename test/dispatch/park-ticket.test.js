@@ -351,6 +351,22 @@ test("parked free text is masked on disk and only Git commits survive as revisio
   for (const key of ["title", "note", "reason", "commonPrompt"]) assert.equal(persisted[key], masked, key);
 });
 
+test("parked notes redact an all-letter hex value adjacent to a separator on disk", async t => {
+  const { hub, store, git } = await setup(t);
+  const synthetic = "aBcDeF".repeat(6) + "abcd";
+  const sha = git("rev-parse", "HEAD");
+  const task = await hub.setTask(null, { title: "Mask a reference", note: `use ref=${synthetic}.` });
+  const ticket = await hub.parkTask(task.id, {
+    reason: "Pause", revisions: [{ sha: synthetic }, { branch: "develop", sha }],
+  });
+
+  const raw = await readFile(store.file, "utf8");
+  const saved = JSON.parse(raw).tickets[ticket.id];
+  assert.equal(saved.note, "use ref=[가림].");
+  assert.equal(raw.includes(synthetic), false);
+  assert.deepEqual(saved.revisions, [{ branch: "develop", sha }]);
+});
+
 test("reopening legacy parked state masks old free text and validates saved revision IDs", async t => {
   const { hub, store, git } = await setup(t);
   const sha = git("rev-parse", "HEAD");
