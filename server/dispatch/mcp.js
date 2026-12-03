@@ -51,23 +51,27 @@ const brief = s => ({
   leadInboxCount: s.leadInboxCount ?? 0,
 });
 
+const MESSAGE_ID = { type: "string", description: "관리자에게 같은 메시지를 다시 보낼 때 재사용하는 ID. 생략하면 자동으로 만들어요." };
+
+async function sendInboxMessage(path, text, messageId) {
+  try {
+    const result = await api("POST", path, { text, messageId });
+    return "delivered" in result ? { ...result, message_id: messageId } : result;
+  } catch (e) {
+    if (e.code !== "lead_inbox_full") throw e;
+    return { ok: false, code: e.code, waiting: e.waiting, limit: e.limit, message_id: messageId };
+  }
+}
+
 // Teammates get one tool: reach their lead mid-turn.
 const CHILD_TOOLS = [
   {
     name: "message_lead",
-    description: "관리자가 다음 턴에 볼 메시지를 보낸다. 대기열이 가득 차면 같은 message_id로 다시 보낸다. 마지막 답변은 자동으로 보고된다.",
+    description: "관리자에게 메시지를 접수한다. delivered는 CLI 전달 여부다. 대기열이 가득 차면 같은 message_id로 다시 보낸다. 마지막 답변은 자동으로 보고된다.",
     inputSchema: { type: "object", required: ["text"], properties: {
-      text: { type: "string" },
-      message_id: { type: "string", description: "같은 메시지를 다시 보낼 때 재사용하는 ID. 생략하면 자동으로 만들어요." },
+      text: { type: "string" }, message_id: MESSAGE_ID,
     } },
-    run: async ({ text, message_id: messageId = randomUUID() }) => {
-      try {
-        return { ...(await api("POST", `/api/sessions/${SELF}/to-lead`, { text, messageId })), message_id: messageId };
-      } catch (e) {
-        if (e.code !== "lead_inbox_full") throw e;
-        return { ok: false, code: e.code, waiting: e.waiting, limit: e.limit, message_id: messageId };
-      }
-    },
+    run: ({ text, message_id: messageId = randomUUID() }) => sendInboxMessage(`/api/sessions/${SELF}/to-lead`, text, messageId),
   },
 ];
 
@@ -143,9 +147,12 @@ const LEAD_TOOLS = [
   },
   {
     name: "send_message",
-    description: "세션에 추가 지시를 보낸다.",
-    inputSchema: { type: "object", required: ["session_id", "text"], properties: { session_id: { type: "string" }, text: { type: "string" } } },
-    run: async ({ session_id, text }) => { await api("POST", `/api/sessions/${session_id}/message`, { text }); return { ok: true }; },
+    description: "세션에 추가 지시를 보낸다. 관리자에게 보낼 때 ok는 접수 여부, delivered는 CLI 전달 여부다. 재시도에는 같은 message_id를 사용한다.",
+    inputSchema: { type: "object", required: ["session_id", "text"], properties: {
+      session_id: { type: "string" }, text: { type: "string" }, message_id: MESSAGE_ID,
+    } },
+    run: ({ session_id, text, message_id: messageId = randomUUID() }) =>
+      sendInboxMessage(`/api/sessions/${session_id}/message`, text, messageId),
   },
   {
     name: "set_task",
@@ -299,7 +306,10 @@ async function handle(msg) {
           ].filter(Boolean).join(". ") + `. 받는 인자: ${[Object.keys(props).join(", "), ...itemProps].join(" / ")}. 아무것도 보내지 않았으니 고쳐서 다시 호출하세요.`);
         }
         const out = await tool.run(args);
-        return reply(id, { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] });
+        return reply(id, {
+          content: [{ type: "text", text: JSON.stringify(out, null, 2) }],
+          ...(tool.name === "send_message" && out?.ok === false && out.code === "lead_inbox_full" && { isError: true }),
+        });
       } catch (e) {
         return reply(id, { content: [{ type: "text", text: `오류: ${e.message}` }], isError: true });
       }
