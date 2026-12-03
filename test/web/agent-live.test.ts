@@ -54,15 +54,15 @@ test('the panel follows back/forward and a pasted hash, without writing the hash
     writes = 0;
     // Back to an entry without agent=: the panel closes, nothing is written.
     loc.hash = '#file=a.dpx.json';
-    followHash();
+    followHash(agentFromHash(loc.hash));
     assert.equal(writes, 0);
     openAgentLive('s1', { trigger: null });
     assert.equal(loc.hash, '#file=a.dpx.json&agent=s1', 'it was closed, so this opens it again rather than toggling off');
     // A pasted hash naming another agent switches to it.
     writes = 0;
     loc.hash = '#file=a.dpx.json&agent=s2';
-    followHash();
-    followHash();
+    followHash(agentFromHash(loc.hash));
+    followHash(agentFromHash(loc.hash));
     assert.equal(writes, 0);
     openAgentLive('s2', { trigger: null });
     assert.equal(loc.hash, '#file=a.dpx.json', 's2 was open, so the same sid toggles it off');

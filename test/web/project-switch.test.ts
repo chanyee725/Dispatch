@@ -134,3 +134,28 @@ test('body APIs switch projects while shell metadata, theme and history stay on 
     { url: '/api/chats', method: 'DELETE', instance: null },
   ]);
 });
+
+test('a dispatched write completes at its captured server while the new project handles new writes', async () => {
+  const finished: string[] = [];
+  const requests: { url: string; signal?: AbortSignal | null; finish: () => void }[] = [];
+  const transport = createProjectTransport((url, init) => new Promise((resolve, reject) => {
+    const path = String(url);
+    init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+    requests.push({
+      url: path, signal: init?.signal,
+      finish: () => { finished.push(path); resolve(Response.json({ ok: true })); },
+    });
+  }));
+  const localScope = transport.scope();
+  const oldWrite = localScope.fetch('/api/sessions/one/message', { method: 'POST', body: '{}' });
+  const obsolete = assert.rejects(oldWrite, { name: 'AbortError' });
+  const nextScope = transport.activate(remote);
+  assert.equal(requests[0].signal?.aborted ?? false, false, 'switching must not abort an in-flight POST');
+  await assert.rejects(localScope.fetch('/api/sessions/one/kill', { method: 'POST' }), { name: 'AbortError' });
+  const newWrite = nextScope.fetch('/api/sessions/two/message', { method: 'POST', body: '{}' });
+  requests[0].finish();
+  requests[1].finish();
+  await obsolete;
+  assert.deepEqual(await (await newWrite).json(), { ok: true });
+  assert.deepEqual(finished, ['/api/sessions/one/message', 'http://localhost:4102/api/sessions/two/message']);
+});

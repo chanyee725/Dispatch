@@ -7,32 +7,14 @@ import { returnToOrigin } from './origin.ts';
 
 export type LiveFrom = 'sidebar' | 'doc' | 'board' | 'node' | 'palette' | 'sheet';
 
-const AGENT_RE = /(?:^#|&)agent=([^&]*)/;
-
-/** The `agent=` value of a hash, or null. */
-export function agentFromHash(hash: string): string | null {
-  const m = AGENT_RE.exec(hash);
-  if (!m || !m[1]) return null;
-  try {
-    return decodeURIComponent(m[1]);
-  } catch {
-    return null;
-  }
-}
-
-/** The hash with its `agent=` part set to `sid` (null drops it); every other part is kept. */
-export function withAgent(hash: string, sid: string | null): string {
-  const parts = hash.replace(/^#/, '').split('&').filter((p) => p && !p.startsWith('agent='));
-  if (sid) parts.push(`agent=${encodeURIComponent(sid)}`);
-  return parts.length ? `#${parts.join('&')}` : '';
-}
+import { withAgent } from '../projectNav.ts';
+export { agentFromHash, withAgent } from '../projectNav.ts';
 
 let target: string | null = null;
 let trigger: HTMLElement | null = null;
 /** The path the panel head shows before the agent's name (#942), e.g. ['대시보드', '실행 중인 세션']. */
 let trail: readonly string[] = [];
 let chatRequest: { requestId?: string } | null = null;
-let hashRead = false;
 let sheets = 0;
 const subs = new Set<() => void>();
 const notify = () => {
@@ -47,25 +29,9 @@ function writeHash(sid: string | null) {
   window.history.replaceState(window.history.state ?? { drawing: 1 }, '', `${pathname}${search}${next}`);
 }
 
-/** Reads `agent=` from the address bar once, so a reload reopens the panel, then follows it on `hashchange`. */
-function readHashOnce() {
-  if (hashRead || typeof window === 'undefined') return;
-  hashRead = true;
-  const sid = agentFromHash(window.location.hash);
-  if (sid && !target) target = sid;
-  window.addEventListener('hashchange', followHash);
-}
-
-/**
- * Back/forward or a hash typed into the address bar: the panel follows the `agent=` part (gone → closes, another sid
- * → shows it). Never writes the hash itself (the hash already says it, and replaceState fires no `hashchange`), so
- * this cannot loop.
- */
-export function followHash(): void {
-  const sid = agentFromHash(window.location.hash);
+/** The shell has already checked this history entry against the selected project's session list. */
+export function followHash(sid: string | null): void {
   if (sid === target) return;
-  // Gone: close as the close button does (the hash write in it is a no-op, the hash has no agent= any more).
-  if (!sid) return closeAgentLive();
   target = sid;
   trigger = null;
   trail = [];
@@ -75,7 +41,6 @@ export function followHash(): void {
 
 /** Opens the live view of `sid`. Opening the one already open closes it (a toggle from the same trigger). */
 export function openAgentLive(sid: string, opts: { trigger?: HTMLElement | null; from?: LiveFrom; trail?: readonly string[]; chat?: { requestId?: string } } = {}): void {
-  readHashOnce();
   if (!sid) return;
   if (target === sid && opts.from !== 'sheet' && !opts.chat) return closeAgentLive();
   target = sid;
@@ -103,18 +68,17 @@ export function closeAgentLive(): void {
 }
 
 const subscribe = (f: () => void) => {
-  readHashOnce();
   subs.add(f);
   return () => void subs.delete(f);
 };
 
 export const useAgentLiveChatRequest = () => useSyncExternalStore(subscribe, () => chatRequest);
-const read = () => target;
+export const getLiveTarget = () => target;
 const readTrail = () => trail;
 const readSheets = () => sheets > 0;
 
 /** Which sid is open (for aria-expanded on triggers), null when closed. */
-export const useAgentLiveTarget = () => useSyncExternalStore(subscribe, read, read);
+export const useAgentLiveTarget = () => useSyncExternalStore(subscribe, getLiveTarget, getLiveTarget);
 /** The open panel's path (empty when opened from somewhere without one, e.g. a reload or the address bar). */
 export const useAgentLiveTrail = () => useSyncExternalStore(subscribe, readTrail, readTrail);
 
@@ -150,7 +114,6 @@ export function resetLiveStore() {
   target = null;
   trigger = null;
   trail = [];
-  hashRead = true;
   sheets = 0;
   notify();
 }

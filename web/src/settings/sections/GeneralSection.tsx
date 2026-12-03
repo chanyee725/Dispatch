@@ -2,6 +2,7 @@
 // startup and shared defaults (UserDefaultsForm, #724) and the answer
 // style switch (a team setting, saved through POST /api/settings `team`; read-only with Dispatch off, #620).
 import { useId, useState } from 'react';
+import { useProjectScope } from '../../root/ProjectScope';
 import { Switch } from '../../components/ui/switch';
 import { api, apply, getState, useDispatch } from '../../dispatch/store';
 import type { Settings } from '../../../../shared/dispatch/types';
@@ -34,6 +35,7 @@ function NotificationSetting({ setting, label, hint, ready }: {
 }) {
   const id = useId();
   const hintId = useId();
+  const { signal } = useProjectScope();
   const saved = useDispatch((s) => s.settings[setting]);
   const [pending, setPending] = useState<boolean | null>(null);
   const [note, setNote] = useState<{ text: string; bad?: boolean }>({ text: '' });
@@ -43,6 +45,7 @@ function NotificationSetting({ setting, label, hint, ready }: {
     setNote({ text: '' });
     try {
       const confirmed = await api<Settings>('POST', '/api/settings', { [setting]: checked });
+      if (signal.aborted) return;
       apply('settings', { ...getState().settings, [setting]: confirmed[setting] });
       setNote({ text: '저장했어요.' });
     } catch {

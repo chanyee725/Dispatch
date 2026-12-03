@@ -162,13 +162,22 @@ export function createProjectTransport(request: typeof fetch = fetchRequest) {
     return {
       generation, remote, signal,
       async fetch(path, init) {
-        const combined = init?.signal ? AbortSignal.any([signal, init.signal]) : signal;
-        combined.throwIfAborted();
-        const result = remote
-          ? await fetchRemote(request, remote, path, { ...init, signal: combined })
-          : await request(path, { ...init, signal: combined });
-        combined.throwIfAborted();
-        return result;
+        signal.throwIfAborted();
+        const method = (init?.method ?? 'GET').toUpperCase();
+        // Navigation owns reads. A dispatched mutation stays with the server it was sent to.
+        const read = method === 'GET' || method === 'HEAD';
+        const requestSignal = read ? (init?.signal ? AbortSignal.any([signal, init.signal]) : signal) : init?.signal;
+        requestSignal?.throwIfAborted();
+        const options = { ...init, signal: requestSignal };
+        try {
+          const result = remote ? await fetchRemote(request, remote, path, options) : await request(path, options);
+          requestSignal?.throwIfAborted();
+          signal.throwIfAborted();
+          return result;
+        } catch (error) {
+          signal.throwIfAborted();
+          throw error;
+        }
       },
     };
   }

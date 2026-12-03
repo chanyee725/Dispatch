@@ -5,7 +5,7 @@
 // `#board=timeline` opens this same screen and scrolls to the 타임라인 card.
 // Rendered by App.tsx for `section.kind === 'board'` (the /dispatch address redirects there).
 // Loaded lazily so the editor bundle does not carry it. Numbers and names only: no transcript text is read here.
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, MoreHorizontal, Plus } from 'lucide-react';
 import { LazyBoundary } from '../LazyBoundary';
 import { Alert } from '../components/ui/alert';
@@ -13,7 +13,8 @@ import { Button } from '../components/ui/button';
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import { cn } from '../lib/utils';
 import { PageHeader } from '../components/PageHeader';
-import { useProjectList } from './useProjectList';
+import type { ProjectList } from './useProjectList';
+import { SettingsModal } from '../settings/SettingsEntry';
 import { boardHash, plainClick, type BoardExtra, type BoardTab } from '../projectNav';
 import { Card, DashColumn, DashGrid, EmptyState } from '../home/dash';
 import { OffNote, useDispatchStatus } from '../settings/DispatchOff';
@@ -44,10 +45,9 @@ import { askConfirm } from '../appDialog';
 import { useIssues, usePrTracking as usePrTrackingOn } from '../home/projectFeeds';
 import { issueTitles, taskSummary, type TaskSummary } from '../home/taskSummary';
 
-const SettingsDialog = lazy(() => import('../settings/SettingsDialog'));
-
 export type BoardProps = {
   tab: BoardTab;
+  projectList: ProjectList;
   /** undefined = 전체 프로젝트, null = 미분류, else a project folder path. */
   folder?: string | null;
   onRoute: (tab: BoardTab, folder: string | null | undefined) => void;
@@ -65,7 +65,7 @@ export default function SessionBoard(p: BoardProps) {
   const online = useDispatch((s) => s.online);
   const unavailable = useDispatch((s) => s.unavailable);
   const offStatus = useDispatchStatus();
-  const [projects, listState] = useProjectList();
+  const [projects, listState] = p.projectList;
   const scope: Scope = p.folder;
   const known = useMemo(() => knownFolders(projects.map((x) => x.path), scope, listState === 'ready'), [projects, scope, listState]);
   const names = useMemo(() => new Map(projects.map((x) => [x.path, x.name])), [projects]);
@@ -155,11 +155,7 @@ export default function SessionBoard(p: BoardProps) {
           )}
         </main>
         {creating && <CreateSessionDialog folder={typeof scope === 'string' ? scope : undefined} onClose={() => setCreating(false)} />}
-        {settings && (
-          <Suspense fallback={null}>
-            <SettingsDialog section={settings} onClose={() => setSettings(null)} />
-          </Suspense>
-        )}
+        {settings && <SettingsModal section={settings} onClose={() => setSettings(null)} />}
         <AlertWatcher onOpen={(id) => openSession(id, null)} />
       </div>
     </ScopeProvider>

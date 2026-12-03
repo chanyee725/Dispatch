@@ -188,8 +188,132 @@ test('the fixed shell switches registered boards, protects actions and keeps leg
   await post(peer, `/api/sessions/${member.id}/kill`);
   await page.clock.fastForward(16_000);
   await waitCount('Sim Client', 1);
+  await mkdir(join(root, '.dispatch', 'history-fixture'));
   const shellSession = await make(base, 'lead');
   await waitCount('Dispatch', 1);
+
+  const openFixturePage = async (hash) => {
+    const fixturePage = await browser.newPage({ viewport: { width: 1280, height: 640 }, reducedMotion: 'reduce' });
+    await fixturePage.route('**/*', route =>
+      scratchOrigins.has(new URL(route.request().url()).origin) ? route.continue() : route.abort());
+    fixturePage.setDefaultTimeout(4_000);
+    await fixturePage.goto(`${base}?fixture=history${hash}`);
+    return fixturePage;
+  };
+  await t.test('the settings hash uses the same remote link as the sidebar entry', async () => {
+    const fixturePage = await openFixturePage('#board');
+    try {
+      const requests = [];
+      fixturePage.on('request', request => requests.push(request));
+      const remoteRow = fixturePage.locator('[data-project-port]').getByText('Sim Client', { exact: true });
+      await remoteRow.click();
+      await fixturePage.locator('[aria-current="location"]').filter({ hasText: 'Sim Client' }).waitFor();
+      await fixturePage.evaluate(() => { location.hash = '#board=settings'; });
+      const dialog = fixturePage.getByRole('dialog', { name: '설정', exact: true });
+      await dialog.waitFor();
+      const link = dialog.getByRole('link', { name: '기존 주소에서 설정 열기' });
+      assert.equal(await link.count(), 1);
+      assert.equal(await link.getAttribute('href'), `${peer}#board=settings`);
+      assert.equal(await dialog.getByText('대화 기록 모두 지우기', { exact: true }).count(), 0);
+      assert.equal(requests.some(request => request.url().endsWith('/api/chats')), false);
+    } finally {
+      await fixturePage.close();
+    }
+  });
+
+  await t.test('a dispatched write can finish on the previous server without updating the new board', async () => {
+    const fixturePage = await openFixturePage('#board');
+    let releaseWrite;
+    const gate = new Promise(resolve => { releaseWrite = resolve; });
+    try {
+      const routeWrite = '/api/sessions/clear';
+      await fixturePage.route(new URL(routeWrite, base).href, async route => {
+        await gate;
+        await route.fulfill({ json: { removed: 81 } });
+      });
+      await fixturePage.route(new URL(routeWrite, peer).href, route => route.fulfill({
+        json: { removed: 2 }, headers: { 'access-control-allow-origin': new URL(base).origin },
+      }));
+      const submit = async () => {
+        await fixturePage.getByRole('button', { name: '더 보기', exact: true }).click();
+        await fixturePage.getByRole('menuitem', { name: '모든 세션 정리', exact: true }).click();
+        await fixturePage.locator('[data-app-dialog]').getByRole('button', { name: '모두 정리' }).click();
+      };
+      const requestFor = origin => fixturePage.waitForRequest(request =>
+        request.method() === 'POST' && request.url() === new URL(routeWrite, origin).href);
+      const startedOnShell = requestFor(base);
+      const finishedOnShell = fixturePage.waitForResponse(response =>
+        response.request().method() === 'POST' && response.url() === new URL(routeWrite, base).href);
+      await submit();
+      await startedOnShell;
+      await fixturePage.locator('[data-project-port]').getByText('Sim Client', { exact: true }).click();
+      await fixturePage.locator('[aria-current="location"]').filter({ hasText: 'Sim Client' }).waitFor();
+      const startedOnPeer = requestFor(peer);
+      await submit();
+      assert.equal(await (await startedOnPeer).headerValue('x-dispatch-instance'), target.instanceId);
+      await fixturePage.getByText('세션 2개를 정리했어요.', { exact: true }).waitFor();
+      releaseWrite();
+      assert.deepEqual(await (await finishedOnShell).json(), { removed: 81 });
+      assert.equal(await fixturePage.getByText('세션 81개를 정리했어요.', { exact: true }).count(), 0);
+      assert.equal(await fixturePage.getByText('세션 2개를 정리했어요.', { exact: true }).count(), 1);
+    } finally {
+      releaseWrite();
+      await fixturePage.close();
+    }
+  });
+
+  await t.test('history restores same-server scope and strips scope owned by another server', async () => {
+    const sid = encodeURIComponent(shellSession.id);
+    const scopedHash = `#board=usage&folder=history-fixture&agent=${sid}`;
+    const fixturePage = await openFixturePage(scopedHash);
+    try {
+      const sidebar = fixturePage.getByRole('navigation', { name: '사이드바', exact: true });
+      const nav = name => sidebar.locator(`[data-nav="${name}"]`);
+      const originalSidebar = await sidebar.elementHandle();
+      const scroller = sidebar.locator('[data-slot="sidebar-content"]');
+      await scroller.evaluate(node => { node.style.maxHeight = '150px'; node.scrollTop = 12; });
+      const initialScroll = await scroller.evaluate(node => node.scrollTop);
+      const shellLive = fixturePage.locator('dialog.agent-live');
+      await fixturePage.getByRole('region', { name: 'history-fixture 사용량' }).waitFor();
+      await shellLive.waitFor();
+      await nav('branches').evaluate(node => node.click());
+      await fixturePage.goBack();
+      await fixturePage.waitForURL(url => url.hash === scopedHash);
+      await shellLive.waitFor();
+      assert.equal(await scroller.evaluate(node => node.scrollTop), initialScroll);
+      await fixturePage.goForward();
+      assert.ok(new URL(fixturePage.url()).hash.startsWith('#board=branches'));
+      const toPeer = [];
+      fixturePage.on('request', request => {
+        if (new URL(request.url()).origin === new URL(peer).origin) toPeer.push(request.url());
+      });
+      await sidebar.locator('[data-project-port]').getByText('Sim Client', { exact: true }).evaluate(node => node.click());
+      await sidebar.locator('[aria-current="location"]').filter({ hasText: 'Sim Client' }).waitFor();
+      assert.equal(new URL(fixturePage.url()).hash, '#board=branches');
+      await nav('usage').evaluate(node => node.click());
+      await fixturePage.goBack();
+      await fixturePage.goBack();
+      await fixturePage.waitForURL(url => url.hash === '#board=usage');
+      assert.equal(await shellLive.count(), 0);
+      assert.equal(toPeer.some(url => url.includes(`/api/sessions/${sid}/`) || url.includes('history-fixture')), false);
+      assert.ok(await sidebar.evaluate((node, previous) => node === previous, originalSidebar));
+      assert.equal(new URL(fixturePage.url()).search, '?fixture=history');
+
+      // An unowned pasted hash is accepted only for a session and folder in the selected snapshot.
+      await fixturePage.evaluate(hash => { location.hash = hash; }, scopedHash);
+      await fixturePage.waitForURL(url => url.hash === '#board=usage');
+      assert.equal(toPeer.some(url => url.includes(`/api/sessions/${sid}/`) || url.includes('history-fixture')), false);
+
+      const peerLive = fixturePage.waitForRequest(request => request.url() === new URL(`/api/sessions/${lead.id}/live`, peer).href);
+      await fixturePage.evaluate(peerSid => { location.hash = `#board&agent=${peerSid}`; }, lead.id);
+      await peerLive;
+      await shellLive.waitFor();
+      await fixturePage.goBack();
+      await shellLive.waitFor({ state: 'detached' });
+    } finally {
+      await fixturePage.close();
+    }
+  });
 
   const scroller = sidebar.locator('[data-slot="sidebar-content"]');
   await scroller.evaluate((node) => { node.style.maxHeight = '160px'; });

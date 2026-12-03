@@ -1,13 +1,30 @@
-import { boardHash, parseBoardHash, type BoardSection } from '../projectNav';
-import { agentFromHash, withAgent } from '../live/store';
+import { boardHash, parseBoardHash, withAgent, type BoardSection } from '../projectNav.ts';
+import type { ProjectScope } from '../lib/projectTransport.ts';
 
-// The 세션 보드's address, plus the open agent live view (`&agent=<sid>`, web/src/live/store.ts).
-// A new history entry when it changes, so back/forward walk the board's tabs and scope.
-export const setBoardHash = (b: BoardSection, replace = false) => {
-  const url = `${window.location.pathname}${window.location.search}${withAgent(boardHash(b), agentFromHash(window.location.hash))}`;
-  if (`${window.location.pathname}${window.location.search}${window.location.hash}` === url) return;
-  if (replace) window.history.replaceState({ drawing: 1 }, '', url);
-  else window.history.pushState({ drawing: 1 }, '', url);
+export const historyOwner = ({ remote }: ProjectScope) =>
+  remote ? `${remote.origin}/${remote.target.instanceId}` : 'shell';
+
+export function withoutProjectScope(hash: string, remove: { folder?: boolean; agent?: boolean }) {
+  if (!remove.folder && !remove.agent) return hash;
+  const parts = hash.replace(/^#/, '').split('&').filter(part => {
+    const key = part.split('=', 1)[0];
+    return !(remove.folder && key === 'folder') && !(remove.agent && key === 'agent');
+  });
+  return parts.some(Boolean) ? `#${parts.join('&')}` : '';
+}
+
+export function replaceProjectHash(hash: string, owner: string) {
+  const { location, history } = window;
+  if (hash === location.hash && history.state?.dispatchProject === owner) return;
+  history.replaceState({ ...history.state, dispatchProject: owner }, '', location.pathname + location.search + hash);
+}
+
+export const setBoardHash = (b: BoardSection, owner: string, sid: string | null, replace = false) => {
+  const { location, history } = window;
+  const hash = withAgent(boardHash(b), sid);
+  if (replace || hash === location.hash) replaceProjectHash(hash, owner);
+  else history.pushState({ drawing: 1, dispatchProject: owner }, '', location.pathname + location.search + hash);
 };
+
 /** The board route of the address this page opened with, if any. */
 export const initialBoard = () => parseBoardHash(window.location.hash);
