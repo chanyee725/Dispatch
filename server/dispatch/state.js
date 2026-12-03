@@ -25,25 +25,38 @@ export const askOf = text => (text ? askLineOf(text) : "");
 
 const ADDRESSEE = /^(?:@(?<mention>[\p{L}\p{N}-]+)(?=\s|[,，:：]|$)|(?<name>[\p{L}\p{N}-]+?)(?:(?<honorific>님)\s*[,，:：]|[:：]))/u;
 
+const ADDITIONAL_ADDRESSEE = /(?:^|[^\p{L}\p{N}_@-])(?:@(?<mention>[\p{L}\p{N}-]+)|[\p{L}\p{N}-]+님(?=\s*[,，:：]))/u;
+const BODY_PARTICLE = /^(?:님)?(?:에게|한테|께|으로|로|에서|에|의|을|를|이|가|은|는|도|만)$/u;
+
+// A known name with an attached grammatical particle refers to that session in the body.
+function bodyMention(mention, names) {
+  if (!mention) return false;
+  const word = mention.toLowerCase();
+  return !names.includes(word) && names.some(name =>
+    word.startsWith(name) && BODY_PARTICLE.test(word.slice(name.length)));
+}
+
 /** Resolve a leading addressee against active sessions in the sender's project. */
 export function questionRecipientOf(sender, text, sessions) {
   const line = askLineOf(text, Infinity).replace(/^질문\s+\d+\s*\/\s*\d+\s*[:：]\s*/, "");
   const explicit = ADDRESSEE.exec(line);
   if (!explicit) return null;
+  const available = sessions.filter(s => s.id !== sender.id && !s._killed &&
+    s.status !== "done" && s.status !== "error" && (s.folder ?? null) === (sender.folder ?? null));
+  const names = available.flatMap(s => s.name ? [s.name.toLowerCase()] : []);
   const rest = line.slice(explicit[0].length);
   const adjacent = rest.replace(/^\s*[,，:：]?\s*/u, "");
   const next = ADDRESSEE.exec(adjacent)?.groups;
-  if (adjacent.startsWith("@") || next?.honorific) return null;
+  if (next?.honorific || (adjacent.startsWith("@") && !bodyMention(next?.mention, names))) return null;
 
-  // A colon ends the address. Until that boundary, another explicit address is ambiguous,
-  // regardless of how the names are joined. Without a colon, scan the rest of the line.
+  // Preserve ambiguous address lists across punctuation and joins. A colon closes the
+  // address, and a mention with a grammatical particle is evidence that the body has begun.
   const addressTail = /[:：]$/u.test(explicit[0]) ? "" : /^[^:：]*[:：]?/u.exec(rest)[0];
-  if (/(?:^|[^\p{L}\p{N}_@-])(?:@[\p{L}\p{N}-]+|[\p{L}\p{N}-]+님(?=\s*[,，:：]))/u.test(addressTail)) return null;
+  const additional = ADDITIONAL_ADDRESSEE.exec(addressTail);
+  if (additional && !bodyMention(additional.groups.mention, names)) return null;
 
-  const available = sessions.filter(s => s.id !== sender.id && !s._killed &&
-    s.status !== "done" && s.status !== "error" && (s.folder ?? null) === (sender.folder ?? null));
   // A bare "Name:" can also be a topic heading. Only a known session makes it another addressee.
-  const lastName = /(?:^|[^\p{L}\p{N}_@-])([\p{L}\p{N}-]+)\s*[:：]$/u.exec(addressTail)?.[1];
+  const lastName = additional ? null : /(?:^|[^\p{L}\p{N}_@-])([\p{L}\p{N}-]+)\s*[:：]$/u.exec(addressTail)?.[1];
   const secondNames = [next?.name?.toLowerCase(), lastName?.toLowerCase()];
   if (available.some(s => s.name && secondNames.includes(s.name.toLowerCase()))) return null;
   const name = (explicit.groups.mention ?? explicit.groups.name).toLowerCase();
