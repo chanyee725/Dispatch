@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { clip, sameCommitSha, uniqueCommitSha } from "./hub-util.js";
 import { redact } from "./redact.js";
 
+const MAX_BATCH_TEXT = 32_000;
+const MAX_BOARD_TEXT = 4_000;
+
 function leadMessageId(id = randomUUID()) {
   if (typeof id !== "string" || !/^[\w.-]{1,128}$/.test(id)) {
     throw Object.assign(new Error("messageId가 올바르지 않아요"), { status: 400 });
@@ -55,13 +58,11 @@ export class HubLeadInbox {
       this.checkLeadInboxSpace(lead, { resume });
     }
     const receipt = { delivered: false };
-    const item = { text, images, receipt, order: ++this.leadReportSeq, priority: false, answerTurn: answer ? lead.turns : undefined };
+    const item = { text, images, receipt, order: ++this.leadReportSeq, source: "operator", answerTurn: answer ? lead.turns : undefined };
     r.leadInbox.push(item);
     (r.acceptedLeadInstructions ||= new Map()).set(key, receipt);
     if (resume) r.leadInboxResume = true;
-    const session = this.publicSession(lead);
-    item.priority = session.state === "waiting-teammate";
-    this.emit("session", session);
+    this.emit("session", this.publicSession(lead));
     this.drainLeadInbox(lead);
     return { ok: true, ...receipt };
   }
@@ -99,8 +100,11 @@ export class HubLeadInbox {
 
   /** @this {import("./hub-util.js").HubThis} */
   queueLeadReport(sender, text, { board = true, tellsLong = false, receipt, review } = {}) {
+    // Interruption handoffs and lifecycle notices carry instructions of their own.
+    const notice = !board || text.startsWith(`[${sender.name}(${sender.roleName}) 중단`);
+    const source = receipt ? "teammate" : notice ? "notice" : "report";
     this.rt(sender.id).pendingReports.push({
-      sender: sender.id, text: redact(text), board, tellsLong, receipt, review, order: ++this.leadReportSeq,
+      sender: sender.id, source, text: redact(text), board, tellsLong, receipt, review, order: ++this.leadReportSeq,
     });
     const lead = sender.parent && this.get(sender.parent);
     if (!lead || lead.status === "done") return;
@@ -113,7 +117,7 @@ export class HubLeadInbox {
     const heading = `[${sender.name} 세션 질문]`;
     this.cancelAutoRemove(recipient.id);
     this.rt(recipient.id).leadInbox.push({
-      text: `${heading}\n${clip(redact(text), 2500)}`, order: ++this.leadReportSeq,
+      source: "question", text: `${heading}\n${clip(redact(text), 2500)}`, order: ++this.leadReportSeq,
     });
     if (recipient.canSpawn) this.emit("session", this.publicSession(recipient));
     this.drainLeadInbox(recipient);
@@ -172,6 +176,68 @@ export class HubLeadInbox {
   }
 
   /** @this {import("./hub-util.js").HubThis} */
+  collectLeadBatch(lead, answer, own) {
+    if (answer) {
+      if (answer.dispatching) return;
+      return { entries: [{ item: answer, queue: own }], text: answer.text, images: answer.images };
+    }
+
+    const groups = [];
+    const reports = new Map();
+    for (const queue of this.leadInboxQueues(lead)) {
+      for (const item of queue) {
+        const entry = { item, queue };
+        // Keep scoped findings, their resolutions, and length warnings even if a later
+        // progress report arrived from the same teammate.
+        if (item.source === "report" && !item.review && !item.resolvedReview && !item.tellsLong) {
+          let group = reports.get(item.sender);
+          if (!group) {
+            group = { item, entries: [] };
+            reports.set(item.sender, group);
+            groups.push(group);
+          }
+          group.item = item;
+          group.entries.push(entry);
+        } else {
+          groups.push({ item, entries: [entry] });
+        }
+      }
+    }
+    groups.sort((a, b) => Number(b.item.source === "operator") - Number(a.item.source === "operator")
+      || a.item.order - b.item.order);
+
+    const entries = [], parts = [];
+    let length = 0, board;
+    let images;
+    for (const { item, entries: group } of groups) {
+      if (group.some(({ item }) => item.dispatching)) break;
+      // Keep image requests in their own turn so the text stays paired with its images
+      // and the per-request attachment limit still applies.
+      if (parts.length && item.images?.length) break;
+      const part = item.resolvedReview ?? item.text;
+      const nextLength = length + (parts.length ? 2 : 0) + part.length;
+      let nextBoard = board;
+      if (nextBoard === undefined && item.board && !item.resolvedReview) {
+        const note = this.boardNote(lead.id);
+        nextBoard = note.length > MAX_BOARD_TEXT ? clip(note, MAX_BOARD_TEXT - 1) : note;
+      }
+      // A single oversized input keeps its existing delivery contract. Never add another
+      // entry to it, and leave whole overflow entries queued for the next available turn.
+      if (parts.length && nextLength + (nextBoard?.length ?? 0) > MAX_BATCH_TEXT) break;
+      length = nextLength;
+      board = nextBoard;
+      parts.push(part);
+      for (const entry of group) entries.push(entry);
+      if (item.images?.length) {
+        images = item.images;
+        break;
+      }
+    }
+    if (!entries.length) return;
+    return { entries, text: parts.join("\n\n") + (board ?? ""), images };
+  }
+
+  /** @this {import("./hub-util.js").HubThis} */
   drainLeadInbox(lead, { resume = false } = {}) {
     let r = this.live.get(lead.id);
     resume ||= r?.leadInboxResume;
@@ -183,61 +249,59 @@ export class HubLeadInbox {
     const answer = activeLeadAnswer(lead, own);
     // Resuming a held inbox cannot use a report or instruction as the user's answer.
     if (lead.asksUser && !answer) return;
-    let queue;
-    for (const pending of this.leadInboxQueues(lead)) {
-      if (!queue || pending[0].order < queue[0].order) queue = pending;
-    }
-    let item = queue?.[0];
-    // Retain priority for instructions accepted during a teammate wait, even if the teammate
-    // finishes before the lead can take its next turn. Select the oldest operator instruction.
-    const instruction = own?.length && (lead.state === "waiting-teammate" || own.some(pending => pending.priority))
-      ? own.find(pending => pending.receipt) : null;
-    if (answer || instruction) {
-      queue = own;
-      item = answer || instruction;
-    }
-    if (!item || item.dispatching || this.pausedFor(lead) || this.holdTeam?.(lead.id) || this.runBlock(lead)) return;
+    if (this.pausedFor(lead) || this.holdTeam?.(lead.id) || this.runBlock(lead)) return;
+    const batch = this.collectLeadBatch(lead, answer, own);
+    if (!batch) return;
     // The replacement's handoff runs first. Keep the item in the queue that moves to the successor.
     if (this.replaceDue(lead) && this.replaceSession(lead)) return;
     // An idle lead restored from disk has no runtime until its first delivery.
     r ??= this.rt(lead.id);
-    r.drainingLeadInbox = item.dispatching = true;
+    const { entries, text, images } = batch;
+    const setDispatching = dispatching => {
+      r.drainingLeadInbox = dispatching;
+      for (const { item } of entries) item.dispatching = dispatching;
+    };
+    setDispatching(true);
     const wasHeld = r.leadInboxHeld;
     r.leadInboxHeld = r.leadInboxResume = false;
     try {
-      const text = item.resolvedReview ?? (item.text + (item.board ? this.boardNote(lead.id) : ""));
       this.send(lead.id, text, {
-        images: item.images,
+        images,
         onDelivery: delivered => {
-          r.drainingLeadInbox = item.dispatching = false;
-          const sender = item.sender && this.get(item.sender);
-          if (delivered) this.finishLeadDelivery(item, sender, queue);
-          else {
+          setDispatching(false);
+          if (!delivered) {
             // A failed launch clears asksUser, but the accepted answer still owns the next turn.
-            if (item === answer) item.retryAnswer = true;
+            if (answer) answer.retryAnswer = true;
             r.leadInboxHeld = true;
             r.leadInboxResume = false;
           }
-          if (this.get(lead.id) === lead) this.emit("session", this.publicSession(lead));
-          const parent = sender?.parent && this.get(sender.parent);
-          if (parent && parent !== lead) {
-            this.emit("session", this.publicSession(parent));
-            this.drainLeadInbox(parent);
+          // Cleanup checks look for pending reports, so remove the whole batch before
+          // applying delivery effects to any teammate.
+          if (delivered) {
+            for (const { item, queue } of entries) {
+              const index = queue.indexOf(item);
+              if (index >= 0) queue.splice(index, 1);
+            }
           }
+          const parents = new Set();
+          for (const { item } of entries) {
+            const sender = item.sender && this.get(item.sender);
+            if (delivered) this.finishLeadDelivery(item, sender);
+            if (sender?.parent && sender.parent !== lead.id) parents.add(this.get(sender.parent));
+          }
+          if (this.get(lead.id) === lead) this.emit("session", this.publicSession(lead));
+          for (const parent of parents) this.refreshParentInboxes(parent);
         },
       });
     } catch {
-      r.drainingLeadInbox = item.dispatching = false;
+      setDispatching(false);
       r.leadInboxHeld = wasHeld;
       r.leadInboxResume = resume;
     }
   }
 
   /** @this {import("./hub-util.js").HubThis} */
-  finishLeadDelivery(item, sender, queue) {
-    const pending = sender ? this.rt(sender.id).pendingReports : queue;
-    const index = pending.indexOf(item);
-    if (index >= 0) pending.splice(index, 1);
+  finishLeadDelivery(item, sender) {
     if (item.receipt) item.receipt.delivered = true;
     if (!sender) return;
     // The length guard may replace a teammate on its next turn after its lead has heard the warning.

@@ -221,7 +221,7 @@ test("a Codex request ID replay cannot answer a new process that reuses the wire
   assert.deepEqual(replies()[1].message, { id: 0, result: { answers: { second: { answers: [CHOICE] } } } });
 });
 
-test("a full lead inbox leaves the web question waiting and drains reports in order after the answer", async t => {
+test("a full lead inbox leaves the web question waiting and batches reports in order after the answer", async t => {
   const { hub, inputs, post, put, root, start, store } = await fixture(t);
   store.data.settings.team.maxLeadInbox = 1;
   const gate = join(root, "ask-after-reports");
@@ -257,10 +257,11 @@ test("a full lead inbox leaves the web question waiting and drains reports in or
 
   hub.holdTeam = holdTeam;
   hub.drainLeadInbox(hub.get(lead));
-  await until(() => turns().length === 4 && !hub.rt(lead).proc);
+  await until(() => turns().length === 3 && !hub.rt(lead).proc);
   assert.equal(turns()[1], CHOICE);
-  assert.ok(turns()[2].includes(first));
-  assert.ok(turns()[3].includes(second));
+  const batch = turns()[2];
+  assert.ok(batch.includes(first));
+  assert.ok(batch.indexOf(second) > batch.indexOf(first));
   assert.equal(hub.leadInboxSize(hub.get(lead)), 0);
 });
 
@@ -318,16 +319,16 @@ for (const limit of [1, 4]) {
       await until(() => turns().length >= 2);
       assert.equal(turns()[1], CHOICE);
       const instructionAccepted = !retry && limit > 1;
-      const expectedCount = instructionAccepted ? 5 : 4;
-      await until(() => turns().length >= expectedCount && !hub.rt(id).proc);
-      assert.deepEqual(turns().slice(1).map(text => text.split("\n").at(-1)), [
-        CHOICE, ...reports, ...(instructionAccepted ? [instruction.text] : []),
-      ]);
+      await until(() => turns().length >= 3 && !hub.rt(id).proc);
+      const batch = turns()[2];
+      if (instructionAccepted) assert.ok(batch.startsWith(instruction.text + "\n\n"));
+      assert.ok(batch.includes(reports[0]));
+      assert.ok(batch.indexOf(reports[1]) > batch.indexOf(reports[0]));
       assert.deepEqual(await post(route, answer), {
         status: 200, body: { ok: true, delivered: true, duplicate: true },
       });
       assert.equal(hub.leadInboxSize(lead), 0);
-      assert.equal(turns().length, expectedCount);
+      assert.equal(turns().length, 3);
     });
   }
 }
