@@ -19,10 +19,10 @@ export function replaceProjectHash(hash: string, owner: string) {
   history.replaceState({ ...history.state, dispatchProject: owner }, '', location.pathname + location.search + hash);
 }
 
-export const setBoardHash = (b: BoardSection, owner: string, sid: string | null, replace = false) => {
+export const setBoardHash = (b: BoardSection, owner: string, sid: string | null) => {
   const { location, history } = window;
   const hash = withAgent(boardHash(b), sid);
-  if (replace || hash === location.hash) replaceProjectHash(hash, owner);
+  if (hash === location.hash) replaceProjectHash(hash, owner);
   else history.pushState({ drawing: 1, dispatchProject: owner }, '', location.pathname + location.search + hash);
 };
 

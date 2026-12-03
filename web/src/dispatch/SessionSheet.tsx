@@ -20,7 +20,8 @@ import { awaitsAnswer, turn } from './lib/turn.ts';
 import { api, loadTranscript, useDispatch } from './store';
 import type { Entry, Pending, Session } from './types';
 import { canRun, READ_ONLY_NOTICE } from './lib/runnable.ts';
-import { PROMPT_CLEARED, shownPrompt } from './lib/rolePrompt.ts';
+import { PROMPT_CLEARED, REMOTE_PROMPT_UNAVAILABLE, shownPrompt } from './lib/rolePrompt.ts';
+import { useProjectScope } from '../root/ProjectScope';
 import { holdForSheet, openAgentLive } from '../live/store';
 
 export type Report = (p: Promise<unknown>) => Promise<boolean>;
@@ -300,15 +301,16 @@ export function Chat({ s, report, thinking = true, after }: { s: Session; report
 
 export function Info({ s }: { s: Session }) {
   const roles = useDispatch(st => st.roles);
-  const prompt = shownPrompt(s, roles);
+  const remote = useProjectScope().remote !== null;
+  const prompt = shownPrompt(s, roles, remote);
   // Same plain sections as the 진행 tab (2026-11-20): no grey boxes, a hairline between sections, a bold heading each.
   const rows: [string, string][] = [
     ['모델', `${s.modelLabel || s.model}${s.effort ? ` · effort ${s.effort}` : ''}`],
     ['역할', `${s.roleName}${s.canSpawn ? ' · 팀원을 만들 수 있어요' : ''}`],
     ['권한 모드', permLabel(s.perm)],
     ['세션 ID', s.id],
-    ['CLI 세션', s.providerSessionId ?? '—'],
   ];
+  if (!remote) rows.push(['CLI 세션', s.providerSessionId ?? '—']);
   const ctx = s.ctx;
   const ratio = ctx != null && s.ctxWindow > 0 ? ctx / s.ctxWindow : null;
   const usage: [string, number][] = [['입력', s.usage.input], ['출력', s.usage.output], ['캐시 읽기', s.usage.cacheRead], ['캐시 쓰기', s.usage.cacheWrite]];
@@ -364,15 +366,15 @@ export function Info({ s }: { s: Session }) {
 
       <details className={cn(section, 'group')}>
         <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs font-semibold marker:hidden">
-          역할 프롬프트
+          {remote ? '역할 기본 프롬프트' : '역할 프롬프트'}
           <span className="text-xs font-normal text-muted-foreground group-open:hidden">펼치기</span>
           <span className="hidden text-xs font-normal text-muted-foreground group-open:inline">접기</span>
-          {/* Visible while folded too: says why the role default shows instead of the session's own task (#943). */}
-          {prompt.fallback && <span data-prompt-cleared className="order-last basis-full text-xs font-normal text-muted-foreground">{PROMPT_CLEARED}</span>}
+          {remote && <span className="order-last basis-full text-xs font-normal text-muted-foreground">{REMOTE_PROMPT_UNAVAILABLE}</span>}
+          {!remote && prompt.fallback && <span data-prompt-cleared className="order-last basis-full text-xs font-normal text-muted-foreground">{PROMPT_CLEARED}</span>}
         </summary>
         {prompt.text && (
           <p className="m-0 mt-2.5 max-h-72 overflow-y-auto whitespace-pre-wrap text-muted-foreground" data-prompt-fallback={prompt.fallback || undefined}>
-            {prompt.fallback && <span className="mb-1 block text-xs font-medium text-foreground/80">{s.roleName} 기본 프롬프트</span>}
+            {!remote && prompt.fallback && <span className="mb-1 block text-xs font-medium text-foreground/80">{s.roleName} 기본 프롬프트</span>}
             {prompt.text}
           </p>
         )}

@@ -53,3 +53,8 @@ test('the role prompt falls back to the role default when the session prompt was
   assert.deepEqual(shownPrompt({ role: 'custom' }, roles), { text: '', fallback: true });
   assert.match(PROMPT_CLEARED, /서버 재시작/);
 });
+
+test('remote session info displays only the role default even if an individual prompt is present', () => {
+  const roles = [{ id: 'lead', prompt: '역할 기본값' }];
+  assert.deepEqual(shownPrompt({ role: 'lead', prompt: '개별 작업 지시' }, roles, true), { text: '역할 기본값', fallback: true });
+});

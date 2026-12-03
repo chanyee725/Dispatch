@@ -92,10 +92,11 @@ test('the fixed shell switches registered boards, protects actions and keeps leg
   };
   await post(peer, '/api/providers/claude/login');
   await post(base, '/api/providers/claude/login');
-  const make = async (origin, role, parent) => (await post(origin, '/api/sessions', {
-    items: [{ role, model: 'claude-sonnet-5-5', task: 'fixture' }], parent, worktree: false,
+  const make = async (origin, role, parent, prompt) => (await post(origin, '/api/sessions', {
+    items: [{ role, model: 'claude-sonnet-5-5', task: 'fixture', prompt }], parent, worktree: false,
   })).sessions[0];
-  const lead = await make(peer, 'lead');
+  const individualPrompt = 'fixture individual instructions';
+  const lead = await make(peer, 'lead', undefined, individualPrompt);
   const member = await make(peer, 'impl', lead.id);
   const finished = await make(peer, 'impl', lead.id);
   await until(async () => {
@@ -192,14 +193,109 @@ test('the fixed shell switches registered boards, protects actions and keeps leg
   const shellSession = await make(base, 'lead');
   await waitCount('Dispatch', 1);
 
-  const openFixturePage = async (hash) => {
+  const openFixturePage = async (hash, beforeLoad) => {
     const fixturePage = await browser.newPage({ viewport: { width: 1280, height: 640 }, reducedMotion: 'reduce' });
     await fixturePage.route('**/*', route =>
       scratchOrigins.has(new URL(route.request().url()).origin) ? route.continue() : route.abort());
     fixturePage.setDefaultTimeout(4_000);
+    await beforeLoad?.(fixturePage);
     await fixturePage.goto(`${base}?fixture=history${hash}`);
     return fixturePage;
   };
+  await t.test('direct settings links retain pending same-project folder and session scope', async () => {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const sid = encodeURIComponent(shellSession.id);
+    const scope = `&folder=history-fixture&agent=${sid}`;
+    const apiRequests = [];
+    const fixturePage = await openFixturePage(`#board=settings${scope}`, async page => {
+      page.on('request', request => apiRequests.push(request.url()));
+      for (const path of ['/api/state', '/api/workspace/projects', '/api/events']) {
+        await page.route(new URL(path, base).href, async route => {
+          await gate;
+          await route.continue();
+        });
+      }
+    });
+    try {
+      const settings = fixturePage.getByRole('dialog', { name: '설정', exact: true });
+      await settings.waitFor();
+      assert.equal(
+        new URL(fixturePage.url()).hash === `#board${scope}`,
+        true, 'consuming settings must keep folder and agent while their responses are pending',
+      );
+      const livePath = new URL(`/api/sessions/${sid}/live`, base).href;
+      assert.equal(apiRequests.includes(livePath), false);
+      const live = fixturePage.waitForResponse(response => response.url() === livePath);
+      release();
+      assert.equal((await live).status(), 200);
+      await fixturePage.keyboard.press('Escape');
+      await settings.waitFor({ state: 'hidden' });
+      await fixturePage.locator('dialog.agent-live').waitFor();
+      await fixturePage.locator('[data-nav="usage"]').evaluate(node => node.click());
+      await fixturePage.getByRole('region', { name: 'history-fixture 사용량' }).waitFor();
+      assert.equal(new URL(fixturePage.url()).hash === `#board=usage${scope}`, true);
+    } finally {
+      release();
+      await fixturePage.close();
+    }
+  });
+
+  await t.test('remote board, live and chat work with projected session fields', async () => {
+    const fixturePage = await openFixturePage('#board');
+    try {
+      const privateKeys = ['cwd', 'accountLabel', 'providerSessionId', 'prompt'];
+      const local = (await get(peer, '/api/state')).sessions.find(session => session.id === lead.id);
+      assert.equal(local.prompt, individualPrompt);
+      assert.ok(local.cwd && local.providerSessionId);
+      const remoteGet = path => fixturePage.waitForResponse(response =>
+        response.request().method() === 'GET' && response.url() === new URL(path, peer).href);
+      const projected = session => {
+        assert.equal(session.id, lead.id);
+        assert.equal(session.name, lead.name);
+        assert.equal(session.provider, 'claude');
+        assert.ok(Array.isArray(session.pending));
+        assert.equal(typeof session.usage.input, 'number');
+        assert.deepEqual(privateKeys.filter(key => Object.hasOwn(session, key)), []);
+      };
+
+      const snapshot = remoteGet('/api/state');
+      await fixturePage.locator('[data-project-port]').getByText('Sim Client', { exact: true }).click();
+      const response = await snapshot;
+      assert.equal(response.status(), 200);
+      projected((await response.json()).sessions.find(session => session.id === lead.id));
+
+      const panel = fixturePage.locator('dialog.agent-live');
+      const live = remoteGet(`/api/sessions/${lead.id}/live`);
+      await fixturePage.locator(`[data-agent-live="${lead.id}"]`).click();
+      await panel.waitFor();
+      const liveResponse = await live;
+      assert.equal(liveResponse.status(), 200);
+      const liveBody = await liveResponse.json();
+      projected(liveBody.session);
+      assert.ok(Array.isArray(liveBody.live.files));
+
+      const messages = remoteGet(`/api/sessions/${lead.id}/messages`);
+      await panel.getByRole('tab', { name: '대화', exact: true }).click();
+      const messagesResponse = await messages;
+      assert.equal(messagesResponse.status(), 200);
+      const transcript = await messagesResponse.json();
+      projected(transcript.session);
+      assert.ok(Array.isArray(transcript.messages));
+      await panel.getByRole('textbox', { name: '메시지', exact: true }).waitFor();
+
+      await panel.getByRole('tab', { name: '정보', exact: true }).click();
+      await panel.getByText('원격 세션의 개별 작업 지시는 여기서 볼 수 없어요.', { exact: true }).waitFor();
+      await panel.locator('summary').filter({ hasText: '역할 기본 프롬프트' }).click();
+      await panel.locator('[data-prompt-fallback]').waitFor();
+      assert.equal(await panel.getByText(individualPrompt, { exact: false }).count(), 0);
+      assert.equal(await panel.getByText('CLI 세션', { exact: true }).count(), 0);
+      assert.equal(await panel.locator('[data-prompt-cleared]').count(), 0);
+    } finally {
+      await fixturePage.close();
+    }
+  });
+
   await t.test('the settings hash uses the same remote link as the sidebar entry', async () => {
     const fixturePage = await openFixturePage('#board');
     try {

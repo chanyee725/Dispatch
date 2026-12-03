@@ -42,7 +42,7 @@ export function App() {
     return { kind: 'board', tab: b?.tab ?? 'sessions' };
   });
   // 상시 화면 / 설정 asked for by a board address (#board=tv, #board=settings); the board handles it once.
-  const [boardExtra, setBoardExtra] = useState<BoardExtra | null>(() => initialBoard()?.extra ?? null);
+  const [boardExtra, setBoardExtra] = useState<BoardExtra | null>(null);
   // A session to open on the board, from a toast (`n` makes each request new).
   const [boardOpen, setBoardOpen] = useState<{ id: string; n: number } | null>(null);
 
@@ -96,11 +96,8 @@ export function App() {
   // The board's own header (tabs, scope) moves within the board.
   const routeBoard = useCallback((tab: BoardSection['tab'], folder: string | null | undefined) => showSection({ kind: 'board', tab, folder }), [showSection]);
   const extraDone = useCallback(() => {
-    if (scope.signal.aborted) return;
-    setBoardExtra(null);
-    // Drop `#board=tv` / `=settings` from the address so a reload does not open it again.
-    setBoardHash(section, owner, getLiveTarget(), true);
-  }, [owner, scope, section]);
+    if (!scope.signal.aborted) setBoardExtra(null);
+  }, [scope]);
   const dark = theme === 'dark';
   return (
     <ProjectScopeContext.Provider value={scope}>

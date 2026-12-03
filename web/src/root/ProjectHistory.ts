@@ -43,7 +43,7 @@ export function ProjectHistory({ scope, projectList, setSection, setBoardExtra }
   }, [owner, scope, setSection]);
 
   useEffect(() => {
-    const follow = (initial: boolean) => {
+    const follow = () => {
       if (scope.signal.aborted) return;
       const { location, history } = window;
       const entryOwner: unknown = history.state?.dispatchProject;
@@ -51,19 +51,21 @@ export function ProjectHistory({ scope, projectList, setSection, setBoardExtra }
         ? withoutProjectScope(location.hash, { folder: true, agent: true })
         : location.hash;
       const route = parseBoardHash(hash);
-      const normalized = hash && !route ? withAgent(boardHash({ tab: 'sessions' }), agentFromHash(hash)) : hash;
+      // Consume the one-shot view before validating the folder and session. The same normalized hash
+      // stays pending until those responses arrive.
+      const normalized = route?.extra ? hash.replace(/^#board=[^&]*/, '#board')
+        : hash && !route ? withAgent(boardHash({ tab: 'sessions' }), agentFromHash(hash)) : hash;
       replaceProjectHash(normalized, owner);
       pending.current = normalized;
       resolve();
-      if (route?.extra && !initial) setBoardExtra(route.extra);
+      if (route?.extra) setBoardExtra(route.extra);
     };
-    follow(true);
-    const onHistory = () => follow(false);
-    window.addEventListener('hashchange', onHistory);
-    window.addEventListener('popstate', onHistory);
+    follow();
+    window.addEventListener('hashchange', follow);
+    window.addEventListener('popstate', follow);
     return () => {
-      window.removeEventListener('hashchange', onHistory);
-      window.removeEventListener('popstate', onHistory);
+      window.removeEventListener('hashchange', follow);
+      window.removeEventListener('popstate', follow);
     };
   }, [owner, resolve, scope, setBoardExtra]);
 
