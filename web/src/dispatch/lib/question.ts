@@ -69,6 +69,7 @@ export interface QuestionItem {
   header?: string;
   options: QuestionOption[];
   multiSelect: boolean;
+  isSecret?: boolean;
 }
 
 /** "질문 2/4: 어느 쪽으로 할까요?" — group 1 is N, 2 is M, 3 the question. */

@@ -53,8 +53,8 @@ test('askUserQuestionItems: questions, options, multiSelect and header from the 
     ],
   });
   assert.deepEqual(items, [
-    { question: '어느 쪽으로 할까요?', header: '방향', multiSelect: false, options: [{ label: 'A안 (추천)', reason: '빠름', recommended: true }, { label: 'B안' }] },
-    { question: '켤 기능을 골라 주세요', multiSelect: true, options: [{ label: '자동 저장' }, { label: '버전 기록' }] },
+    { question: '어느 쪽으로 할까요?', header: '방향', multiSelect: false, answerKey: 'question:0', options: [{ label: 'A안 (추천)', reason: '빠름', recommended: true }, { label: 'B안' }] },
+    { question: '켤 기능을 골라 주세요', multiSelect: true, answerKey: 'question:1', options: [{ label: '자동 저장' }, { label: '버전 기록' }] },
   ]);
   assert.equal(askUserQuestionItems({}), null);
   assert.equal(askUserQuestionItems(null), null);

@@ -12,8 +12,12 @@ description: Run and steer single Dispatch agent sessions — start one Claude, 
 Send a single request to the owning lead for teammate additions, pause, resume, stop, scope changes, progress and success checks. If the owner is unknown, look it up once. If there is no lead, use [dispatch-team](../dispatch-team/SKILL.md#route-managed-work) to get an owner and hand over the work.
 
 1. For an existing lead, send `POST /api/sessions/<lead-id>/message '{"text":"<current instruction>","messageId":"<stable-id>"}'`. Include the exact project and server URL, the current instruction, and the [API guide](../dispatch/reference/api.md).
-2. Treat HTTP 200 as accepted for delivery. The inbox is in memory and processes items in arrival order. It can defer delivery while the lead is busy or held. Pause and steering messages follow the same delivery order. The inbox has no per-message cancellation. A fresh message can release an inbox held after an interrupt or failure and let an older item run first. Reuse the same `messageId` on a transport retry. If the inbox is full or delivery is blocked, report the concrete failure and leave the work with the lead.
+2. Treat HTTP 200 as accepted for delivery. The inbox is in memory and normally processes items in arrival order. The user’s web reply to a waiting lead’s final question takes priority. It can defer delivery while the lead is busy or held. Pause and steering messages follow the same delivery order. The inbox has no per-message cancellation. A fresh message can release an inbox held after an interrupt or failure and let an older item run first. Reuse the same `messageId` on a transport retry. If the inbox is full or delivery is blocked, report the concrete failure and leave the work with the lead.
 3. Use the lead’s acknowledgment for the applied state and its report for the outcome. The lead applies the newest instruction it has received and keeps paused work paused until the user authorizes resuming. A parked task is separate from the inbox and resumes with a new lead only after manual resume.
+
+## Direct the user to a web question
+
+When `questionPending` is true, tell the user which session is waiting. Give the board link `<server-url>/dispatch#agent=<encoded-session-id>` and point them to **대화** (Chat). Clicking a browser question notification opens **대화** directly. The user submits the answer in the card.
 
 ## Operate a standalone session
 
@@ -30,7 +34,7 @@ Use these direct operations for standalone sessions. A lead uses its own control
    - Permission mode: `POST /api/sessions/<id>/perm '{"perm":"acceptEdits"}'`. Never looser than the user chose; there is no bypass mode.
    - Attach to a lead: `POST /api/sessions/<id>/parent '{"parent":"<lead-id>"}'` (`null` detaches).
    Done when: `GET /api/state` shows the change on that session.
-4. Answer a permission prompt only with the user's word. `pending[]` holds `requestId`, the tool and its input. Show it, ask, then `POST /api/sessions/<id>/permission '{"requestId":"...","behavior":"allow","always":false}'` (or `deny`).
+4. Answer an ordinary tool permission prompt only with the user's word. `pending[]` holds `requestId`, the tool and its input. Show it, ask, then `POST /api/sessions/<id>/permission '{"requestId":"...","behavior":"allow","always":false}'` (or `deny`).
    Done when: `pending` no longer holds that request.
 5. Read what it did. `GET /api/sessions/<id>/messages` (transcript, memory only, gone after a restart), `GET /api/sessions/<id>/diff` (`files`, `add`, `del`, `patch`).
    Done when: the user has the answer, summarised. Do not save transcripts to files or documents.

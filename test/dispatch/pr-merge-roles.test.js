@@ -37,7 +37,7 @@ test("the merge role stops on two open PRs for one issue and checks review and r
   assert.match(p, /하나라도 아니면 머지하지 않고 멈춰/);
   assert.match(p, /must-fix 없음/);
   assert.match(p, /둘 이상이면 "같은 이슈 PR 여러 개 · #a #b"로 보고하고 멈춘다/);
-  assert.match(p, /risky lane이면 관리자가 메인 세션의 병합 확인을 전했다/);
+  assert.match(p, /risky lane이면 관리자가 사용자의 웹 병합 승인을 전했다/);
   const order = ["gh pr list --state open", "gh pr merge <번호> --merge", "git merge --ff-only origin/develop", 'stage: "done"'];
   const at = order.map(s => p.indexOf(s));
   assert.ok(at.every(i => i >= 0), `all steps named: ${at}`);

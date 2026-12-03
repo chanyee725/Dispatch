@@ -143,7 +143,9 @@ test("lead and teammate prompts carry the one-question-per-turn rule (#1050)", a
     assert.match(p, /AskUserQuestion/);
     assert.match(p, /questions\[\]/);
     assert.match(p, /한 턴에 질문 하나/);
-    assert.match(p, /질문 1\/4: …\?/);
+    assert.match(p, /질문 1\/1: …\?/);
+    assert.match(p, /디스패치 웹 질문 카드/);
+    assert.match(p, /Gemini headless.*평문/);
     assert.match(p, /\(추천\)/);
     assert.match(p, /라벨 — 이유 한 줄/);
     assert.match(p, /턴의 마지막/);

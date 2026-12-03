@@ -9,12 +9,26 @@ function leadMessageId(id = randomUUID()) {
   return id;
 }
 
+function activeLeadAnswer(lead, inbox) {
+  const index = inbox?.findIndex(item => item.answerTurn !== undefined) ?? -1;
+  if (index < 0) return;
+  const answer = inbox[index];
+  if (lead.asksUser ? answer.answerTurn === lead.turns : answer.retryAnswer) return answer;
+  inbox.splice(index, 1);
+}
+
 // All queued text and delivery receipts stay in memory.
 export class HubLeadInbox {
   /** @this {import("./hub-util.js").HubThis} */
   messageSession(id, text, { images = null, messageId } = {}) {
     const lead = this.get(id);
-    if (!lead?.canSpawn) {
+    const runtime = this.live.get(id);
+    const accepted = runtime?.acceptedLeadInstructions?.get(messageId);
+    const recoveringAnswer = runtime?.leadInbox.find(item => item.retryAnswer);
+    const answer = lead?.status === "idle" && !!lead.asksUser && !!lead.ask;
+    // A per-turn CLI can publish its final question just before its process exits.
+    const closingTurn = answer && lead.provider !== "claude" && runtime?.proc;
+    if (!lead || (!lead.canSpawn && !closingTurn && !accepted && !recoveringAnswer)) {
       this.send(id, text, { images });
       return { ok: true };
     }
@@ -22,14 +36,26 @@ export class HubLeadInbox {
     if (images?.length && lead.provider !== "claude") throw Object.assign(new Error("이미지는 Claude 세션에만 보낼 수 있어요"), { status: 400 });
     const r = this.rt(id);
     const key = leadMessageId(messageId);
-    const accepted = r.acceptedLeadInstructions?.get(key);
-    if (accepted) return { ok: true, ...accepted, duplicate: true };
+    if (accepted) {
+      if (recoveringAnswer?.receipt === accepted && !recoveringAnswer.dispatching) {
+        r.leadInboxResume = true;
+        this.drainLeadInbox(lead);
+      }
+      return { ok: true, ...accepted, duplicate: true };
+    }
     // A fresh instruction explicitly resumes a cancelled or failed turn. Give the oldest accepted item
     // the turn even if the inbox is full, so a full inbox can still be resumed.
-    const resume = r.leadInboxHeld || lead.asksUser || lead.status === "error";
-    this.checkLeadInboxSpace(lead, { resume });
+    const resume = r.leadInboxHeld || answer || lead.status === "error";
+    if (answer) {
+      // Reserve one answer for the active question, independently of the ordinary inbox.
+      if (activeLeadAnswer(lead, r.leadInbox)) {
+        throw Object.assign(new Error("이 질문에 보낼 답이 이미 대기 중이에요"), { status: 409 });
+      }
+    } else {
+      this.checkLeadInboxSpace(lead, { resume });
+    }
     const receipt = { delivered: false };
-    const item = { text, images, receipt, order: ++this.leadReportSeq, priority: false };
+    const item = { text, images, receipt, order: ++this.leadReportSeq, priority: false, answerTurn: answer ? lead.turns : undefined };
     r.leadInbox.push(item);
     (r.acceptedLeadInstructions ||= new Map()).set(key, receipt);
     if (resume) r.leadInboxResume = true;
@@ -138,7 +164,10 @@ export class HubLeadInbox {
   leadInboxSize(lead) {
     if (lead.status === "done") return 0;
     let waiting = 0;
-    for (const queue of this.leadInboxQueues(lead)) waiting += queue.length;
+    const own = this.live.get(lead.id)?.leadInbox;
+    for (const queue of this.leadInboxQueues(lead)) {
+      waiting += queue === own ? queue.filter(item => item.answerTurn === undefined).length : queue.length;
+    }
     return Math.min(waiting, this.team().maxLeadInbox);
   }
 
@@ -150,20 +179,22 @@ export class HubLeadInbox {
         (lead.status !== "idle" && !(resume && lead.status === "error")) ||
         (!resume && (lead.asksUser || r?.leadInboxHeld)) || r?.perms.size || r?.drainingLeadInbox ||
         (r?.proc && lead.provider !== "claude")) return;
+    const own = r?.leadInbox;
+    const answer = activeLeadAnswer(lead, own);
+    // Resuming a held inbox cannot use a report or instruction as the user's answer.
+    if (lead.asksUser && !answer) return;
     let queue;
     for (const pending of this.leadInboxQueues(lead)) {
       if (!queue || pending[0].order < queue[0].order) queue = pending;
     }
     let item = queue?.[0];
-    const own = r?.leadInbox;
     // Retain priority for instructions accepted during a teammate wait, even if the teammate
     // finishes before the lead can take its next turn. Select the oldest operator instruction.
-    if (own?.length && (lead.state === "waiting-teammate" || own.some(pending => pending.priority))) {
-      const instruction = own.find(pending => pending.receipt);
-      if (instruction) {
-        queue = own;
-        item = instruction;
-      }
+    const instruction = own?.length && (lead.state === "waiting-teammate" || own.some(pending => pending.priority))
+      ? own.find(pending => pending.receipt) : null;
+    if (answer || instruction) {
+      queue = own;
+      item = answer || instruction;
     }
     if (!item || item.dispatching || this.pausedFor(lead) || this.holdTeam?.(lead.id) || this.runBlock(lead)) return;
     // The replacement's handoff runs first. Keep the item in the queue that moves to the successor.
@@ -182,6 +213,8 @@ export class HubLeadInbox {
           const sender = item.sender && this.get(item.sender);
           if (delivered) this.finishLeadDelivery(item, sender, queue);
           else {
+            // A failed launch clears asksUser, but the accepted answer still owns the next turn.
+            if (item === answer) item.retryAnswer = true;
             r.leadInboxHeld = true;
             r.leadInboxResume = false;
           }

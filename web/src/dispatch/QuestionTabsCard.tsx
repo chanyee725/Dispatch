@@ -1,7 +1,7 @@
 // "답할 것" for a set of questions (#1052): one card, tabs 1/2/3/4. A choice settles its question and moves to the next
 // unanswered one; once every question has an answer, all answers go out at once (`onSubmit`). Tabs go back to change an
 // earlier answer before that. Each question also has "직접 입력", and multiSelect questions take several choices.
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Check, MessageCircleQuestion, PenLine } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -24,7 +24,7 @@ export function QuestionTabsCard({ items, onSubmit, onDecline }: {
   items: readonly QuestionItem[];
   /** Sends every answer; resolves false when the send failed (the card stays for another try). */
   onSubmit: (answers: QuestionAnswer[]) => Promise<boolean>;
-  /** Claude's prompt can be declined; a text question cannot (the message box is there). */
+  /** Structured prompts can be declined through their provider. */
   onDecline?: () => void;
 }) {
   const count = items.length;
@@ -36,19 +36,28 @@ export function QuestionTabsCard({ items, onSubmit, onDecline }: {
   // Sent: hidden until the session moves on, so a late state update cannot send the same answers twice.
   const [sent, setSent] = useState(false);
 
+  // Restore the secret on reopen without reflecting it into the input's HTML value attribute.
+  const restoreSecret = useCallback((input: HTMLInputElement | null) => {
+    if (input && typing !== null) input.value = answers[typing]!.other;
+  }, [answers, typing]);
+  const closeTyping = () => { setTyping(null); setDraft(''); };
+
   const done = answers.filter(a => answerValue(a)).length;
   const send = async (all: QuestionAnswer[]) => {
     if (busy) return;
     setBusy(true);
     const ok = await onSubmit(all);
     setBusy(false);
-    if (ok) setSent(true);
+    if (ok) {
+      setAnswers([]);
+      setSent(true);
+    }
   };
   /** Stores question `i`'s answer, then moves on: the next open question, or sends when none is left. */
   const settle = (i: number, a: QuestionAnswer, advance: boolean) => {
     const all = answers.map((x, k) => (k === i ? a : x));
     setAnswers(all);
-    setTyping(null);
+    closeTyping();
     if (!advance || !answerValue(a)) return;
     const next = nextOpen(all, count, i);
     if (next < 0) void send(all);
@@ -67,7 +76,7 @@ export function QuestionTabsCard({ items, onSubmit, onDecline }: {
         답할 것
         <span className="ml-auto font-normal text-muted-foreground tabular-nums">{done}/{count} 답함</span>
       </div>
-      <Tabs value={String(tab)} onValueChange={v => { setTab(Number(v)); setTyping(null); }} className="mt-2 gap-0">
+      <Tabs value={String(tab)} onValueChange={v => { setTab(Number(v)); closeTyping(); }} className="mt-2 gap-0">
         {count > 1 && (
           <TabsList aria-label="질문" className="h-auto w-full justify-start gap-1 overflow-x-auto rounded-none border-b bg-transparent p-0">
             {items.map((q, i) => {
@@ -138,12 +147,15 @@ export function QuestionTabsCard({ items, onSubmit, onDecline }: {
                   );
                 })}
                 {typing === i ? (
-                  <form className="flex gap-1.5" onSubmit={e => { e.preventDefault(); confirmTyped(); }}>
+                  <form method="post" className="flex gap-1.5" onSubmit={e => { e.preventDefault(); confirmTyped(); }}>
                     <Input
                       autoFocus
-                      value={draft}
+                      type={q.isSecret ? 'password' : 'text'}
+                      autoComplete={q.isSecret ? 'off' : undefined}
+                      ref={q.isSecret ? restoreSecret : undefined}
+                      value={q.isSecret ? undefined : draft}
                       onChange={e => setDraft(e.target.value)}
-                      onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setTyping(null); } }}
+                      onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); closeTyping(); } }}
                       aria-label={`질문 ${i + 1}에 직접 입력`}
                       placeholder="답을 적어 주세요"
                       className="h-8 bg-background text-xs md:text-xs"
@@ -163,7 +175,7 @@ export function QuestionTabsCard({ items, onSubmit, onDecline }: {
                     )}
                   >
                     <PenLine aria-hidden className="size-3.5 shrink-0" />
-                    {a.other ? <span className="min-w-0 truncate">직접 입력: {a.other}</span> : '직접 입력'}
+                    {a.other && !q.isSecret ? <span className="min-w-0 truncate">직접 입력: {a.other}</span> : '직접 입력'}
                   </button>
                 )}
               </div>

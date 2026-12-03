@@ -5,6 +5,8 @@
 import type { Session } from '../../../shared/dispatch/types.ts';
 import type { PermissionAsk } from './permissionAsks.ts';
 import type { QuestionItem, QuestionOption } from '../dispatch/lib/question.ts';
+import { isQuestionTool, questionAnswerKey } from '../../../shared/dispatch/question-tools.ts';
+export { isQuestionTool };
 
 export type RequestKind = 'permission' | 'question' | 'waiting';
 
@@ -32,22 +34,17 @@ export interface SessionRequest {
 
 type SessionLike = Pick<Session, 'id' | 'name' | 'provider' | 'pending'> & Partial<Pick<Session, 'state' | 'stateSince' | 'updatedAt' | 'attention'>>;
 
-/** Tools whose prompt is a question to the person, not a permission to run something. */
-const QUESTION_TOOLS = new Set(['AskUserQuestion', 'ask_user', 'askUserQuestion']);
-
-export const isQuestionTool = (tool: string): boolean => QUESTION_TOOLS.has(tool);
-
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 
 /**
  * AskUserQuestion's input (`{ questions: [{ question, header, options: [{ label, description }], multiSelect }] }`)
  * as the tabbed card's questions (#1052), or null when it has none. "(추천)"/"(Recommended)" in a label marks it.
  */
-export function askUserQuestionItems(input: unknown): QuestionItem[] | null {
+export function askUserQuestionItems(input: unknown): (QuestionItem & { answerKey: string })[] | null {
   const qs = (input as { questions?: unknown } | null)?.questions;
   if (!Array.isArray(qs)) return null;
-  const items: QuestionItem[] = [];
-  for (const q of qs) {
+  const items: (QuestionItem & { answerKey: string })[] = [];
+  for (const [index, q] of qs.entries()) {
     const question = str((q as { question?: unknown })?.question);
     if (!question) continue;
     const options: QuestionOption[] = [];
@@ -61,9 +58,10 @@ export function askUserQuestionItems(input: unknown): QuestionItem[] | null {
       if (recommended) opt.recommended = true;
       options.push(opt);
     }
-    const item: QuestionItem = { question, options, multiSelect: q.multiSelect === true };
+    const item: QuestionItem & { answerKey: string } = { question, options, multiSelect: q.multiSelect === true, answerKey: questionAnswerKey(index) };
     const header = str(q.header);
     if (header) item.header = header;
+    if (q.isSecret === true) item.isSecret = true;
     items.push(item);
   }
   return items.length ? items : null;
@@ -84,7 +82,7 @@ export function sessionRequests(asks: readonly PermissionAsk[], sessions: readon
   const out: SessionRequest[] = [];
   for (const a of asks) {
     if (sessions && !byId.has(a.sessionId)) continue;
-    const question = QUESTION_TOOLS.has(a.tool);
+    const question = isQuestionTool(a.tool);
     out.push({
       key: `ask:${a.requestId}`,
       kind: question ? 'question' : 'permission',

@@ -765,6 +765,35 @@ test("waiting-teammate delivers operator instructions FIFO before older reports 
   assert.equal(inboxCount(), 0);
 });
 
+test("a lead receives the web answer before reports queued during the question", async () => {
+  const { hub, lead, a, done, report, work } = fixture();
+  const post = messagePost(hub, `/api/sessions/${lead.id}/message`);
+  report(a, "older report");
+  hub.rt(lead.id).lastText = "어느 경로로 갈까요?";
+  done();
+  assert.equal(hub.publicSession(lead).state, "waiting");
+  assert.deepEqual(work, []);
+  assert.equal((await post({ text: "격리 환경" })).status, 200);
+  assert.deepEqual(work, ["격리 환경"]);
+  done();
+  assert.match(work[1], /older report$/);
+});
+
+test("a teammate's web answer waits for its Codex process to close after a final question", async () => {
+  const { hub, a, attach, work } = fixture({ provider: "openai" });
+  const proc = attach(a);
+  hub.touch(a, { status: "running" });
+  hub.rt(a.id).lastText = "어느 경로로 갈까요?";
+  hub.touch(a, { status: "idle" });
+  hub.endTurn(a);
+
+  const post = messagePost(hub, `/api/sessions/${a.id}/message`);
+  assert.deepEqual((await post({ text: "격리 환경" })).body, { ok: true, delivered: false });
+  assert.deepEqual(work, []);
+  proc.emit("close", 0);
+  assert.deepEqual(work, ["격리 환경"]);
+});
+
 test("lead HTTP responses distinguish acceptance, delivery and retries", async () => {
   const { hub, lead, a, proc, done, work } = fixture();
   const toLead = messagePost(hub, `/api/sessions/${a.id}/to-lead`);

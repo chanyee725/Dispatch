@@ -13,7 +13,7 @@ import { cn } from '../lib/utils';
 import { DiffView } from './DiffView';
 import { ModelTag, StatusBadge } from './parts';
 import { fmtK, fmtUsd, pct, permLabel, stateOf, totalTok } from './lib/format.ts';
-import { answerQuestion, answerQuestions, answersMessage, answerValue, questionSetKey, type QuestionAnswer, type QuestionItem } from './lib/question.ts';
+import { answerQuestion, answerQuestions, answersMessage, answerValue, questionSetKey, type QuestionAnswer } from './lib/question.ts';
 import { askUserQuestionItems, isQuestionTool } from '../activity/sessionRequests.ts';
 import { QuestionTabsCard } from './QuestionTabsCard';
 import { awaitsAnswer, turn } from './lib/turn.ts';
@@ -172,14 +172,17 @@ function PermissionCard({ s, p, report }: { s: Session; p: Pending; report: Repo
   );
 }
 
-/** Claude's open AskUserQuestion prompt with questions the card can show (#1052), if any. */
-function questionPrompt(s: Session): { p: Pending; items: QuestionItem[] } | null {
+/** The open tool request whose questions the card can show, if any. */
+function questionPrompt(s: Session, requestId?: string) {
+  let first = null;
   for (const p of s.pending) {
     if (!isQuestionTool(p.tool)) continue;
     const items = askUserQuestionItems(p.input);
-    if (items) return { p, items };
+    if (!items) continue;
+    if (p.requestId === requestId) return { p, items };
+    first ??= { p, items };
   }
-  return null;
+  return first;
 }
 
 /**
@@ -187,17 +190,19 @@ function questionPrompt(s: Session): { p: Pending; items: QuestionItem[] } | nul
  * Never hidden while the session waits: without any question it says so instead of showing nothing.
  * A choice fills the message box so the person can check it before sending.
  */
-export function AnswerCard({ s, onPick, report }: { s: Session; onPick: (text: string) => void; report: Report }) {
+export function AnswerCard({ s, onPick, report, questionRequestId }: {
+  s: Session; onPick: (text: string) => void; report: Report; questionRequestId?: string;
+}) {
   const entries = useDispatch(st => st.transcripts[s.id]);
   const sid = encodeURIComponent(s.id);
-  // Claude's AskUserQuestion: the answers go back as the permission response (#1052).
-  const asked = questionPrompt(s);
+  // Structured answers return to the CLI request that opened the card.
+  const asked = questionPrompt(s, questionRequestId);
   if (asked) {
     const { p, items } = asked;
     const submit = (answers: QuestionAnswer[]) => report(api('POST', `/api/sessions/${sid}/permission`, {
       requestId: p.requestId,
       behavior: 'allow',
-      answers: Object.fromEntries(items.map((q, i) => [q.question, answerValue(answers[i])])),
+      answers: Object.fromEntries(items.map((q, i) => [q.answerKey, answerValue(answers[i])])),
     }));
     const decline = () => void report(api('POST', `/api/sessions/${sid}/permission`, { requestId: p.requestId, behavior: 'deny' }));
     return <QuestionTabsCard key={p.requestId} items={items} onSubmit={submit} onDecline={decline} />;

@@ -5,8 +5,8 @@ Route managed work through its current lead. Use the project’s `AGENTS.md` or 
 ## Main session (Claude or Codex)
 
 1. Send teammate additions, pause, resume, stop, scope changes, progress and success checks once to the lead who owns the item. If the owner is unknown, look it up. If the item has no lead, identify or start one and hand over the work.
-2. Use the lead’s evidence and report. Leave teammate messages and controls, worktree inspection and repeated checks to the lead. Surface delivery failures and user decisions directly. The main session keeps the user informed and leaves execution with the lead.
-3. Ask the user when the decision is theirs, including product behavior, destructive actions, real robot or GPU runs, and live restarts. Relay the answer to the lead.
+2. Use the lead’s evidence and report. Leave teammate messages and controls, worktree inspection and repeated checks to the lead. Report delivery failures.
+3. When a managed session needs a user decision, give the waiting status and the asking session’s location on the web board. The user answers in that session’s **대화** (Chat) tab. Leave the question and options in the web card.
 
 ## Team members
 
@@ -21,18 +21,25 @@ Use your assigned worktree and report the actual result.
 - Review is a PR comment whose first line is `<last commit hash> — must-fix 없음` or `<last commit hash> — must-fix 있음`. A must-fix blocks the PR; should-fixes and nits go to the branch owner or a follow-up.
 - PRs and merges have their own roles. Leads and implementers open no PR and merge nothing (no `gh pr create`, no `gh pr merge`). A Claude session outside those roles has both refused by its CLI; Codex and Gemini sessions keep the rule themselves.
   - PR role (`pr`): changes no code. Before opening, `gh pr list --state open --json number,headRefName,body`; when a PR for the same branch or the same `Closes #<n>` is open, it opens nothing and reports that PR number.
-  - Merge role (`merge`, one per project): the only one who runs `gh pr merge --merge`. It merges only with a `must-fix 없음` review on the last commit, no other open PR for the same issue (two or more: stop and report), and for risky the main session's OK. Then `git merge --ff-only origin/develop` in the project folder and the task set to done.
+  - Merge role (`merge`, one per project): the only one who runs `gh pr merge --merge`. It merges only with a `must-fix 없음` review on the last commit, no other open PR for the same issue (two or more: stop and report), and for risky the user's web approval passed on by the lead. Then `git merge --ff-only origin/develop` in the project folder and the task set to done.
 - Every PR, quickfix included, is ready only with a `must-fix 없음` review on its last commit.
 - Every brief has a done-when, small testable pieces, and asks for real command output in the report.
 - Tests: the single test files that cover the change, plus typecheck. Run full `npm test` or e2e only when asked; one heavy run on the machine at a time.
 - Run tests and builds in the foreground; browser checks run headless.
 - Web work (normal and risky lanes) with the `modern-web-guidance` plugin installed: search → retrieve → check the code, end the PR with `### Modern Web Guidance`. Generic queries only.
 - UI work follows the app's current design and `docs/design/ui-libraries.md` in the Dispatch repo.
-- Pushing feature branches is part of the job. Deploys, deleting data, CI or infra changes and other repos need the user's OK, relayed by the lead.
-- Decide routine engineering yourself. Send decisions reserved for the user through the lead. A lead settles review should-fixes, nits and whether a follow-up issue is needed on its own, and reports only the outcome; it asks the user only what the user alone can decide, such as product direction. Build only what was asked.
-- Asking the user: Claude uses the AskUserQuestion tool (several questions in one `questions[]` call, 2–4 choices, the recommended one first with "(추천)"). Codex and Gemini, which lack the tool, ask in text: one question per turn, a line `질문 1/4: …?` with 2–4 numbered choices right below it (recommended first with "(추천)", each `라벨 — 이유 한 줄`), the question line ending in `?` and the question with its choices at the very end of the turn. The app's question card reads this text form too (`web/src/dispatch/lib/question.ts`): a click moves to the next question and the last one sends all answers.
-- Privacy: keep `.env`, secrets, tokens, keys, emails and real names out of code, logs, docs and reports.
-- Teammates: your final answer reaches the lead by itself; use `message_lead` mid-turn. End a turn with a result (branch, head, check output, what is left), committed (`WIP:` for unfinished work).
+- Pushing feature branches is part of the job. Deploys, deleting data, CI or infra changes and other repos need the user's OK. Ask in the web card when you need their decision.
+- Decide routine engineering yourself. Ask the user in your session only for decisions they own. A lead settles review should-fixes, nits and whether a follow-up issue is needed on its own, then reports the outcome. Build only what was asked.
+- Send your final report to the lead by ending the turn. Use `message_lead` when you need to reach the lead mid-turn. Report the branch, head, check output and what is left. Commit unfinished work with `WIP:`.
+- Keep `.env`, secrets, tokens, keys, emails and real names out of code, logs, docs and reports.
+
+### Questions
+
+- Ask the user in your session’s web question card. Claude uses `AskUserQuestion` with `questions[]`. Codex can use `request_user_input` in supported modes. If a question tool is unavailable, including in Gemini headless, end the turn with one plain-text question in the form `질문 1/1: …?`. Put 2–4 numbered choices directly below it when there are choices. Write each as `label — reason` and mark the first with `(추천)`. Wait for the user’s web answer before continuing.
+- Ask another session by starting the final question line with `@세션이름:` and using its exact name in the same project. Keep user questions in the asking session’s card.
+
+### Reports and documents
+
 - Reports: short, action first, at most 5 items per list.
 - Documents: when one part changes, fix every other place stating the same fact in the same turn, and search the whole document for the changed key words before saving.
 

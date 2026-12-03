@@ -10,7 +10,7 @@ import { connect, loadTranscript, useDispatch } from '../dispatch/store';
 
 export type SessionTab = 'chat' | 'diff' | 'info' | 'org';
 
-export default function AgentLiveSession({ sid, tab }: { sid: string; tab: SessionTab }) {
+export default function AgentLiveSession({ sid, tab, questionRequestId }: { sid: string; tab: SessionTab; questionRequestId?: string }) {
   // The Dispatch store is fed only while one of these tabs is open.
   useEffect(() => connect(), []);
   const sessions = useDispatch((st) => st.sessions);
@@ -36,7 +36,7 @@ export default function AgentLiveSession({ sid, tab }: { sid: string; tab: Sessi
       {error && <Alert variant="destructive" className="rounded-none border-x-0 border-t-0">{error}</Alert>}
       {tab === 'chat' ? (
         <>
-          <AnswerCard s={s} onPick={pick} report={report} />
+          <AnswerCard s={s} onPick={pick} report={report} questionRequestId={questionRequestId} />
           <div className="agent-live-session-scroll"><Chat s={s} report={report} /></div>
           <Composer s={s} text={draft} setText={setDraft} inputRef={input} report={report} />
         </>

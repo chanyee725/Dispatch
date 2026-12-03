@@ -76,7 +76,7 @@ test("a lead's explicit question or permission prompt takes priority over teamma
     const current = hub.publicSession(lead);
     assert.equal(current.state, "waiting");
     assert.equal(current.pending[0].tool, tool);
-    assert.equal(current.attention.reason, "권한 승인을 기다려요");
+    assert.equal(current.attention.reason, tool === "AskUserQuestion" ? "답을 기다려요" : "권한 승인을 기다려요");
     rt.perms.clear();
   }
 });

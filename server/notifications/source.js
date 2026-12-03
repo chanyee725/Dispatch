@@ -4,6 +4,7 @@ import { attentionItems } from '../../shared/dispatch/attention.ts';
 import { createDedupe, providerEvents, runEvents, sessionEvents, toastOf } from '../../shared/dispatch/app-events.ts';
 import { isActivityEvent } from '../../shared/dispatch/agent-activity.ts';
 import { chatRedact, MASK } from '../dispatch/chat-redact.js';
+import { isQuestionTool } from '../../shared/dispatch/question-tools.ts';
 
 // Only start alerts can add project and task metadata to the fixed copy.
 const APP_BODY = {
@@ -39,6 +40,7 @@ function trackSession(s) {
     folder: s.folder ?? null,
     task: notificationLabel(s.task),
     pending: { length: s.pending.length },
+    questions: s.pending.filter(p => isQuestionTool(p.tool)).map(p => p.requestId),
     ask: s.ask ? createHash('sha256').update(s.ask).digest('hex') : null,
     rotatedFrom: s.rotatedFrom && { name: '', mtok: s.rotatedFrom.mtok },
   };
@@ -77,6 +79,7 @@ export function createNotificationSource({
       publish(`attention:${alert.key}:${++occurrence}`, {
         title, body: alert.body, attention: true,
         ...(alert.sessionId && { sessionId: alert.sessionId }),
+        ...(alert.reason === 'wait' && waitsForQuestion(sessions.get(alert.sessionId)) && { question: true }),
         ...(withAppError && { background: 'sessions' }),
       });
       combined ||= withAppError;
@@ -109,6 +112,7 @@ export function createNotificationSource({
       ...(event.type === 'session-started' ? startCopy(body, sessions.get(event.id)) : { title: 'Dispatch', body }),
       background: toast.category,
       ...(toast.target?.session && { sessionId: toast.target.session }),
+      ...(event.type === 'session-asks' && { question: true }),
     });
   }
 
@@ -134,6 +138,12 @@ export function createNotificationSource({
             // Stopping or removing a session can follow the same turn that already finished.
             if (e.type === 'session-ended' && (sessionCleanup || previous?.completedTurn || previous?.status === 'error')) continue;
             appAlert(e);
+          }
+          for (const id of next.questions) {
+            if (previous?.questions.includes(id)) continue;
+            publish(`question:${next.id}:${++occurrence}`, {
+              title: 'Dispatch', body: APP_BODY['session-asks'](), sessionId: next.id, question: true, requestId: id,
+            });
           }
           // New sessions already get a creation alert. A permission wait or automatic resume continues the same work.
           const { workStartNotifications, workEndNotifications } = preferences();
@@ -183,4 +193,8 @@ export function createNotificationSource({
       }
     },
   };
+}
+
+function waitsForQuestion(s) {
+  return s?.questions.length > 0 || (s?.ask && !s.pending.length);
 }

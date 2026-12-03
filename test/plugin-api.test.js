@@ -21,7 +21,7 @@ function run(args, env = {}, input) {
   });
 }
 
-async function withServer(fn) {
+async function withServer(fn, fixture = {}) {
   const seen = [];
   const server = createServer((req, res) => {
     let body = '';
@@ -31,7 +31,7 @@ async function withServer(fn) {
       if (req.url.startsWith('/api/hang')) return; // never answers
       const status = req.url.startsWith('/api/missing') ? 404 : 200;
       res.writeHead(status, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(status === 200 ? { ok: true } : { error: 'not found' }));
+      res.end(JSON.stringify(status === 200 ? fixture[req.url] ?? { ok: true } : { error: 'not found' }));
     });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -41,6 +41,26 @@ async function withServer(fn) {
     server.close();
   }
 }
+
+test('status.sh shows the web session location without printing the question or its choices', async () => {
+  const status = fileURLToPath(new URL('../plugin/skills/dispatch-status/scripts/status.sh', import.meta.url));
+  const question = 'private question fixture';
+  await withServer(async port => {
+    const stdout = await new Promise((resolve, reject) => execFile('bash', [status], {
+      cwd: CWD, env: { PATH: process.env.PATH, DISPATCH_PORT: String(port) },
+    }, (err, output) => err ? reject(err) : resolve(output)));
+    for (const id of ['plain', 'structured']) {
+      assert.ok(stdout.includes(`웹 답변 대기 · http://127.0.0.1:${port}/dispatch#agent=${id} · 대화 탭`));
+    }
+    assert.ok(!stdout.includes(question));
+    assert.ok(!stdout.includes('private choice fixture'));
+    assert.ok(stdout.includes('권한 승인을 기다려요'));
+  }, { '/api/state': { sessions: [
+    { id: 'plain', name: 'Plain', state: 'waiting', ask: question, attention: { reason: question } },
+    { id: 'structured', name: 'Structured', state: 'waiting', questionPending: true, pending: [{ input: 'private choice fixture' }] },
+    { id: 'approval', name: 'Approval', state: 'waiting', attention: { reason: '권한 승인을 기다려요' } },
+  ] } });
+});
 
 test('api.sh: GET has no write headers; POST sends x-drawing, the session id and the body', async () => {
   await withServer(async (port, seen) => {

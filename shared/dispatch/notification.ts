@@ -5,6 +5,8 @@ export interface NotificationOffer {
   title: string;
   body: string;
   sessionId?: string;
+  question?: true;
+  requestId?: string;
   attention?: true;
   background?: ToastCategory | 'activity';
 }

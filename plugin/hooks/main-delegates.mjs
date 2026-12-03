@@ -19,6 +19,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 export const NOTE = "[Dispatch 훅] 이 프로젝트에는 Dispatch 서버가 돌고 있다. 메인 세션이 직접 하는 일은 1–3개 파일의 빠른 수정(dispatch-quickfix)까지다. 이 세션은 3개 파일을 넘게 고치고 있다: 일반·위험 작업이니 dispatch-team 으로 관리자(lead)에게 넘겨라. 인증·데이터·삭제·구조를 건드리는 위험 작업은 파일 수와 상관없이 넘긴다. 다른 흐름의 일이면 새 관리자를 만든다.";
+export const WEB_QUESTION_NOTE = "[Dispatch 훅] Dispatch 팀의 사용자 질문은 질문한 세션의 웹 대화 탭에서 답한다. 메인 세션은 질문이 대기 중이라는 사실과 세션 보드의 해당 세션 위치만 사용자에게 안내한다. 질문과 선택지를 평문이나 터미널 질문 도구로 다시 띄우거나 사람 대신 답을 보내지 않는다.";
 
 // Distinct files the main session may write in one project before the note (quickfix lane). DISPATCH_QUICKFIX_FILES
 // (or the older ATELIER_QUICKFIX_FILES) overrides it (tests use 0).
@@ -164,8 +165,11 @@ export async function run(env = process.env, input = {}, markDir = tmpdir(), hom
 }
 
 async function check(env, input, markDir, home, now) {
-  if (env.DISPATCH_SESSION || env.DISPATCH_PARENT || env.DISPATCH_SELF) return null;
+  if (env.DISPATCH_SESSION || env.DISPATCH_PARENT || env.DISPATCH_SELF || env.DRAWING_SESSION) return null;
   if (!input || typeof input !== "object") return null;
+  if (input.hook_event_name === "SessionStart") {
+    return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: WEB_QUESTION_NOTE } };
+  }
   const sid = typeof input.session_id === "string" ? input.session_id.replace(/[^\w-]/g, "_").slice(0, 80) : "";
   if (!sid) return null;
   const cwd = typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : null;

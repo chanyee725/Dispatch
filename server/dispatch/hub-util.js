@@ -141,8 +141,8 @@ export function activityOf(name = "", text = "") {
 }
 
 /** A permission request as the UI may see it: tool input, description and suggestions masked. */
-export function maskedPerm(req) {
-  return { ...req, input: redactDeep(req.input), description: redact(req.description), suggestions: redactDeep(req.suggestions) };
+export function maskedPerm({ requestId, tool, input, description, suggestions }) {
+  return { requestId, tool, input: redactDeep(input), description: redact(description), suggestions: redactDeep(suggestions) };
 }
 
 // Copies a mixin class's methods and getters onto target.prototype (non-enumerable, like class members),
