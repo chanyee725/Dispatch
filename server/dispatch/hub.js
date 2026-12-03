@@ -230,7 +230,7 @@ export class Hub extends EventEmitter {
     if (patch.status === "running" && patch.status !== prev) { const r = this.live.get(s.id); if (r) r.lastEventAt = Date.now(); }
     // A new turn, a permission request or a stop ends the auto-remove grace period.
     if (patch.status && patch.status !== "idle") this.cancelAutoRemove(s.id);
-    if (s.parent && isOpenStatus(prev) !== isOpenStatus(s.status)) this.invalidateTeamEtas(s.parent);
+    if (s.parent && isOpenStatus(prev) !== isOpenStatus(s.status)) this.refreshTeamEtas(s.parent);
     if (patch.status === "error" && prev !== "error") this.noticeError(s);
     if (s.stuck && patch.status) this.refreshStuck(s, Date.now(), false);
     this.store.save();
@@ -393,12 +393,19 @@ export class Hub extends EventEmitter {
       .sort((a, b) => a.createdAt - b.createdAt);
   }
 
-  invalidateTeamEtas(lead) {
+  invalidateTeamEtas(...leads) {
     let changed = false;
     for (const task of Object.values(this.store.data.tasks || {})) {
-      if (task.lead === lead && invalidateTaskEta(task)) changed = true;
+      if (task.lead && leads.includes(task.lead) && invalidateTaskEta(task)) changed = true;
     }
-    if (changed) { this.store.save(); this.emit("tasks", this.tasks); }
+    return changed;
+  }
+
+  refreshTeamEtas(lead) {
+    if (this.invalidateTeamEtas(lead)) {
+      this.store.save();
+      this.emit("tasks", this.tasks);
+    }
   }
 
   taskCommits(task) {
@@ -561,6 +568,7 @@ export class Hub extends EventEmitter {
     task.lead = toLead;
     this.forgetParkLead(fromLead);
     for (const s of moved) s.parent = toLead;
+    if (incoming) this.invalidateTeamEtas(fromLead, toLead);
     if (resolved.size) this.resolveQueuedReviews(next, task, resolved);
     this.store.save();
     this.emit("tasks", this.tasks);
@@ -794,7 +802,7 @@ export class Hub extends EventEmitter {
         if (s.canSpawn) s.commonPrompt = parkText(ticketStart ? ticketStart.commonPrompt : commonPrompt || it.task);
         if (ticketStart) s.pendingParkTicket = ticketStart.id;
         this.store.data.sessions[s.id] = s;
-        if (parent) this.invalidateTeamEtas(parent);
+        if (parent) this.refreshTeamEtas(parent);
         if (ticketStart) await ticketStart.reserve(s);
         if (wd.warning) this.push(s, { kind: "system", text: wd.warning });
         if (it.profileNote) this.push(s, { kind: "system", text: `모드 프로필: ${it.profileNote}` });
@@ -1303,9 +1311,14 @@ export class Hub extends EventEmitter {
       if (active + 1 > max) throw Object.assign(new Error(`관리자 한 명이 동시에 둘 수 있는 세션은 ${max}개까지예요 (현재 ${active}개)`), { status: 400 });
     }
     this.assertTeamNotParking(id, parent);
-    const previous = s.parent && this.get(s.parent);
-    const next = parent && this.get(parent);
-    this.touch(s, { parent: parent || null });
+    const previousParent = s.parent || null;
+    const nextParent = parent || null;
+    const previous = previousParent && this.get(previousParent);
+    const next = nextParent && this.get(nextParent);
+    const etaChanged = previousParent !== nextParent && isOpenStatus(s.status) &&
+      this.invalidateTeamEtas(previousParent, nextParent);
+    this.touch(s, { parent: nextParent });
+    if (etaChanged) this.emit("tasks", this.tasks);
     this.refreshParentInboxes(previous, next);
   }
 

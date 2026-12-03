@@ -153,6 +153,71 @@ test("ETA refresh follows owner and team membership changes", async (test) => {
   assert.ok(task.etaAt > Date.now(), "removing an already-ended session does not invalidate the refreshed ETA");
 });
 
+async function rosterEtaFixture(parent, status) {
+  const hub = etaHub();
+  const { sessions } = hub.store.data;
+  sessions.lead.folder = "project";
+  sessions.next = { ...sessions.lead, id: "next" };
+  sessions.member = { id: "member", parent, status, provider: "claude" };
+  const makeCard = (lead, title) => hub.setTask(lead, { title, stage: "impl", eta_minutes: 20 });
+  const source = await makeCard("lead", "Source");
+  const destination = await makeCard("next", "Destination");
+  const unrelated = await makeCard(null, "Unassigned");
+  const events = [];
+  hub.on("tasks", tasks => events.push(structuredClone(tasks)));
+  return { hub, source, destination, unrelated, events, makeCard };
+}
+
+test("setParent refreshes ETAs for changes to the active roster", async t => {
+  for (const [name, from, to, status, affected] of [
+    ["attach", null, "lead", "waiting", ["lead"]],
+    ["detach", "lead", null, "waiting", ["lead"]],
+    ["reparent", "lead", "next", "waiting", ["lead", "next"]],
+    ["same parent", "lead", "lead", "waiting", []],
+    ["inactive member", "lead", "next", "done", []],
+  ]) {
+    await t.test(name, async () => {
+      const { hub, source, destination, unrelated, events } = await rosterEtaFixture(from, status);
+      const cards = [source, destination, unrelated];
+      const etas = cards.map(card => card.etaAt);
+      hub.setParent("member", to);
+      assert.equal(hub.get("member").parent, to);
+      assert.equal(events.length, affected.length ? 1 : 0);
+      for (const [i, card] of cards.entries()) {
+        const refresh = affected.includes(card.lead);
+        assert.deepEqual([card.etaAt, card.etaRefreshNeeded], refresh ? [null, true] : [etas[i], undefined]);
+        if (affected.length) assert.deepEqual(events[0].find(task => task.id === card.id), card);
+      }
+    });
+  }
+});
+
+test("handoffTask publishes ETAs for both teams in the same board event when an active member moves", async t => {
+  for (const [name, parent, status, sessionIds, refresh] of [
+    ["active member moves", "lead", "waiting", ["member"], true],
+    ["card only", "lead", "waiting", [], false],
+    ["member already on destination team", "next", "waiting", ["member"], false],
+    ["inactive member moves", "lead", "done", ["member"], false],
+  ]) {
+    await t.test(name, async () => {
+      const { hub, source, destination, unrelated, events, makeCard } = await rosterEtaFixture(parent, status);
+      const transferred = await makeCard("lead", "Transferred");
+      events.length = 0;
+      const cards = [source, destination, transferred, unrelated];
+      const etas = cards.map(card => card.etaAt);
+      hub.handoffTask(transferred.id, { fromLead: "lead", toLead: "next", sessionIds });
+      assert.equal(hub.get("member").parent, sessionIds.length ? "next" : parent);
+      assert.equal(transferred.lead, "next");
+      assert.equal(events.length, 1);
+      for (const [i, card] of cards.entries()) {
+        const expected = refresh && card.lead ? [null, true] : [etas[i], undefined];
+        assert.deepEqual([card.etaAt, card.etaRefreshNeeded], expected);
+        assert.deepEqual(events[0].find(task => task.id === card.id), card);
+      }
+    });
+  }
+});
+
 test("blocked and done cards discard ETA, including cards saved with a deadline days ago", async () => {
   const now = Date.now();
   const oldEta = { etaAt: now - 4320 * M, etaSetAt: now - 4330 * M, stuck: { reason: "over-eta" } };
