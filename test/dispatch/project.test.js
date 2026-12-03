@@ -10,8 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { claimLock, claimWorkspace, pidAlive } from '../../server/lock.js';
-import { claimProject, findProject } from '../../server/dispatch/project.js';
-import { gitTop } from '../../server/dispatch/index.js';
+import { claimProject, findProject, gitTop } from '../../server/dispatch/project.js';
 
 const SERVER = fileURLToPath(new URL('../../server/index.js', import.meta.url));
 

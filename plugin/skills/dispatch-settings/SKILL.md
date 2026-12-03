@@ -5,6 +5,10 @@ description: Read and change Dispatch's settings and machine-wide numbers — co
 
 # Dispatch settings
 
+Use the settings API on any Dispatch server to read or change shared settings. Servers under the same user account on this computer use `~/.dispatch/settings.json`, so a shared change applies across those servers.
+
+On upgrade, Dispatch migrates existing shared settings once. Project-specific values stay with their projects.
+
 `<plugin-root>` is two levels above this file's folder. Calls go through `<plugin-root>/scripts/api.sh [-C <project-root>] METHOD PATH [BODY]`. Full fields: `../dispatch/reference/api.md` ("Providers and settings").
 
 ## Read
@@ -16,7 +20,7 @@ description: Read and change Dispatch's settings and machine-wide numbers — co
 | 세션 타임라인 | `GET /api/timeline` | `sessions` → `[[at, state], …]` (2 hours) |
 | 한도 | `GET /api/limits` | `claude.windows[]` (`label`, `used` 0–1, `reset`), `openai`, `gemini` |
 | 현재 설정 | `GET /api/state` | `settings.guard`, `settings.team`, `providers`, `roles`, `models` |
-| 기본값 | `GET /api/user-defaults` | `values` (port, theme, team role models) from `~/.dispatch/drawing.json` |
+| 기본값 | `GET /api/user-defaults` | `values` |
 | PR 추적 | `GET /api/workspace/pr-tracking` | `on` |
 | 작업 폴더 | `GET /api/workspaces` | `current`, `folders[]` |
 

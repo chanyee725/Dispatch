@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { ALERT_DEFAULTS, GUARD_DEFAULTS } from "./settings.js";
 import { stateLayout } from "./paths.js";
 import { parkText, verifiedParkRevisions } from "./park-ticket.js";
 
@@ -48,7 +49,7 @@ export class Store {
     this.root = root;
     this.layout = layout;
     this.file = layout.stateFile;
-    this.data = { seq: 0, sessions: {}, daily: {}, settings: { osNotifications: true, workStartNotifications: false, workEndNotifications: false, guard: { enabled: true, five: 0.9, seven: 0.85 }, enabled: { claude: false, openai: false, gemini: false } } };
+    this.data = { seq: 0, sessions: {}, daily: {}, settings: { ...ALERT_DEFAULTS, guard: { enabled: true, five: GUARD_DEFAULTS.five, seven: GUARD_DEFAULTS.seven }, enabled: { claude: false, openai: false, gemini: false } } };
     this.timer = null;
     this.closed = false;
     this.writing = Promise.resolve();
@@ -71,9 +72,32 @@ export class Store {
         maskParkFields(ticket, ["title", "note", "reason", "commonPrompt"]);
         ticket.revisions = await verifiedParkRevisions(this.root, Array.isArray(ticket.revisions) ? ticket.revisions : []);
       }));
+      this.savedSettings = saved.settings;
       this.data = { ...this.data, ...saved, settings: { ...this.data.settings, ...saved.settings } };
     } catch { /* first run */ }
     return this.data;
+  }
+
+  /** Shared settings are read through the home file; old disk fields are kept as migration backups. */
+  useSharedSettings(read) {
+    const { enabled } = this.data.settings;
+    this.projectSettings = { enabled, ...this.savedSettings };
+    Object.defineProperty(this.data, "settings", {
+      get: () => {
+        const values = read();
+        return {
+          ...ALERT_DEFAULTS,
+          ...values,
+          guard: {
+            five: GUARD_DEFAULTS.five,
+            seven: GUARD_DEFAULTS.seven,
+            ...values.guard,
+            enabled: this.projectSettings.guard?.enabled !== false,
+          },
+          enabled: this.projectSettings.enabled,
+        };
+      },
+    });
   }
 
   save() {
@@ -91,7 +115,7 @@ export class Store {
     const run = this.writing.catch(() => {}).then(async () => {
       await mkdir(path.dirname(this.file), { recursive: true });
       const tmp = this.file + ".tmp";
-      await writeFile(tmp, JSON.stringify(diskView(this.data), null, 2));
+      await writeFile(tmp, JSON.stringify(diskView(this.projectSettings ? { ...this.data, settings: this.projectSettings } : this.data), null, 2));
       await rename(tmp, this.file);
     });
     this.writing = run;

@@ -1,5 +1,5 @@
 // Harness profiles per mode × role (#748): built-in grid, validation, fallback with a note, and the
-// GET/PUT /api/mode-profiles routes writing ~/.dispatch/drawing.json. No CLI is started.
+// GET/PUT /api/mode-profiles routes writing ~/.dispatch/settings.json. No CLI is started.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -157,7 +157,7 @@ function scratch() {
   return { dir, root, ws, file: join(dir, "home", ".dispatch", "drawing.json") };
 }
 
-test("server: GET/PUT /api/mode-profiles write only changed cells to drawing.json, validate, need x-drawing and reset", async () => {
+test("server: GET/PUT /api/mode-profiles write only changed cells to settings.json, validate, need x-drawing and reset", async () => {
   const sc = scratch();
   const deps = { limitsFile: join(sc.dir, "limits.json"), providerStatus: async () => ({}), codexModels: async () => [], login: () => {}, logout: async () => {}, cancelLogin: () => {} };
   const moduleList = [
@@ -182,7 +182,8 @@ test("server: GET/PUT /api/mode-profiles write only changed cells to drawing.jso
 
     const ok = await put({ cells: { docs: { docs: { provider: "claude", model: "claude-haiku-5-5", effort: "low", perm: "acceptEdits" } } }, hints: { "claude-haiku-5-5": "짧은 문서" } });
     assert.equal(ok.status, 200);
-    const saved = JSON.parse(readFileSync(sc.file, "utf8"));
+    const shared = join(sc.dir, "home", ".dispatch", "settings.json");
+    const saved = JSON.parse(readFileSync(shared, "utf8"));
     assert.deepEqual(saved.modeProfiles, { cells: { docs: { docs: { provider: "claude", model: "claude-haiku-5-5", effort: "low", perm: "acceptEdits" } } }, hints: { "claude-haiku-5-5": "짧은 문서" } });
     assert.equal((await ok.json()).grid.docs.docs.cell.model, "claude-haiku-5-5");
 
@@ -191,7 +192,7 @@ test("server: GET/PUT /api/mode-profiles write only changed cells to drawing.jso
     assert.equal((await fetch(base, { method: "PUT", headers: { "content-type": "application/json" }, body: "{}" })).status, 403);
 
     assert.equal((await put({ reset: true })).status, 200);
-    assert.equal("modeProfiles" in JSON.parse(readFileSync(sc.file, "utf8")), false);
+    assert.equal("modeProfiles" in JSON.parse(readFileSync(shared, "utf8")), false);
   } finally {
     await app.close();
     rmSync(sc.dir, { recursive: true, force: true });

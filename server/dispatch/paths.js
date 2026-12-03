@@ -1,6 +1,6 @@
 // Where Dispatch keeps its own state (issue #782), in one place.
 //   <project>/.dispatch/  state.json, drawing.lock, server.port/pid/log, worktrees/<slug>
-//   ~/.dispatch/          drawing.json (user defaults), limits.json (shared usage limits)
+//   ~/.dispatch/          drawing.json (startup defaults), settings.json (shared preferences), limits.json (shared usage limits)
 // Two older layouts are still read:
 // - the standalone Dispatch (before 1.0) kept its worktrees in <project>/.dispatch/wt/; a project
 //   that still has wt/ (and no worktrees/) keeps using it, nothing is moved.
@@ -48,3 +48,12 @@ export function userDir(env = process.env) {
 export function legacyUserDir(env = process.env) {
   return path.join(env.HOME || os.homedir(), LEGACY_USER_DIR);
 }
+
+
+// These projects are registered by the Dispatch launcher, even when absent from the workspace picker.
+export const DEPLOYMENTS = [
+  "~/ws/physical-ai/sim-client",
+  "~/ws/physical-ai/sim-studio",
+  "~/ws/physical-ai/keeper2-bridge",
+  "~/personal/Dispatch",
+];

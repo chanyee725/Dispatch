@@ -154,7 +154,7 @@ async function start() {
     return { status: res.status, body: await res.json() };
   };
   assert.equal((await call('POST', '/api/providers/claude/login')).body.connected, true);
-  return { call, d: app.ctx.modules.dispatch, root, git, defaultsPath, stop: () => app.close() };
+  return { call, d: app.ctx.modules.dispatch, root, git, settingsPath: join(root, 'home', '.dispatch', 'settings.json'), stop: () => app.close() };
 }
 
 test('API: accountLabels in /api/user-defaults; a session snapshots its label; GET /api/issues/:n/accounts', { timeout: 60_000 }, async () => {
@@ -171,7 +171,7 @@ test('API: accountLabels in /api/user-defaults; a session snapshots its label; G
       r = await call('POST', '/api/user-defaults', { accountLabels: bad });
       assert.equal(r.status, 400, JSON.stringify(bad));
     }
-    assert.deepEqual(JSON.parse(readFileSync(t.defaultsPath, 'utf8')).accountLabels, { claude: 'Claude · Max' });
+    assert.deepEqual(JSON.parse(readFileSync(t.settingsPath, 'utf8')).accountLabels, { claude: 'Claude · Max' });
     assert.deepEqual((await call('GET', '/api/user-defaults')).body.values.accountLabels, { claude: 'Claude · Max' });
 
     const lead = (await call('POST', '/api/sessions', { worktree: false, items: [{ role: 'lead', task: 'x' }] })).body.sessions[0];

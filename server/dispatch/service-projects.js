@@ -4,13 +4,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { pidAlive } from '../lock.js';
 import { expandHome } from '../user-defaults.js';
 
-// These deployments already register their assigned ports via start.sh.
-const DEPLOYMENTS = [
-  '~/ws/physical-ai/sim-client',
-  '~/ws/physical-ai/sim-studio',
-  '~/ws/physical-ai/keeper2-bridge',
-  '~/personal/Dispatch',
-];
+import { DEPLOYMENTS } from './paths.js';
+
 const STATE_DIRS = ['.dispatch', '.atelier'];
 const INTERNAL_DIRS = new Set([...STATE_DIRS, 'transcripts', 'wt', 'worktrees']);
 const LOOKUP_TIMEOUT_MS = 1_500;

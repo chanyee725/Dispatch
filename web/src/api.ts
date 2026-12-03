@@ -44,7 +44,7 @@ export type UserDefaultsValues = {
   /** User-set account label per provider id (#747), e.g. { claude: 'Max' }. A label only, never an email or account id. */
   accountLabels?: Record<string, string>;
 };
-export type UserDefaultsStatus = { file: string | null; values: UserDefaultsValues; error: string | null; problems: string[] };
+export type UserDefaultsStatus = { file: string | null; sharedFile?: string | null; sharedError?: string | null; values: UserDefaultsValues; error: string | null; problems: string[] };
 export type UserDefaultsPatch = { theme?: 'system' | 'light' | 'dark' | null; workspace?: string | null; port?: number | null; prStatus?: boolean | null; accountLabels?: Record<string, string | null> };
 
 export class ApiError extends Error {

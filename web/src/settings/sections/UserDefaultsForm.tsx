@@ -1,8 +1,7 @@
-// 설정 > 일반 > 기본값 (E555, #724): default workspace folder, default port and the PR tracking default, saved to
-// ~/.dispatch/drawing.json through /api/user-defaults. A broken file shows its error and the form stays read-only
-// (the server never overwrites it). Metadata only: paths, a port and a switch.
+// 설정 > 일반 > 기본값: startup workspace and port, plus the shared PR tracking default.
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { api, type UserDefaultsStatus } from '../../api';
+import { events } from '../../lib/events';
 import { cn } from '../../lib/utils';
 import { useDirtyMark } from '../context';
 import { BTN, PRIMARY_BTN } from '../LimitsForm';
@@ -19,19 +18,32 @@ export function UserDefaultsForm() {
   const [saving, setSaving] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
   const uid = useId();
-  const ids = { ws: `${uid}-ws`, port: `${uid}-port`, pr: `${uid}-pr`, broken: `${uid}-broken` };
+  const ids = { ws: `${uid}-ws`, port: `${uid}-port`, pr: `${uid}-pr`, broken: `${uid}-broken`, shared: `${uid}-shared` };
+  const latest = useRef<UserDefaultsStatus | null>(null);
+  const showStatus = useCallback((next: UserDefaultsStatus, reset = false) => {
+    const previous = latest.current;
+    latest.current = next;
+    setStatus(next);
+    const saved = defaultsForm(next.values);
+    const old = defaultsForm(previous?.values ?? {});
+    setForm((draft) => reset || !previous ? saved : {
+      workspace: draft.workspace === old.workspace ? saved.workspace : draft.workspace,
+      port: draft.port === old.port ? saved.port : draft.port,
+      prStatus: draft.prStatus === old.prStatus ? saved.prStatus : draft.prStatus,
+    });
+  }, []);
 
   const load = useCallback(async () => {
     setLoadError(null);
     try {
       const s = await api.userDefaults();
-      setStatus(s);
-      setForm(defaultsForm(s.values));
+      showStatus(s, true);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : '불러오지 못했어요.');
     }
-  }, []);
+  }, [showStatus]);
   useEffect(() => void load(), [load]);
+  useEffect(() => events.subscribeJson<UserDefaultsStatus>('user-defaults', (next) => showStatus(next)), [showStatus]);
 
   const saved = status?.values ?? {};
   useDirtyMark('user-defaults', status ? defaultsDirty(saved, form) : false);
@@ -55,13 +67,12 @@ export function UserDefaultsForm() {
     setSaving(true);
     try {
       const s = await api.setUserDefaults(patch);
-      setStatus(s);
-      setForm(defaultsForm(s.values));
+      showStatus(s, true);
       setNote({ text: '저장했어요. 작업 폴더와 포트는 다음에 npm start 할 때 써요.' });
     } catch (err) {
       setNote({ text: err instanceof Error ? err.message : '저장하지 못했어요.', bad: true });
       // A 409 means the file broke since it was read: show that state.
-      void api.userDefaults().then(setStatus, () => {});
+      void api.userDefaults().then((next) => showStatus(next), () => {});
     } finally {
       setSaving(false);
     }
@@ -81,9 +92,17 @@ export function UserDefaultsForm() {
   return (
     <div className="flex flex-col gap-2" data-testid="settings-user-defaults">
       <h4 className="text-sm font-medium">기본값</h4>
-      <span className="text-xs text-muted-foreground">
-        이 컴퓨터의 <code>~/.dispatch/drawing.json</code>에 저장돼요. 직접 고쳐도 돼요.
-      </span>
+      {status?.sharedFile && (
+        <p id={ids.shared} className="text-xs text-muted-foreground">
+          알림, 한도 가드, 팀, 테마와 PR 추적 기본값은 <code>{status.sharedFile}</code>에 저장돼요. 이 컴퓨터의 모든 프로젝트 서버에서 같이 써요.
+        </p>
+      )}
+      {status?.file && (
+        <p className="text-xs text-muted-foreground">
+          시작할 때 쓰는 작업 폴더와 포트는 <code>{status.file}</code>에 저장돼요.
+        </p>
+      )}
+      {status?.sharedError && <p role="alert" className="text-xs text-destructive">{status.sharedError}</p>}
       {loadError && (
         <p role="alert" className="text-xs text-destructive">
           기본값을 불러오지 못했어요. {loadError}{' '}
@@ -172,7 +191,8 @@ export function UserDefaultsForm() {
                 name="prStatus"
                 type="checkbox"
                 {...({ switch: '' } as object)}
-                aria-describedby={`${ids.pr}-hint`}
+                aria-describedby={status.sharedFile ? `${ids.pr}-hint ${ids.shared}` : `${ids.pr}-hint`}
+                disabled={!!status.sharedError}
                 checked={form.prStatus}
                 onChange={(e) => {
                   setForm((f) => ({ ...f, prStatus: e.target.checked }));

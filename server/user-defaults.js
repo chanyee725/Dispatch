@@ -1,35 +1,30 @@
-// The user's defaults in one human-editable file, ~/.dispatch/drawing.json (E555, issue #724).
-// Schema and fallback order: docs/design/user-defaults.md.
-//
-// Metadata only: theme, default models per role, harness profiles per mode, guard thresholds, team settings, default workspace
-// folder and port, the PR tracking default, the registered workspace folders and the user's account labels per
-// provider connection (#747; a label like `Claude · Max`, checked to never be an email or account id). Never
-// tokens, keys, emails or names. Written with a stable key order and 2-space indent; keys this version does not
-// know are kept. A broken file never crashes the server: it reads as "no defaults" with an error the
-// 설정 UI shows, and writes refuse until the user fixes it (we never overwrite their file).
-//
-// DRAWING_USER_DEFAULTS=off (test/test-env) keeps the file out entirely: nothing is read or written.
-import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+// Startup defaults stay in drawing.json. Shared preferences are migrated once to settings.json.
+import { lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { ACCOUNT_KEYS, checkAccountLabel, cleanAccountLabels } from '../shared/dispatch/accounts.ts';
 import { userDir } from './dispatch/paths.js';
 import { isObj } from '../shared/is-obj.ts';
+import { acquireBreak } from './lock.js';
+import { NOTIFICATION_KEYS, SHARED_KEYS, seedSettings, selectKeys } from './dispatch/settings-migration.js';
 
 export const SCHEMA_VERSION = 1;
 export const THEMES = ['system', 'light', 'dark'];
 
 /** Known top-level keys in the order they are written. Unknown keys follow in the order the file had them. */
-export const KEY_ORDER = ['version', 'theme', 'workspace', 'port', 'prStatus', 'team', 'guard', 'modeProfiles', 'accountLabels', 'workspaces', 'lastWorkspace'];
+export const KEY_ORDER = ['version', 'theme', 'workspace', 'port', 'prStatus', 'team', 'guard', 'modeProfiles', 'accountLabels', ...NOTIFICATION_KEYS, 'workspaces', 'lastWorkspace'];
 
-const TEAM_INT = ['rotateLead', 'rotateOthers', 'maxChildren', 'autoRemoveGraceSec', 'ctxHandoff', 'handoffMTokens', 'stuckFails', 'stuckSilentMinutes', 'stuckMismatchMinutes'];
+const TEAM_INT = ['rotateLead', 'rotateOthers', 'maxChildren', 'maxLeadInbox', 'autoRemoveGraceSec', 'ctxHandoff', 'handoffMTokens', 'stuckFails', 'stuckSilentMinutes', 'stuckMismatchMinutes'];
 const TEAM_NUM = ['stuckEtaRatio'];
-const TEAM_BOOL = ['replyStyle', 'shareDeps', 'dropWorktrees', 'autoRemoveDone', 'autoRotateLong'];
+const TEAM_BOOL = ['replyStyle', 'shareDeps', 'dropWorktrees', 'autoRemoveDone', 'autoRemoveFinishedLeads', 'autoRotateLong'];
 const GUARD_NUM = ['five', 'seven', 'fable'];
 
 export const BROKEN_MESSAGE = '~/.dispatch/drawing.json 파일을 읽지 못했어요. 파일을 고치거나 지우면 다시 저장할 수 있어요. 지금은 기본값을 써요.';
+
+const SHARED_MESSAGE = '~/.dispatch/settings.json 파일을 읽지 못했어요. 파일을 고치면 다시 저장할 수 있어요.';
+const LOCAL_KEYS = ['workspace', 'port', 'workspaces', 'lastWorkspace'];
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
@@ -57,6 +52,10 @@ export function readValues(raw) {
   const v = {};
   const problems = [];
   const bad = (k) => problems.push(k);
+  if (!isObj(raw)) return { values: v, problems };
+  for (const key of NOTIFICATION_KEYS) {
+    if (key in raw) typeof raw[key] === 'boolean' ? (v[key] = raw[key]) : bad(key);
+  }
   if ('theme' in raw) THEMES.includes(raw.theme) ? (v.theme = raw.theme) : bad('theme');
   if ('workspace' in raw) typeof raw.workspace === 'string' && raw.workspace ? (v.workspace = raw.workspace) : raw.workspace !== null && bad('workspace');
   if ('port' in raw) Number.isInteger(raw.port) && raw.port > 0 && raw.port < 65536 ? (v.port = raw.port) : raw.port !== null && bad('port');
@@ -124,118 +123,128 @@ export function readDefaultsSync(env = process.env) {
   return p.error ? { values: {}, problems: [], error: p.error } : { ...readValues(p.raw), error: null };
 }
 
-/** mtime, ctime, size and inode of `file` as one string ("none" when missing), to tell when it changed. */
-async function signature(file) {
-  try {
-    const s = await stat(file, { bigint: true });
-    return `${s.mtimeNs}:${s.ctimeNs}:${s.size}:${s.ino}`;
-  } catch (err) {
-    return err.code === 'ENOENT' ? 'none' : `error:${err.code ?? err.name}`;
-  }
+/** Distinguishes a replacement by rename even when size and mtime match. */
+function signature(stat) {
+  return `${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}:${stat.ino}`;
 }
 
 export class UserDefaults {
-  /** @param {string|null} file  null = memory only (nothing read or written). */
-  constructor(file = defaultsFile()) {
+  /** A null file keeps the settings in memory. */
+  constructor(file = defaultsFile(), { seed } = {}) {
     this.file = file;
+    this.seed = seed;
+    this.message = seed ? SHARED_MESSAGE : BROKEN_MESSAGE;
     this.raw = {};
     this.values = {};
     this.problems = [];
-    /** null, or why the file could not be read (then values are empty and writes refuse). */
     this.error = null;
-    /** What the file looked like at the last read (see signature()); null before the first read. */
     this.sig = null;
     this.writing = Promise.resolve();
   }
 
-  /** Re-reads the file. Never throws: an unreadable file sets `error` and empty values. */
-  async load() {
-    // Built off to the side and swapped in at once, so a reader never sees half-cleared values.
-    const next = { raw: {}, values: {}, problems: [], error: null, sig: null };
-    if (this.file) {
-      // Stat before reading: an edit that lands after the stat changes the signature, so current() reloads.
-      next.sig = await signature(this.file);
-      let text = null;
-      try {
-        text = await readFile(this.file, 'utf8');
-      } catch (err) {
-        if (err.code !== 'ENOENT') next.error = err.code ?? err.name;
-      }
-      if (text !== null) {
-        const p = parse(text);
-        if (p.error) next.error = p.error;
-        else {
-          next.raw = p.raw;
-          ({ values: next.values, problems: next.problems } = readValues(p.raw));
-        }
-      }
+  /** The Hub and notification callbacks need current values even outside HTTP requests. */
+  currentSync() {
+    if (!this.file) return this.values;
+    let fd;
+    try {
+      const stat = lstatSync(this.file, { bigint: true });
+      if (!stat.isFile()) throw Object.assign(new Error(), { code: 'EDEFAULTS' });
+      if (signature(stat) === this.sig) return this.values;
+      fd = openSync(this.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const opened = fstatSync(fd, { bigint: true });
+      if (!opened.isFile()) throw Object.assign(new Error(), { code: 'EDEFAULTS' });
+      const p = parse(readFileSync(fd, 'utf8'));
+      this.sig = signature(opened);
+      this.error = p.error ?? null;
+      if (!p.error) this.setRaw(p.raw);
+      else if (!this.seed) this.setRaw({});
+    } catch (err) {
+      this.sig = err.code === 'ENOENT' ? 'none' : null;
+      this.error = err.code === 'ENOENT' ? null : err.code ?? err.name;
+      if (!this.error || !this.seed) this.setRaw({});
+    } finally {
+      if (fd !== undefined) closeSync(fd);
     }
-    Object.assign(this, next);
-    return this;
-  }
-
-  /**
-   * The values as the file holds them now: reloads when the file changed since the last read (a hand edit
-   * while the server runs), else answers from memory. Every reader goes through this, not `values`.
-   */
-  async current() {
-    if (this.file && (await signature(this.file)) !== this.sig) await this.load();
     return this.values;
   }
 
-  /** What GET /api/user-defaults answers: the file's place (HOME as ~), its values and any error. */
+  setRaw(raw) {
+    this.raw = raw;
+    ({ values: this.values, problems: this.problems } = readValues(raw));
+  }
+
+  async load() {
+    this.currentSync();
+    return this;
+  }
+
+  async current() {
+    return this.currentSync();
+  }
+
   status() {
     return {
-      file: this.file ? '~/.dispatch/drawing.json' : null,
+      file: this.file ? (this.seed ? '~/.dispatch/settings.json' : '~/.dispatch/drawing.json') : null,
       values: this.values,
-      error: this.error ? BROKEN_MESSAGE : null,
+      error: this.error ? this.message : null,
       problems: this.problems,
     };
   }
 
   /**
-   * Applies `patch` (top-level keys; undefined leaves a key, null removes it) to what is on disk now,
-   * keeping hand edits and unknown keys. Refuses (code EDEFAULTS) when the file is broken.
-   * Writes one at a time, atomically (temp file + rename). Returns the new values.
+   * A function patch computes nested changes from the latest values while holding the file mutex.
+   * An omitted patch initializes the file if absent. Unknown disk keys survive writes.
    */
   update(patch) {
     const run = this.writing.catch(() => {}).then(async () => {
-      await this.load();
-      if (this.error) throw Object.assign(new Error(BROKEN_MESSAGE), { code: 'EDEFAULTS', status: 409 });
-      const next = { ...this.raw };
-      if (!('version' in next)) next.version = SCHEMA_VERSION;
-      for (const [k, v] of Object.entries(patch)) {
-        if (v === undefined) continue;
-        if (v === null) delete next[k];
-        else next[k] = v;
-      }
-      if (!this.file) {
-        this.raw = next;
-        ({ values: this.values, problems: this.problems } = readValues(next));
-        return this.values;
-      }
-      const dir = path.dirname(this.file);
-      await mkdir(dir, { recursive: true, mode: 0o700 });
+      if (!this.file) return this.applyUpdate(patch);
+      await mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
+      const release = await acquireBreak(this.file + '.lock');
       try {
-        if (!(await lstat(this.file)).isFile()) throw Object.assign(new Error('drawing.json is not a regular file'), { code: 'EDEFAULTS', status: 409 });
-      } catch (err) {
-        if (err.code !== 'ENOENT') throw err;
+        return await this.applyUpdate(patch);
+      } finally {
+        await release();
       }
+    });
+    this.writing = run;
+    return run;
+  }
+
+  async applyUpdate(patch) {
+    this.currentSync();
+    if (this.error) throw Object.assign(new Error(this.message), { code: 'EDEFAULTS', status: 409 });
+    const missing = this.sig === 'none';
+    if (!patch && !missing) return this.values;
+    const marker = this.seed ? path.join(path.dirname(this.file), '.settings-migrated') : null;
+    const migrated = marker ? await lstat(marker).then(() => true, (err) => {
+      if (err.code !== 'ENOENT') throw err;
+      return false;
+    }) : false;
+    const seed = missing && this.seed && !migrated ? await this.seed() : null;
+    const raw = seed?.values ?? this.raw;
+    const values = seed ? readValues(raw).values : this.values;
+    const changes = typeof patch === 'function' ? patch(values, raw) : patch;
+    const next = { version: SCHEMA_VERSION, ...raw };
+    for (const [key, value] of Object.entries(changes ?? {})) {
+      if (value === undefined) continue;
+      if (value === null) delete next[key];
+      else next[key] = value;
+    }
+    if (this.file) {
       const tmp = `${this.file}.${randomUUID()}.tmp`;
       try {
         await writeFile(tmp, serialize(next), { flag: 'wx', mode: 0o600 });
         await rename(tmp, this.file);
-      } catch (err) {
+      } finally {
         await rm(tmp, { force: true });
-        throw err;
       }
-      this.sig = await signature(this.file);
-      this.raw = next;
-      ({ values: this.values, problems: this.problems } = readValues(next));
-      return this.values;
-    });
-    this.writing = run;
-    return run;
+      this.currentSync();
+      if (marker && !migrated) {
+        await writeFile(marker, '', { flag: 'wx', mode: 0o600 });
+      }
+    } else this.setRaw(next);
+    seed?.afterWrite();
+    return this.values;
   }
 }
 
@@ -312,6 +321,51 @@ export async function setup(ctx, { file } = {}) {
   const defaults = new UserDefaults(file === undefined ? defaultsFile() : file);
   await defaults.load();
   if (defaults.error) console.error(`User defaults: ~/.dispatch/drawing.json unreadable (${defaults.error}); using built-in defaults.`);
+  const settings = defaults.file ? new UserDefaults(path.join(path.dirname(defaults.file), 'settings.json'), {
+    async seed() {
+      const legacy = await defaults.current();
+      if (defaults.error) throw Object.assign(new Error(BROKEN_MESSAGE), { code: 'EDEFAULTS', status: 409 });
+      const home = file === undefined ? process.env.HOME : path.dirname(path.dirname(file));
+      return seedSettings(ctx.workspaceDir, legacy, { expandHome: (p) => expandHome(p, { HOME: home }), readValues });
+    },
+  }) : defaults;
+  if (settings !== defaults) {
+    // Existing settings need only a read. The first writer rechecks under the migration lock.
+    settings.currentSync();
+    if (settings.sig === 'none') {
+      await settings.update().catch((err) => {
+        console.error('Dispatch settings migration:', err.code ?? err.name);
+      });
+    }
+  }
+  const status = () => {
+    const local = defaults.status();
+    if (settings === defaults) return local;
+    const shared = settings.status();
+    return {
+      ...local,
+      sharedFile: shared.file,
+      sharedError: shared.error,
+      values: { ...selectKeys(local.values, LOCAL_KEYS), ...selectKeys(shared.values, SHARED_KEYS) },
+      problems: [...new Set([...local.problems.filter((key) => LOCAL_KEYS.includes(key)), ...shared.problems])],
+    };
+  };
+  const reload = () => {
+    defaults.currentSync();
+    settings.currentSync();
+    return status();
+  };
+  const publishedKeys = ['theme', 'prStatus', 'accountLabels'];
+  const published = (values) => JSON.stringify(selectKeys(values, publishedKeys));
+  let lastPublished = published(status().values);
+  let timer;
+  if (settings !== defaults) ctx.hub.onAttach((sendTo) => sendTo('user-defaults', reload()));
+  const publish = (next) => {
+    const hash = published(next.values);
+    if (hash === lastPublished) return;
+    lastPublished = hash;
+    ctx.hub.broadcast('user-defaults', next);
+  };
   const send = (res, status, body) => {
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
     res.end(JSON.stringify(body));
@@ -330,13 +384,21 @@ export async function setup(ctx, { file } = {}) {
   };
   return {
     defaults,
+    settings,
+    listening() {
+      if (settings === defaults) return;
+      timer = setInterval(() => publish(reload()), 1000);
+      timer.unref();
+    },
+    close() {
+      clearInterval(timer);
+    },
     routes: [
       {
         method: 'GET',
         path: '/api/user-defaults',
         handler: async (_req, res) => {
-          await defaults.load();
-          send(res, 200, defaults.status());
+          send(res, 200, reload());
         },
       },
       {
@@ -345,10 +407,20 @@ export async function setup(ctx, { file } = {}) {
         handler: async (req, res) => {
           try {
             const patch = checkPatch(await readBody(req));
-            if (patch.accountLabels) patch.accountLabels = mergeAccountLabels((await defaults.current()).accountLabels, patch.accountLabels);
-            await defaults.update(patch);
-            if ('theme' in patch || 'accountLabels' in patch) ctx.hub.broadcast('user-defaults', defaults.status());
-            send(res, 200, defaults.status());
+            const local = selectKeys(patch, LOCAL_KEYS);
+            const shared = selectKeys(patch, SHARED_KEYS);
+            if (Object.keys(local).length) {
+              defaults.currentSync();
+              if (defaults.error) throw Object.assign(new Error(BROKEN_MESSAGE), { status: 409 });
+            }
+            if (Object.keys(shared).length) await settings.update((current) => ({
+              ...shared,
+              ...(shared.accountLabels && { accountLabels: mergeAccountLabels(current.accountLabels, shared.accountLabels) }),
+            }));
+            if (Object.keys(local).length) await defaults.update(local);
+            const next = reload();
+            publish(next);
+            send(res, 200, next);
           } catch (err) {
             send(res, err.status ?? 500, { error: err.status ? err.message : '저장하지 못했어요.' });
           }

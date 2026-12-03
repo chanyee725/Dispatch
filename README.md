@@ -50,6 +50,12 @@ Open the address it prints (default `http://127.0.0.1:4330/`).
 - Without `npm run build` the page says "Web app not built".
 - When the port is taken, the server stops at once and asks for another one.
 
+### Shared settings
+
+Change a shared setting in **Settings** on any Dispatch server. Servers under the same user account on this computer use `~/.dispatch/settings.json`, so the change applies across those servers.
+
+When you upgrade, Dispatch migrates existing shared settings once. Project-specific values stay with their projects.
+
 ## 🔌 Install the skills
 
 Install straight from GitHub. The plugin is the repository root (as before 1.0, so the server comes with it); its skills and hooks live in `plugin/`.
@@ -108,7 +114,7 @@ To enable cleanup for finished leads, turn on **Settings → 관리자와 팀 �
 ## 🔒 Privacy and local only
 
 - The server listens on `127.0.0.1` only, and its code makes no outbound requests. Fonts and icons are bundled.
-- It writes only inside the workspace, the git project that holds it, and a shared usage-limit folder.
+- It writes only inside the workspace, the git project that holds it, and `~/.dispatch/` for shared settings and usage limits.
 - Agent transcripts stay in memory. Disk keeps metadata only: steps, times, model, tokens, cost, branch, commit, PR number.
 - Sessions use only the CLIs you connected (`claude`, `codex`, `agy`), and the server never reads their credentials.
 

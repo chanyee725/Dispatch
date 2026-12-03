@@ -29,10 +29,9 @@ const freePort = () =>
 
 const options = { skip: !ON && 'set DRAW_E2E=1, CHROME and PLAYWRIGHT_CORE to run', timeout: 120_000 };
 
-async function openSettingsBrowser(t) {
-  const { chromium } = await import(pathToFileURL(join(process.env.PLAYWRIGHT_CORE, 'index.mjs')).href);
+async function startSettingsServer(t, sharedHome) {
   const repo = mkdtempSync(join(tmpdir(), 'draw-settings-'));
-  const home = mkdtempSync(join(tmpdir(), 'draw-settings-home-'));
+  const home = sharedHome ?? mkdtempSync(join(tmpdir(), 'draw-settings-home-'));
   const git = (...a) => execFileSync('git', ['-C', repo, ...a], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
   git('init', '-q');
   writeFileSync(join(repo, 'README'), 'scratch\n');
@@ -52,22 +51,78 @@ async function openSettingsBrowser(t) {
   server.stdout.on('data', (d) => (log += d));
   server.stderr.on('data', (d) => (log += d));
   const BASE = `http://127.0.0.1:${port}`;
-  let browser;
+  const stopped = new Promise((resolve) => server.once('exit', resolve));
   t.after(async () => {
-    await browser?.close();
     server.kill();
+    await stopped;
     fake.cleanup();
     rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    if (!sharedHome) rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
-  for (let i = 0; i < 100 && !log.includes('workspace'); i++) await new Promise((r) => setTimeout(r, 100));
-  for (let i = 0; i < 100 && !log.includes('workspace'); i++) await new Promise((r) => setTimeout(r, 100));
+  for (let i = 0; i < 100 && !log.includes(`http://127.0.0.1:${port}/`); i++) await new Promise((r) => setTimeout(r, 100));
   assert.ok(log.includes(`http://127.0.0.1:${port}/`) && log.includes(`workspace ${ws}`), `unexpected server log: ${log}`);
   const state = async () => (await (await fetch(`${BASE}/api/state`)).json());
 
-  browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME });
-  return { BASE, state, browser };
+  return { BASE, state };
 }
+
+async function settingsBrowser(t) {
+  const { chromium } = await import(pathToFileURL(join(process.env.PLAYWRIGHT_CORE, 'index.mjs')).href);
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME });
+  t.after(() => browser.close());
+  return browser;
+}
+
+async function openSettingsBrowser(t) {
+  const server = await startSettingsServer(t);
+  return { ...server, browser: await settingsBrowser(t) };
+}
+
+test('shared settings location and peer edits are visible in an open settings screen', options, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'draw-settings-shared-home-'));
+  try {
+    const [a, b] = await Promise.all([startSettingsServer(t, home), startSettingsServer(t, home)]);
+    const browser = await settingsBrowser(t);
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await page.goto(a.BASE);
+    await page.getByRole('button', { name: '설정', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '설정' });
+    await dialog.getByRole('button', { name: '일반', exact: true }).click();
+    const location = dialog.getByText('~/.dispatch/settings.json', { exact: true });
+    await location.waitFor({ timeout: 3000 });
+    const workspace = dialog.getByRole('textbox', { name: '기본 작업 폴더' });
+    await workspace.fill('~/scratch');
+    if (SHOTS) {
+      await location.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(SHOTS, 'settings-shared-location.png') });
+    }
+    const os = dialog.getByRole('switch', { name: '운영체제 알림 받기' });
+    await os.waitFor();
+    assert.equal(await os.isChecked(), true);
+
+    const post = (server, endpoint, body) => fetch(server.BASE + endpoint, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-dispatch': '1' }, body: JSON.stringify(body),
+    });
+    const writes = await Promise.all([
+      post(b, '/api/settings', { osNotifications: false, team: { maxChildren: 4 }, guard: { openai: { five: 0.55 } } }),
+      post(a, '/api/settings', { workStartNotifications: true, team: { maxLeadInbox: 13 }, guard: { openai: { seven: 0.65 } } }),
+      post(b, '/api/user-defaults', { theme: 'dark', prStatus: false }),
+    ]);
+    assert.deepEqual(writes.map((response) => response.status), [200, 200, 200]);
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    await page.waitForFunction(() => document.querySelector('[data-testid="settings-user-defaults"] input[name="prStatus"]')?.checked === false);
+    await dialog.getByRole('switch', { name: '운영체제 알림 받기', checked: false }).waitFor();
+    await dialog.getByRole('switch', { name: '작업 시작 알림', checked: true }).waitFor();
+    assert.equal(await workspace.inputValue(), '~/scratch', 'a peer edit keeps the local startup field draft');
+    await dialog.getByRole('button', { name: '관리자와 팀', exact: true }).click();
+    assert.equal(await dialog.locator('#team-maxChildren').inputValue(), '4');
+    const { settings } = await b.state();
+    assert.equal(settings.team.maxLeadInbox, 13);
+    assert.deepEqual(settings.guard.openai, { five: 0.55, seven: 0.65 });
+  } finally {
+    t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  }
+});
 
 test('관리자와 팀 saves the lead cleanup toggle', options, async (t) => {
   const { BASE, state, browser } = await openSettingsBrowser(t);
