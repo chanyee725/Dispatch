@@ -2,6 +2,7 @@
 import { Settings } from 'lucide-react';
 import { lazy, Suspense, useRef, useState, type RefObject } from 'react';
 import { SidebarMenuButton } from '../components/ui/sidebar';
+import { useProjectScope } from '../root/ProjectScope';
 import type { SectionId } from './model';
 
 const SettingsDialog = lazy(() => import('./SettingsDialog'));
@@ -24,15 +25,16 @@ export const closeTo = (trigger: RefObject<HTMLElement | null>, close: () => voi
 };
 
 export function SettingsEntry() {
-  const [open, setOpen] = useState(false);
+  const { generation } = useProjectScope();
+  const [openedIn, setOpenedIn] = useState<number | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   return (
     <>
-      <SidebarMenuButton ref={trigger} data-testid="settings-trigger" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <SidebarMenuButton ref={trigger} data-testid="settings-trigger" aria-haspopup="dialog" onClick={() => setOpenedIn(generation)}>
         <Settings aria-hidden />
         <span className="truncate">설정</span>
       </SidebarMenuButton>
-      {open && <SettingsModal onClose={closeTo(trigger, () => setOpen(false))} />}
+      {openedIn === generation && <SettingsModal onClose={closeTo(trigger, () => setOpenedIn(null))} />}
     </>
   );
 }

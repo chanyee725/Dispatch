@@ -1,6 +1,6 @@
 // App sidebar: board navigation, running Dispatch services, model status, settings and theme.
 import { ChartColumn, FolderClosed, GitBranch, LayoutGrid } from 'lucide-react';
-import { useCallback, useEffect, useId, useRef, useState, type ComponentType } from 'react';
+import { useCallback, useId, useRef, type ComponentType } from 'react';
 import {
   Sidebar as SidebarRoot,
   SidebarContent,
@@ -15,17 +15,22 @@ import {
   useSidebar,
 } from './components/ui/sidebar';
 import { isOpen } from './dispatch/lib/format';
-import { api, useDispatch } from './dispatch/store';
+import { useDispatch } from './dispatch/store';
 import { cn } from './lib/utils';
-import { boardHash, type BoardTab, type Section } from './projectNav';
+import type { BoardTab, Section } from './projectNav';
 import { SettingsEntry } from './settings/SettingsEntry';
 import { SidebarModels } from './SidebarModels';
 import { ThemeSwitch } from './ThemeSwitch';
 import { ProjectName } from './ProjectName';
+import { serviceAddress } from './lib/projectTransport';
+import type { ServiceProjects } from './root/useServiceProjects';
 import type { Theme, ThemePref } from './theme';
 
 type Props = {
   project: string | null;
+  origin: string;
+  services: ServiceProjects;
+  selectedPort: number | null;
   section: Section;
   onSection: (s: Section) => void;
   themePref: ThemePref;
@@ -48,38 +53,14 @@ function Row({ id, label, icon: Icon, current, onClick }: {
   );
 }
 
-type ServiceProject = { name: string; port: number; current: boolean; sessionCount?: number | null };
-const SERVICE_REFRESH_MS = 15_000;
 const SERVICE_LABELS = new Map([
   ['keeper2-bridge', 'Keeper2 Bridge'],
   ['sim-client', 'Sim Client'],
   ['sim-studio', 'Sim Studio'],
 ]);
 
-function useServiceProjects(online: boolean) {
-  const [projects, setProjects] = useState<ServiceProject[] | null>(null);
-  useEffect(() => {
-    setProjects(null);
-    if (!online) return;
-    const request = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function refresh() {
-      const result = await api<{ projects?: ServiceProject[] }>('GET', '/api/service-projects', undefined, request.signal).catch(() => null);
-      if (request.signal.aborted) return;
-      setProjects(result?.projects ?? []);
-      timer = setTimeout(refresh, SERVICE_REFRESH_MS);
-    }
-    void refresh();
-    return () => {
-      request.abort();
-      clearTimeout(timer);
-    };
-  }, [online]);
-  return online ? projects : null;
-}
-
 export function Sidebar(p: Props) {
-  const { isMobile, setOpenMobile } = useSidebar();
+  const { isMobile } = useSidebar();
   const mobileScrollTop = useRef(0);
   // The mobile Sheet unmounts its content after closing. The desktop scroller stays mounted.
   const restoreMobileScroll = useCallback((node: HTMLDivElement | null) => {
@@ -87,13 +68,9 @@ export function Sidebar(p: Props) {
     node.scrollTop = mobileScrollTop.current;
     return () => { mobileScrollTop.current = node.scrollTop; };
   }, [isMobile]);
-  const ready = useDispatch((state) => state.ready);
-  const online = useDispatch((state) => state.online);
-  const unavailable = useDispatch((state) => state.unavailable);
-  const projects = useServiceProjects(online);
-  const localSessionCount = useDispatch((state) => state.sessions.filter(isOpen).length);
+  const { projects, feedback, pick } = p.services;
+  const activeSessionCount = useDispatch((state) => state.ready ? state.sessions.filter(isOpen).length : null);
   const projectLabelId = useId();
-  const names = new Map<string, number>();
   const s = p.section;
   const board = (tab: BoardTab, folder?: string | null) => p.onSection({ kind: 'board', tab, folder });
   return (
@@ -115,16 +92,19 @@ export function Sidebar(p: Props) {
             </SidebarGroupLabel>
             {projects?.length ? (
               <SidebarMenu>
-                {projects.map(({ name, port, current, sessionCount }) => {
-                  const occurrence = names.get(name) ?? 0;
-                  names.set(name, occurrence + 1);
+                {projects.map((project) => {
+                  const { name, port, sessionCount } = project;
+                  const current = p.selectedPort === null ? project.current : port === p.selectedPort;
                   const label = SERVICE_LABELS.get(name) ?? name;
-                  const count = current ? localSessionCount : sessionCount;
+                  const count = current ? activeSessionCount ?? sessionCount : sessionCount;
                   const countId = `${projectLabelId}-${port}`;
                   return (
-                    <SidebarMenuItem key={`${name}:${occurrence}`}>
+                    <SidebarMenuItem key={port}>
                       <SidebarMenuButton
-                        asChild
+                        aria-describedby={countId}
+                        data-project-port={port}
+                        disabled={!serviceAddress(p.origin, project)}
+                        onClick={() => void pick(port)}
                         aria-current={current ? 'location' : undefined}
                         className={cn(
                           'aria-[current=location]:relative aria-[current=location]:bg-sidebar-accent aria-[current=location]:font-semibold aria-[current=location]:text-sidebar-accent-foreground',
@@ -132,11 +112,9 @@ export function Sidebar(p: Props) {
                           'forced-colors:aria-[current=location]:before:border-[Highlight]',
                         )}
                       >
-                        <a href={current ? boardHash({ tab: 'sessions' }) : `http://127.0.0.1:${port}/#board`} aria-describedby={countId} onClick={() => { if (isMobile) setOpenMobile(false); }}>
-                          <FolderClosed aria-hidden />
-                          <span className={NAME} title={label}>{label}</span>
-                          <SidebarMenuBadge aria-hidden className={count ? 'text-sidebar-foreground' : undefined}>{count ?? '—'}</SidebarMenuBadge>
-                        </a>
+                        <FolderClosed aria-hidden />
+                        <span className={NAME} title={label}>{label}</span>
+                        <SidebarMenuBadge aria-hidden className={count ? 'text-sidebar-foreground' : undefined}>{count ?? '—'}</SidebarMenuBadge>
                       </SidebarMenuButton>
                       <span id={countId} hidden>{count == null ? '열린 세션 수를 확인할 수 없어요.' : `열린 세션 ${count}개`}</span>
                     </SidebarMenuItem>
@@ -145,7 +123,17 @@ export function Sidebar(p: Props) {
               </SidebarMenu>
             ) : (
               <p className="px-2 py-1 text-xs text-muted-foreground">
-                {unavailable || projects ? '확인된 서비스가 없어요.' : ready && !online ? '다시 연결하는 중이에요…' : '서비스를 확인하는 중이에요…'}
+                {projects ? '확인된 서비스가 없어요.' : '서비스를 확인하는 중이에요…'}
+              </p>
+            )}
+            {feedback && projects?.some(project => project.port === feedback.port) && (
+              <p className="px-2 py-1 text-xs text-muted-foreground" role="status">
+                {feedback.kind === 'checking' ? '프로젝트를 확인하는 중이에요…' : (
+                  <>
+                    {feedback.kind === 'incompatible' ? '버전이 달라 열 수 없어요' : '프로젝트 연결을 확인하지 못했어요.'}
+                    {' '}<a className="underline underline-offset-2" href={feedback.href}>기존 주소에서 열기</a>
+                  </>
+                )}
               </p>
             )}
           </nav>

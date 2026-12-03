@@ -64,9 +64,11 @@ export function createProjectPicker(shellOrigin: string, registered: () => reado
 
       const request = pending = new AbortController();
       const origin = new URL(href).origin;
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5_000)]);
       let outcome: Verification;
       try {
-        outcome = await verify(project, origin, AbortSignal.any([request.signal, AbortSignal.timeout(5_000)]));
+        outcome = await verify(project, origin, signal);
+        signal.throwIfAborted();
       } catch {
         outcome = 'unavailable';
       }
@@ -129,7 +131,11 @@ export function createProjectTransport(request: typeof fetch = fetchRequest) {
       async fetch(path, init) {
         const combined = init?.signal ? AbortSignal.any([signal, init.signal]) : signal;
         combined.throwIfAborted();
-        if (!remote) return request(path, { ...init, signal: combined });
+        if (!remote) {
+          const result = await request(path, { ...init, signal: combined });
+          combined.throwIfAborted();
+          return result;
+        }
         const url = new URL(path, remote.origin);
         if (!path.startsWith('/api/') || url.origin !== remote.origin ||
             !url.pathname.startsWith('/api/') || /^\/api\/(providers|user-defaults|chats|service-projects)(\/|$)/.test(decodeURIComponent(url.pathname))) {
@@ -159,4 +165,3 @@ export function createProjectTransport(request: typeof fetch = fetchRequest) {
 }
 
 export const projectTransport = createProjectTransport();
-export const projectFetch: ProjectScope['fetch'] = (path, init) => projectTransport.scope().fetch(path, init);

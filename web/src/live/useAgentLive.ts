@@ -2,6 +2,7 @@
 // and `session` events of that sid on the shared stream. Other sids are dropped by a substring test on the raw event text
 // before any JSON.parse, so 20 busy agents cost the open panel almost nothing. A reconnect loads it again (events
 // sent while the stream was down are gone). Memory only.
+import { projectTransport } from '../lib/projectTransport.ts';
 import { useCallback, useEffect, useState } from 'react';
 import { applyLiveDelta, type AgentLive, type LiveDelta } from '../../../shared/dispatch/live.ts';
 import type { Session } from '../../../shared/dispatch/types.ts';
@@ -50,12 +51,13 @@ export function useAgentLive(sid: string | null): AgentLiveState {
       return;
     }
     const ctl = new AbortController();
+    const scope = projectTransport.scope();
     // Deltas that arrive while the GET is in flight are applied on top of its answer.
     let held: LiveDelta[] | null = [];
     const load = () => {
       held = [];
       setLoading(true);
-      void fetch(`/api/sessions/${encodeURIComponent(sid)}/live`, { signal: ctl.signal })
+      void scope.fetch(`/api/sessions/${encodeURIComponent(sid)}/live`, { signal: ctl.signal })
         .then(async (r) => {
           if (r.status === 404) return 'missing' as const;
           if (!r.ok) return 'failed' as const;

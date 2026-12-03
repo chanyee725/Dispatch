@@ -39,6 +39,7 @@ import { UsagePage } from './UsagePage';
 import { api, connect, useDispatch } from './store';
 import { usePrTracking, useStatusLine } from './usePrTracking';
 import type { Session } from './types';
+import { useProjectScope } from '../root/ProjectScope';
 import { askConfirm } from '../appDialog';
 import { useIssues, usePrTracking as usePrTrackingOn } from '../home/projectFeeds';
 import { issueTitles, taskSummary, type TaskSummary } from '../home/taskSummary';
@@ -216,8 +217,10 @@ function BoardMenu({ onCreate, disabled }: { onCreate: () => void; disabled: boo
   const { note, status } = useStatusLine();
   const { pr, toggle, broken } = usePrTracking(status, '');
   const [said, setSaid] = useState('');
+  const { signal } = useProjectScope();
   const clear = async (all: boolean) => {
     if (all && !(await askConfirm({ title: `세션 ${sessions.length}개를 모두 정리할까요?`, body: '실행 중인 세션도 멈춰요.', ok: '모두 정리', danger: true }))) return;
+    if (signal.aborted) return;
     try {
       const r = await api<{ removed?: number }>('POST', all ? '/api/sessions/clear' : '/api/sessions/clear-done');
       setSaid(`세션 ${r?.removed ?? 0}개를 정리했어요.`);

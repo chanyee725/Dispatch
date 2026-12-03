@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createProjectPicker, createProjectTransport, serviceAddress, serviceProjects } from '../../web/src/lib/projectTransport.ts';
+import { api, projectsApi } from '../../web/src/api.ts';
+import { clearChats } from '../../web/src/shell/chatHistory.ts';
+import { createProjectPicker, createProjectTransport, serviceAddress, serviceProjects, verifyProject, projectTransport, type ServiceProject } from '../../web/src/lib/projectTransport.ts';
 
 const shell = 'http://localhost:4101';
 const local = { name: 'shell', port: 4101, current: true, instanceId: 'local' };
@@ -66,4 +68,65 @@ test('only the active scope can send project requests and remote routing keeps g
   assert.equal(headers.get('x-dispatch'), '1');
   assert.equal(headers.get('x-dispatch-instance'), 'peer');
   assert.equal(headers.get('x-drawing'), '1');
+});
+
+test('the provisional handshake compares app and protocol versions, protection and instance', async (t) => {
+  const hello = { protocol: 1, appVersion: '1.2.3', protected: true };
+  let peerResponse = { ...hello, instanceId: peer.instanceId };
+  let requestedPeer = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(new Headers(init?.headers).get('x-dispatch'), '1');
+    if (url === '/api/project-switch') return Response.json({ ...hello, instanceId: local.instanceId });
+    assert.equal(url, 'http://localhost:4102/api/project-switch');
+    assert.equal(init?.credentials, 'omit');
+    assert.equal(init?.redirect, 'error');
+    requestedPeer++;
+    return Response.json(peerResponse);
+  });
+
+  const picker = (project: ServiceProject = peer) => createProjectPicker(shell, () => [project], verifyProject).pick(project.port);
+  assert.equal((await picker()).kind, 'selected');
+  peerResponse = { ...hello, instanceId: 'reused-port' };
+  assert.equal((await picker()).kind, 'unavailable');
+  peerResponse = { ...hello, protected: false, instanceId: peer.instanceId };
+  assert.equal((await picker()).kind, 'unavailable');
+  peerResponse = { ...hello, protocol: 2, instanceId: peer.instanceId };
+  assert.equal((await picker()).kind, 'incompatible');
+  assert.equal((await picker({ ...peer, appVersion: '1.0.0' })).kind, 'incompatible');
+  assert.equal(requestedPeer, 4, 'a registered app version mismatch needs no cross-origin request');
+});
+
+test('a fetch that resolves after its scope was left cannot publish a response', async () => {
+  let respond: (response: Response) => void = () => {};
+  const transport = createProjectTransport(() => new Promise(resolve => { respond = resolve; }));
+  const response = transport.scope().fetch('/api/state');
+  transport.activate(null);
+  respond(Response.json({ project: 'old' }));
+  await assert.rejects(response, { name: 'AbortError' });
+});
+
+test('body APIs switch projects while shell metadata, theme and history stay on the shell', async (t) => {
+  const calls: { url: string; method?: string; instance?: string | null }[] = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push({ url: String(url), method: init?.method, instance: new Headers(init?.headers).get('x-dispatch-instance') });
+    return Response.json({ projects: [], removed: 0 });
+  });
+  const picker = createProjectPicker(shell, () => [peer], async () => 'verified');
+  const selected = await picker.pick(peer.port);
+  assert.equal(selected.kind, 'selected');
+  if (selected.kind !== 'selected') return;
+  projectTransport.activate(selected.remote);
+  t.after(() => projectTransport.activate(null));
+  await projectsApi.projects();
+  await api.setPrTracking(false);
+  await api.shellInfo();
+  await api.setUserDefaults({ theme: 'dark' });
+  await clearChats();
+  assert.deepEqual(calls, [
+    { url: 'http://localhost:4102/api/workspace/projects', method: 'GET', instance: 'peer' },
+    { url: 'http://localhost:4102/api/workspace/pr-tracking', method: 'POST', instance: 'peer' },
+    { url: '/api/info', method: 'GET', instance: null },
+    { url: '/api/user-defaults', method: 'POST', instance: null },
+    { url: '/api/chats', method: 'DELETE', instance: null },
+  ]);
 });

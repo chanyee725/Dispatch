@@ -1,4 +1,5 @@
 // Client for the server's API: project info, provider connections, limits, settings and user defaults.
+import { projectTransport } from './lib/projectTransport.ts';
 import type { AccountUsage, UsageDay } from '../../shared/dispatch/types.ts';
 
 /** Model connection summary for the sidebar (Dispatch routes; GET only, nothing here starts a CLI). */
@@ -60,8 +61,9 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
-  const res = await fetch(url, {
+async function call<T>(method: string, url: string, body?: unknown, shell = false): Promise<T> {
+  const scope = projectTransport.scope();
+  const res = await (shell ? projectTransport.shellFetch : scope.fetch)(url, {
     method,
     // Every non-GET /api request needs x-drawing: 1 (server/app.js); a cross-site page can't send it.
     headers: {
@@ -71,13 +73,14 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
+  if (!shell) scope.signal.throwIfAborted();
   if (!res.ok) throw new ApiError(res.status, data.error ?? `HTTP ${res.status}`, data.revision, typeof data.code === 'string' ? data.code : undefined);
   return data as T;
 }
 
 export const api = {
   /** `project`: the git project's folder name when the server sends it (#773); else the workspace folder's name. */
-  info: () => call<{ workspace: string; mode?: 'drawing' | 'project'; project?: string | null }>('GET', '/api/info'),
+  shellInfo: () => call<{ workspace: string; mode?: 'drawing' | 'project'; project?: string | null }>('GET', '/api/info', undefined, true),
   dispatch: () => call<DispatchStatus>('GET', '/api/dispatch'),
   providers: () => call<{ providers: Record<string, ProviderState> }>('GET', '/api/state').then((r) => r.providers ?? {}),
   limits: () => call<ProviderLimits>('GET', '/api/limits'),
@@ -99,9 +102,9 @@ export const api = {
   saveDispatchSettings: (patch: { guard?: Partial<Omit<DispatchSettings["guard"], "fable" | "openai">> & { fable?: number | null; openai?: Record<string, number> }; team?: Partial<DispatchSettings['team']> }) =>
     call<DispatchSettings>('POST', '/api/settings', patch),
   /** The user's defaults in ~/.dispatch/drawing.json (E555): `error` is set when the file could not be read. */
-  userDefaults: () => call<UserDefaultsStatus>('GET', '/api/user-defaults'),
+  userDefaults: () => call<UserDefaultsStatus>('GET', '/api/user-defaults', undefined, true),
   /** Saves some defaults; null clears one. 409 when the file is broken (it is never overwritten). */
-  setUserDefaults: (patch: UserDefaultsPatch) => call<UserDefaultsStatus>('POST', '/api/user-defaults', patch),
+  setUserDefaults: (patch: UserDefaultsPatch) => call<UserDefaultsStatus>('POST', '/api/user-defaults', patch, true),
   prTracking: () => call<{ on: boolean }>('GET', '/api/workspace/pr-tracking'),
   setPrTracking: (on: boolean) => call<{ on: boolean }>('POST', '/api/workspace/pr-tracking', { on }),
 };

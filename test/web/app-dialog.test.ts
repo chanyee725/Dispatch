@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { askConfirm, askText, currentDialog, resetDialogsForTest, settleDialog, showNotice, subscribeDialogs } from '../../web/src/appDialog.ts';
+import { askConfirm, askText, cancelDialogs, currentDialog, resetDialogsForTest, settleDialog, showNotice, subscribeDialogs } from '../../web/src/appDialog.ts';
 
 test('appDialog: requests queue, the oldest shows first and each answer goes to its own caller', async () => {
   resetDialogsForTest();
@@ -44,4 +44,16 @@ test('appDialog: subscribers hear opens and answers; currentDialog is stable bet
   void askConfirm({ title: 'b' });
   assert.equal(calls, 2);
   resetDialogsForTest();
+});
+
+test('a project switch cancels every awaiting confirmation and text input', async () => {
+  resetDialogsForTest();
+  const confirmation = askConfirm({ title: '지울까요?', danger: true });
+  const first = currentDialog()!;
+  const text = askText({ title: '새 이름' });
+  cancelDialogs();
+  settleDialog(first.id, true);
+  assert.equal(await confirmation, false);
+  assert.equal(await text, null);
+  assert.equal(currentDialog(), null);
 });

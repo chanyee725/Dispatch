@@ -2,6 +2,7 @@
 // snapshot on the shared event stream; a reconnect asks again so nothing is missed while the stream was down.
 // null while loading; 'off' when this server has no agent feed (older server); 'failed' when the request failed
 // (network or server error), so the panel says it could not load instead of "no agents" and offers a retry.
+import { projectTransport } from '../lib/projectTransport.ts';
 import { useCallback, useEffect, useState } from 'react';
 import { events } from '../lib/events';
 import { parseAgents, type AgentPresence } from './agents';
@@ -17,9 +18,10 @@ export function useAgents(): { agents: AgentsState; retry: () => void } {
   }, []);
   useEffect(() => {
     const ctl = new AbortController();
+      const scope = projectTransport.scope();
     let streamed = false; // an event already came in: a late GET answer must not roll it back
     const load = () =>
-      void fetch('/api/workspace/agents', { signal: ctl.signal })
+      void scope.fetch('/api/workspace/agents', { signal: ctl.signal })
         .then((r) => (r.ok ? r.json() : r.status === 404 ? 'off' : 'failed'))
         .catch(() => 'failed' as const)
         .then((d) => {
