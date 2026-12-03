@@ -11,7 +11,7 @@ In 1.2, open the session board and select a lead to see their team. Check the ta
 
 **English** · [한국어](README.ko.md)
 
-[![version](https://img.shields.io/badge/version-1.2.1-6366f1)](CHANGELOG.md#121)
+[![version](https://img.shields.io/badge/version-1.2.2-6366f1)](CHANGELOG.md#122)
 [![node](https://img.shields.io/badge/node-%E2%89%A522.18-339933?logo=nodedotjs&logoColor=white)](#-quick-start)
 [![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin-d97757)](#-install-the-skills)
 [![Codex plugin](https://img.shields.io/badge/Codex-plugin-111111)](#-install-the-skills)
