@@ -8,8 +8,7 @@ import { agentsSummary } from "./agents-summary.js";
 import { createChatStore } from "./chat-store.js";
 import { branchGraph, diff } from "./git.js";
 import { issueAccounts } from "./ledger.js";
-import { ROLES } from "./roles.js";
-import { patchGuard, patchTeam, teamSettings } from "./settings.js";
+import { NOTIFICATION_KEYS } from "./settings-migration.js";
 
 const MAX_BODY = 1e6;
 const PR_BRANCHES = 12;
@@ -129,7 +128,7 @@ export function adapt([method, path, fn, opts]) {
  *   providers(), refreshProviders, setEnabled, login, cancelLogin, logout }
  */
 export function routeTable(d) {
-  const { root, store, hub, models, broadcast } = d;
+  const { root, hub, broadcast } = d;
   let chatStore = d.chats ?? null;
   const chats = () => (chatStore ??= createChatStore(root));
   const session = id => {
@@ -151,31 +150,12 @@ export function routeTable(d) {
     ["GET", /^\/api\/service-projects$/, async () => ({ projects: await d.serviceProjects() })],
     ["POST", /^\/api\/settings$/, async (_, b) => {
       const alertPatch = {};
-      for (const key of ["osNotifications", "workStartNotifications", "workEndNotifications"]) {
+      for (const key of NOTIFICATION_KEYS) {
         if (b[key] === undefined) continue;
         if (typeof b[key] !== "boolean") throw fail(400, "알림 설정이 올바르지 않아요");
         alertPatch[key] = b[key];
       }
-      const before = { guard: store.data.settings.guard, team: store.data.settings.team };
-      if (b.guard) store.data.settings.guard = patchGuard(store.data.settings.guard, b.guard);
-      if (b.team) patchTeam(store, b.team, { roles: ROLES, models });
-      // The user's defaults file (~/.dispatch/drawing.json) gets the change first; a broken file refuses it and the
-      // project's state.json stays as it was, so the two never disagree about what was saved.
-      try {
-        await d.saveUserDefaults({ guard: b.guard ? store.data.settings.guard : undefined, team: b.team ? store.data.settings.team : undefined });
-      } catch (e) {
-        Object.assign(store.data.settings, before);
-        throw e;
-      }
-      Object.assign(store.data.settings, alertPatch);
-      store.save();
-      const settings = { ...store.data.settings, team: teamSettings(store) };
-      const alertCount = Object.keys(alertPatch).length;
-      broadcast("settings", settings, { baseline: alertCount > 0 && alertCount === Object.keys(b).length });
-      if (b.team) hub.leadCleanup.settingsChanged();
-      // Role default models live in the snapshot's roles, so a model change re-sends the snapshot.
-      if (b.team?.roleModels) broadcast("snapshot", await d.snapshot());
-      return settings;
+      return d.updateSettings({ team: b.team, guard: b.guard, alerts: alertPatch });
     }],
     // Harness profiles per mode × role (#748). PUT: { cells }, { hints } or { reset: true | <mode> }.
     ["GET", /^\/api\/mode-profiles$/, async () => d.modeProfiles.get()],

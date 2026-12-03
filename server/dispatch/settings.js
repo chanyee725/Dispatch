@@ -1,7 +1,13 @@
 import { staticModels } from "./models.js";
 
-// Team settings a user changes from the 설정 page, saved per project in .dispatch/state.json.
+// Team settings a user changes from the 설정 page, shared by every project.
 // Environment variables still seed the defaults, so existing setups keep working until changed.
+
+export const ALERT_DEFAULTS = Object.freeze({
+  osNotifications: true,
+  workStartNotifications: false,
+  workEndNotifications: false,
+});
 
 const envNum = (name, fallback) => {
   const v = process.env[name];
@@ -82,8 +88,7 @@ const ratio = (v, min, max) => {
 };
 
 /** Validates a partial update from the UI; unknown keys are ignored. */
-export function patchTeam(store, patch, { roles, models }) {
-  const cur = store.data.settings.team || {};
+export function patchTeamSettings(cur, patch, { roles, models }) {
   const next = { ...cur };
   if ("rotateLead" in patch) next.rotateLead = int(patch.rotateLead, 0, 100);
   if ("rotateOthers" in patch) next.rotateOthers = int(patch.rotateOthers, 0, 100);
@@ -115,7 +120,11 @@ export function patchTeam(store, patch, { roles, models }) {
     }
     next.roleModels = rm;
   }
-  store.data.settings.team = next;
+  return next;
+}
+
+export function patchTeam(store, patch, options) {
+  store.data.settings.team = patchTeamSettings(store.data.settings.team || {}, patch, options);
   return teamSettings(store);
 }
 

@@ -3,13 +3,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server/app.js';
 import * as workspace from '../server/workspace/index.js';
 import * as dispatch from '../server/dispatch/index.js';
+import * as notifications from '../server/notifications/index.js';
 import * as userDefaults from '../server/user-defaults.js';
 import { createPrStatus } from '../server/dispatch/pr-status.js';
 import { defaultsFile, KEY_ORDER, readDefaultsSync, serialize, startDefaults, UserDefaults } from '../server/user-defaults.js';
@@ -130,21 +131,87 @@ const fakeDeps = (dir) => ({
   cancelLogin: () => {},
 });
 
-async function start(ws, file, deps) {
+async function start(ws, file, deps, notify) {
   const moduleList = [
     { name: 'userDefaults', setup: (ctx) => userDefaults.setup(ctx, { file }) },
     { name: 'workspace', setup: workspace.setup },
     { name: 'dispatch', setup: (ctx) => dispatch.setup(ctx, deps) },
+    ...(notify ? [{ name: 'notifications', setup: (ctx) => notifications.setup(ctx, { notify }) }] : []),
   ];
   const pub = mkdtempSync(join(tmpdir(), 'drawing-e555-pub-'));
   writeFileSync(join(pub, 'index.html'), '<!doctype html>');
   const app = await createApp({ workspaceDir: ws }, { publicDir: pub, moduleList });
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${app.server.address().port}`;
-  return { base, stop: async () => { await app.close(); rmSync(pub, { recursive: true, force: true }); } };
+  return { base, app, stop: async () => { await app.close(); rmSync(pub, { recursive: true, force: true }); } };
 }
 
-test('server: drawing.json wins over state.json; 설정 changes are written back to it', async () => {
+test('project servers share concurrent patches and migrate the newest known project only once', async (t) => {
+  const h = tempHome();
+  const a = scratchRepo();
+  const b = scratchRepo();
+  const servers = [];
+  t.after(async () => {
+    for (const server of servers) await server.stop();
+    h.done();
+    for (const repo of [a, b]) rmSync(repo.root, { recursive: true, force: true });
+  });
+  const stateFile = ({ root }) => join(root, '.dispatch', 'state.json');
+  const writeState = (repo, settings, seconds) => {
+    mkdirSync(join(repo.root, '.dispatch'), { recursive: true });
+    writeFileSync(stateFile(repo), JSON.stringify({ settings }));
+    utimesSync(stateFile(repo), seconds, seconds);
+  };
+  writeState(a, { workStartNotifications: false, team: { maxChildren: 2 } }, 10);
+  writeState(b, { workStartNotifications: true, osNotifications: false, team: { maxChildren: 4 }, enabled: { claude: false } }, 20);
+  h.put({ workspaces: [{ path: b.ws }], team: { rotateLead: 8 }, theme: 'dark', port: 4444 });
+  const globalFile = join(h.home, '.dispatch', 'settings.json');
+  const first = await start(a.ws, h.file, fakeDeps(a.root));
+  servers.push(first);
+  const getSettings = async (server) => (await (await fetch(server.base + '/api/state')).json()).settings;
+  const post = (server, body, route = '/api/settings') => fetch(server.base + route, { method: 'POST', headers: W, body: JSON.stringify(body) });
+  const initial = await getSettings(first);
+  assert.equal(initial.workStartNotifications, true);
+  assert.equal(initial.osNotifications, false);
+  assert.equal(initial.team.maxChildren, 4);
+  assert.equal(initial.team.rotateLead, 8);
+  assert.equal(statSync(globalFile).mode & 0o777, 0o600);
+  assert.equal('port' in JSON.parse(readFileSync(globalFile, 'utf8')), false);
+
+  writeState(b, { workStartNotifications: false, team: { maxChildren: 16 }, enabled: { claude: false } }, 30);
+  const notices = [];
+  const second = await start(b.ws, h.file, fakeDeps(b.root), (_, body) => notices.push(body));
+  servers.push(second);
+  assert.equal((await getSettings(second)).team.maxChildren, 4);
+  const hub = second.app.ctx.modules.dispatch.hub;
+  await hub.shared.setClaude({ five: 0.7, fiveReset: Date.now() + 60_000 });
+  assert.equal(hub.guardCheck(1), null);
+  const activity = (id) => second.app.ctx.hub.broadcast('activity', { id, kind: 'start', at: Date.now(), sid: 'scratch', name: 'scratch', file: '' });
+  activity('before');
+  assert.deepEqual(notices, []);
+  const writes = await Promise.all([
+    post(first, { team: { maxChildren: 5 }, guard: { five: 0.6, openai: { five: 0.65 } }, osNotifications: true }),
+    post(second, { team: { maxLeadInbox: 12 }, guard: { openai: { seven: 0.75 } }, workEndNotifications: true }),
+    post(first, { accountLabels: { claude: 'Max' } }, '/api/user-defaults'),
+    post(second, { accountLabels: { openai: 'Pro' } }, '/api/user-defaults'),
+  ]);
+  assert.deepEqual(writes.map((res) => res.status), [200, 200, 200, 200]);
+  assert.equal(hub.team().maxChildren, 5);
+  assert.match(hub.guardCheck(1), /70%/);
+  activity('after');
+  assert.ok(notices.includes('에이전트가 작업을 시작했어요'));
+  for (const server of [first, second]) {
+    const settings = await getSettings(server);
+    assert.equal(settings.team.maxChildren, 5);
+    assert.equal(settings.team.maxLeadInbox, 12);
+    assert.deepEqual(settings.guard.openai, { five: 0.65, seven: 0.75 });
+    assert.equal(settings.workEndNotifications, true);
+    const { values } = await (await fetch(server.base + '/api/user-defaults')).json();
+    assert.deepEqual(values.accountLabels, { claude: 'Max', openai: 'Pro' });
+  }
+});
+
+test('server: drawing.json overrides are migrated; settings writes use the shared file', async () => {
   const h = tempHome();
   const { root, ws } = scratchRepo();
   // The old places: team settings in the project's state.json, a PR switch nowhere.
@@ -167,17 +234,18 @@ test('server: drawing.json wins over state.json; 설정 changes are written back
     assert.equal(settings.team.rotateLead, 2);
     assert.equal(settings.team.maxChildren, 5);
     assert.equal(settings.guard.five, 0.5);
-    const saved = JSON.parse(h.read());
+    const saved = JSON.parse(readFileSync(join(h.home, '.dispatch', 'settings.json'), 'utf8'));
     assert.equal(saved.team.maxChildren, 5);
     assert.equal(saved.team.rotateLead, 2);
     assert.equal(saved.guard.seven, 0.7);
     assert.equal('enabled' in saved.guard, false);
-    assert.deepEqual(saved.extra, { kept: true });
+    assert.deepEqual(JSON.parse(h.read()).extra, { kept: true });
 
     const p = await fetch(`${s.base}/api/user-defaults`, { method: 'POST', headers: W, body: JSON.stringify({ theme: 'light', port: 4444, workspace: '~/drawings', secret: 'x' }) });
     assert.equal(p.status, 200);
     const now = JSON.parse(h.read());
-    assert.equal(now.theme, 'light');
+    assert.equal(now.theme, 'dark', 'legacy shared keys are left untouched');
+    assert.equal(JSON.parse(readFileSync(join(h.home, '.dispatch', 'settings.json'), 'utf8')).theme, 'light');
     assert.equal(now.port, 4444);
     assert.equal(now.workspace, '~/drawings');
     assert.equal('secret' in now, false);
@@ -190,22 +258,25 @@ test('server: drawing.json wins over state.json; 설정 changes are written back
   }
 });
 
-test('server: a hand edit to drawing.json is seen at once, without GET /api/user-defaults', async () => {
+test('server: a hand edit to settings.json is seen at once, without GET /api/user-defaults', async () => {
   const h = tempHome();
   const { root, ws } = scratchRepo();
   h.put({ prStatus: false });
   const s = await start(ws, h.file, fakeDeps(root));
+  const shared = join(h.home, '.dispatch', 'settings.json');
   const pr = async () => (await (await fetch(`${s.base}/api/workspace/pr-tracking`)).json()).on;
   try {
     assert.equal(await pr(), false);
     // The user edits the file by hand while the server runs; no route calls GET /api/user-defaults.
-    h.put({ prStatus: true });
+    writeFileSync(shared, '{"prStatus":true}');
     assert.equal(await pr(), true);
-    h.put({ prStatus: false });
+    writeFileSync(shared, '{"prStatus":false}');
     assert.equal(await pr(), false);
     // Deleting the file brings back the built-in defaults.
-    rmSync(h.file);
+    rmSync(shared);
     assert.equal(await pr(), true);
+    assert.equal((await fetch(s.base + '/api/user-defaults', { method: 'POST', headers: W, body: '{"theme":"light"}' })).status, 200);
+    assert.equal(await pr(), true, 'a missing file after migration does not import the old default again');
   } finally {
     await s.stop();
     rmSync(root, { recursive: true, force: true });

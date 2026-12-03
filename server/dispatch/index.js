@@ -6,7 +6,6 @@
 // git project, or another server already uses the project's state folder (project.js, E13): the
 // drawing tool works on its own and GET /api/dispatch says why.
 import path from "node:path";
-import { ownGitEnv, runCli } from "./cli.js";
 import { accountUsage, cachedCodexUsage, codexAccountUsage } from "./account-usage.js";
 import { cancelLogin, claudeAccount, login, loginWithKey, logout, PROVIDER_IDS, providerStatus, publicStatus } from "./auth.js";
 import { Burn } from "./burn.js";
@@ -29,17 +28,13 @@ import { PERMS, ROLES } from "./roles.js";
 import { adapt, routeTable } from "./routes.js";
 import { CWD_ERROR, refreshSessionCwds } from "./session-cwd.js";
 import { patchProfiles, profileGrid, readStored, resolveProfile } from "./mode-profiles.js";
-import { effectiveRoles, teamSettings } from "./settings.js";
+import { effectiveRoles, patchGuard, patchTeamSettings, teamSettings } from "./settings.js";
+import { DISPATCH_SETTINGS_KEYS, selectKeys } from "./settings-migration.js";
 import { UserDefaults } from "../user-defaults.js";
 
 /** Hub events forwarded to the shared SSE stream; none collides with Drawing's `workspace`. */
 export const HUB_EVENTS = ["session", "message", "live", "limits", "removed", "tasks", "tickets", "leadFinished"];
 
-
-/** The git top level that holds dir, or null when dir is not in a git work tree. */
-export async function gitTop(dir) {
-  try { return (await runCli("git", ["-C", dir, "rev-parse", "--show-toplevel"], { env: ownGitEnv() })).stdout.trim() || null; } catch { return null; }
-}
 
 /** Every provider "not checked yet": what the UI shows before a provider is connected. */
 const UNCHECKED = Object.fromEntries(PROVIDER_IDS.map(id => [id, { installed: null, connected: false, busy: false, url: null, error: null }]));
@@ -48,18 +43,21 @@ const UNCHECKED = Object.fromEntries(PROVIDER_IDS.map(id => [id, { installed: nu
  * Starts Dispatch for the project at `root`. `deps` replaces the parts that start CLIs or touch the
  * home folder, so tests run with fakes: { providerStatus, codexModels, limitsFile, login, loginWithKey,
  * logout, cancelLogin, spawnCli } (spawnCli as in ./cli.js: the session runners start every agent CLI through it).
- * `deps.userDefaults` is the server's UserDefaults (~/.dispatch/drawing.json); without it nothing outside the
- * project is read or written for settings (memory only).
+ * `deps.globalSettings` is the server's shared settings store. Direct Hub tests keep project settings in memory.
  */
 export async function createDispatch({ root, broadcast, port, workspaceDir, layout, deps = {} }) {
   const dep = { providerStatus, claudeAccount, codexModels, login, loginWithKey, logout, cancelLogin, ...deps };
   const store = new Store(root, ...(layout ? [layout] : []));
   await store.load();
-  // The user's defaults file wins over the project's state.json, key by key (docs/design/user-defaults.md).
   const userDefaults = dep.userDefaults ?? new UserDefaults(null);
-  const ud = userDefaults.values;
-  if (ud.team) store.data.settings.team = { ...(store.data.settings.team || {}), ...ud.team };
-  if (ud.guard) store.data.settings.guard = { ...store.data.settings.guard, ...ud.guard };
+  const globalSettings = dep.globalSettings;
+  const preferences = globalSettings ?? userDefaults;
+  if (globalSettings) store.useSharedSettings(() => selectKeys(globalSettings.currentSync(), DISPATCH_SETTINGS_KEYS));
+  else {
+    const { team, guard } = userDefaults.values;
+    if (team) store.data.settings.team = { ...store.data.settings.team, ...team };
+    if (guard) store.data.settings.guard = { ...store.data.settings.guard, ...guard };
+  }
   const models = staticModels();
   // Claude limits and the Gemini quota live in ~/.dispatch/limits.json, shared by every server.
   const limits = new SharedLimits(...(dep.limitsFile ? [dep.limitsFile] : []));
@@ -109,7 +107,8 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
   const setEnabled = (id, on) => {
     if (closed) return;
     if (id === "openai") readCodexUsage = newCodexUsage();
-    store.data.settings.enabled = { ...enabled(), [id]: on };
+    const projectSettings = store.projectSettings ?? store.data.settings;
+    projectSettings.enabled = { ...enabled(), [id]: on };
     store.save();
   };
   // A session's folder must be a top-level workspace folder; the workspace module knows them (none in tests of the hub alone).
@@ -124,7 +123,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
   // Which sessions, models and accounts worked on which issue (#747), kept past session removal. A new session
   // takes the account label its provider has now; after each turn the branch its folder is on is noted (the
   // issue a branch like feat/747-x names).
-  hub.accountLabel = provider => accountLabelOf(userDefaults.values.accountLabels, provider);
+  hub.accountLabel = provider => accountLabelOf(preferences.currentSync().accountLabels, provider);
   const ledger = new Ledger(store);
   for (const s of hub.sessions) ledger.sync(s);
   const lastStatus = new Map();
@@ -137,15 +136,45 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
   });
   hub.on("removed", ({ id }) => { lastStatus.delete(id); ledger.end(id); store.save(); });
 
-  /** Team and guard settings saved from the 설정 UI go to the user's defaults file (`enabled` stays per project). */
-  async function saveUserDefaults({ team, guard }) {
-    const patch = {};
-    if (team) patch.team = team;
-    if (guard) {
-      const { enabled, ...g } = guard;
-      patch.guard = g;
+  const publicSettings = () => {
+    const { settings } = store.data;
+    return {
+      ...selectKeys(settings, [...DISPATCH_SETTINGS_KEYS, "enabled"]),
+      team: teamSettings(store),
+    };
+  };
+
+  let lastSettings = publicSettings();
+  let lastModeProfiles = preferences.values.modeProfiles;
+  async function publishSettings({ baseline = false, force = false } = {}) {
+    const next = publicSettings();
+    const changed = JSON.stringify(next) !== JSON.stringify(lastSettings);
+    if (!changed && !force) return next;
+    const teamChanged = JSON.stringify(next.team) !== JSON.stringify(lastSettings.team);
+    const rolesChanged = JSON.stringify(next.team.roleModels) !== JSON.stringify(lastSettings.team.roleModels);
+    lastSettings = next;
+    broadcast("settings", next, { baseline });
+    if (teamChanged) hub.leadCleanup.settingsChanged();
+    if (rolesChanged) {
+      broadcast("snapshot", await snapshot());
+      broadcast("mode-profiles", await modeProfiles.get());
     }
-    if (Object.keys(patch).length) await userDefaults.update(patch);
+    return next;
+  }
+
+  async function updateSettings({ team, guard, alerts }) {
+    const apply = current => {
+      const next = { ...alerts };
+      if (guard) next.guard = patchGuard(current.guard ?? {}, guard);
+      if (team) next.team = patchTeamSettings(current.team ?? {}, team, { roles: ROLES, models });
+      return next;
+    };
+    if (globalSettings) await globalSettings.update(apply);
+    else {
+      Object.assign(store.data.settings, apply(store.data.settings));
+      store.save();
+    }
+    return publishSettings({ baseline: !team && !guard && Object.keys(alerts).length > 0, force: true });
   }
 
   // Only a whole leading HOME becomes "~" (project.js `home()` undoes exactly that). A trailing slash on
@@ -164,7 +193,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
     return {
       project: { name: path.basename(root), path: tilde(root), branch },
       roles: effectiveRoles(ROLES, store, models), perms: PERMS, models, providers,
-      limits: { ...hub.currentLimits(), ...usageLimits }, settings: { ...store.data.settings, team: teamSettings(store) },
+      limits: { ...hub.currentLimits(), ...usageLimits }, settings: publicSettings(),
       sessions: hub.sessions.map(s => hub.publicSession(s)),
       tasks: hub.publicTasks(),
       tickets: hub.tickets,
@@ -204,16 +233,16 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
     workspaces: async () => (await userDefaults.current()).workspaces ?? [],
   });
 
-  // Harness profiles per mode (#748), stored in ~/.dispatch/drawing.json as `modeProfiles`.
+  // Shared harness profiles per mode (#748).
   const isConnected = provider => !!providers[provider]?.connected;
-  const storedProfiles = async () => readStored((await userDefaults.current()).modeProfiles);
+  const storedProfiles = async () => readStored((await preferences.current()).modeProfiles);
   const modeProfiles = {
     async get() {
-      return { ...profileGrid({ stored: await storedProfiles(), models, isConnected, roleModels: teamSettings(store).roleModels }), error: userDefaults.status().error };
+      return { ...profileGrid({ stored: await storedProfiles(), models, isConnected, roleModels: teamSettings(store).roleModels }), error: preferences.status().error };
     },
     async put(body) {
-      const next = patchProfiles(await storedProfiles(), body, models);
-      await userDefaults.update({ modeProfiles: next });
+      await preferences.update(current => ({ modeProfiles: patchProfiles(readStored(current.modeProfiles), body, models) }));
+      lastModeProfiles = preferences.values.modeProfiles;
       const out = await modeProfiles.get();
       broadcast("mode-profiles", out);
       return out;
@@ -228,7 +257,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
 
   const d = {
     modeProfiles,
-    root, store, hub, ledger, models, broadcast, snapshot, usage, projects, serviceProjects, saveUserDefaults,
+    root, store, hub, ledger, models, broadcast, snapshot, usage, projects, serviceProjects, updateSettings,
     readAccountUsage, providerLimits,
     providers: () => providers, refreshProviders, setEnabled,
     // The logged-in account email per provider for 설정 > 모델 연결 (#1023). Claude only: Codex and agy print none
@@ -237,11 +266,11 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
     accounts: async () => ({ claude: providers.claude?.cliLoggedIn ? await dep.claudeAccount() : null, openai: null, gemini: null }),
     login: dep.login, logout: dep.logout, cancelLogin: dep.cancelLogin, loginWithKey: dep.loginWithKey,
     // PR number, state and CI rollup per branch through `gh` (pr-status.js); off per workspace, cached 30s.
-    prStatus: dep.prStatus ?? createPrStatus({ workspaceDir, cwd: root, prDefault: async () => (await userDefaults.current()).prStatus ?? true }),
+    prStatus: dep.prStatus ?? createPrStatus({ workspaceDir, cwd: root, prDefault: async () => (await preferences.current()).prStatus ?? true }),
     // Open issues with the PRs on them through `gh` (issues.js, #776); same switch as PR tracking, cached 60s.
-    issues: dep.issues ?? createIssueList({ workspaceDir, cwd: root, prDefault: async () => (await userDefaults.current()).prStatus ?? true }),
+    issues: dep.issues ?? createIssueList({ workspaceDir, cwd: root, prDefault: async () => (await preferences.current()).prStatus ?? true }),
     // One accounts-summary comment per PR through `gh api` (pr-comment.js, #756); same switch, never reads bodies.
-    postAccounts: dep.postAccounts ?? createAccountsComment({ workspaceDir, cwd: root, prDefault: async () => (await userDefaults.current()).prStatus ?? true }),
+    postAccounts: dep.postAccounts ?? createAccountsComment({ workspaceDir, cwd: root, prDefault: async () => (await preferences.current()).prStatus ?? true }),
   };
   // Session branches with ahead/behind, last commit, dirty flag and PR phase (#792); cached 3s.
   d.liveBranches = dep.liveBranches ?? createLiveBranches({ root, sessions: () => hub.sessions, prStatus: d.prStatus });
@@ -265,6 +294,14 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
         checkingCwds = true;
         try { await refreshSessionCwds(hub); } finally { checkingCwds = false; }
       };
+      if (globalSettings) every(1000, "settings", async () => {
+        await publishSettings({ baseline: true });
+        const current = preferences.currentSync().modeProfiles;
+        if (JSON.stringify(current) !== JSON.stringify(lastModeProfiles)) {
+          lastModeProfiles = current;
+          broadcast("mode-profiles", await modeProfiles.get());
+        }
+      });
       every(5_000, "session cwd", checkCwds);
       checkCwds().catch(e => console.error("dispatch session cwd:", e.code ?? e.name));
       every(30_000, "teams", () => {
@@ -305,7 +342,7 @@ export async function setup(ctx, deps = {}) {
     return { routes: [statusRoute], status: () => status };
   };
 
-  const found = await findProject(ctx.workspaceDir, { gitTop });
+  const found = await findProject(ctx.workspaceDir);
   if (!found.root) return off(found.reason);
   // Takes the project lock; the Atelier days' .atelier/ is copied to .dispatch/ here once no session needs it.
   const claim = await claimState(found.root);
@@ -313,7 +350,11 @@ export async function setup(ctx, deps = {}) {
   let d;
   try {
     const topFolders = async () => (await ctx.modules.workspace?.topFolders?.()) ?? [];
-    d = await createDispatch({ root: found.root, layout: claim.layout, workspaceDir: ctx.workspaceDir, broadcast: ctx.hub.broadcast, port: () => ctx.port, deps: { topFolders, ...(ctx.modules.userDefaults?.defaults && { userDefaults: ctx.modules.userDefaults.defaults }), ...(ctx.spawnCli && { spawnCli: ctx.spawnCli }), ...deps } });
+    const { defaults, settings } = ctx.modules.userDefaults ?? {};
+    d = await createDispatch({
+      root: found.root, layout: claim.layout, workspaceDir: ctx.workspaceDir, broadcast: ctx.hub.broadcast, port: () => ctx.port,
+      deps: { topFolders, userDefaults: defaults, globalSettings: settings?.file ? settings : undefined, ...deps, ...(ctx.spawnCli && !deps.spawnCli && { spawnCli: ctx.spawnCli }) },
+    });
   } catch (e) {
     await claim.lock.release();
     throw e;

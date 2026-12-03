@@ -5,6 +5,7 @@
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { claimLock, LockBreakTimeoutError, LockPathError, pidAlive, probe } from '../lock.js';
+import { ownGitEnv, runCli } from './cli.js';
 import { stateLayout } from './paths.js';
 
 /** Korean UI copy for each reason Dispatch is off. */
@@ -19,12 +20,21 @@ export const OFF_MESSAGES = {
 
 const home = (p) => (process.env.HOME && typeof p === 'string' ? p.replace(/^~(?=$|\/)/, process.env.HOME.replace(/\/+$/, '')) : p);
 
+/** The git top level that holds dir, or null when dir is not in a git work tree. */
+export async function gitTop(dir) {
+  try {
+    return (await runCli('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { env: ownGitEnv() })).stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * { root } when workspaceDir sits inside (or is) a git work tree's top level, else { reason }.
  * `gitTop(dir)` answers the top level or null; the result must contain the workspace, so a stray
  * GIT_DIR / GIT_WORK_TREE pointing somewhere else does not count.
  */
-export async function findProject(workspaceDir, { gitTop }) {
+export async function findProject(workspaceDir, { gitTop: findTop = gitTop } = {}) {
   if (!workspaceDir) return { reason: 'no-workspace' };
   let ws;
   try {
@@ -32,7 +42,7 @@ export async function findProject(workspaceDir, { gitTop }) {
   } catch {
     return { reason: 'no-workspace' };
   }
-  const top = await gitTop(ws);
+  const top = await findTop(ws);
   if (!top) return { reason: 'not-git' };
   let root;
   try {
