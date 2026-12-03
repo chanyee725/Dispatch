@@ -12,7 +12,9 @@ export function codexQuestion(method, params) {
         new Set(questions.map(q => q.id)).size !== questions.length) return null;
     return {
       tool: "requestUserInput",
-      input: { questions: questions.map(q => ({ question: q.question, header: q.header, options: optionsOf(q.options) })) },
+      input: { questions: questions.map(q => ({
+        question: q.question, header: q.header, options: optionsOf(q.options), isSecret: q.isSecret === true,
+      })) },
       result: (behavior, answers) => ({
         answers: behavior === "deny" ? {} : Object.fromEntries(questions.map((q, i) =>
           [q.id, { answers: [answerAt(answers, i)] }])),

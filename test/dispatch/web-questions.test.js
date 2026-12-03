@@ -277,3 +277,60 @@ test("headless: notifications open the exact web question and submit into the as
   assert.ok(resume.includes("fake-agy-question"));
   assert.ok(resume.some(arg => arg.includes(`답: ${CHOICE}`)));
 });
+
+test("headless: secret Codex input stays masked when revisiting a question before submission", { skip: !browserEnabled }, async t => {
+  const { base, hub, lead, inputs, start } = await fixture(t);
+  const { chromium } = await import(pathToFileURL(join(process.env.PLAYWRIGHT_CORE, "index.mjs")));
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.addInitScript(() => {
+    localStorage.setItem("drawing:alerts", "1");
+    window.questionNotice = null;
+    window.Notification = class extends EventTarget {
+      static permission = "granted";
+      constructor(_title, options) {
+        super();
+        if (options.body === "세션이 답을 기다려요") window.questionNotice = this;
+      }
+      close() {}
+    };
+  });
+  await page.goto(base + "/dispatch");
+  await page.getByRole("heading", { name: "세션 보드" }).waitFor();
+  const value = "synthetic hidden answer";
+  const id = await start("openai", "plan", [{
+    id: 9, method: "item/tool/requestUserInput", params: { ...codexIds, questions: [
+      { id: "secret", header: "Secret", question: "Enter a hidden value", isSecret: true, options: null },
+      ...questions,
+    ] },
+  }], lead);
+  await page.waitForFunction(() => window.questionNotice?.onclick);
+  await page.evaluate(() => window.questionNotice.onclick());
+  const dialog = page.locator(`dialog[data-agent-live="${id}"]`);
+  const card = dialog.getByRole("region", { name: "답할 것" });
+  const direct = card.getByRole("button", { name: "직접 입력", exact: true });
+  const input = card.getByLabel("질문 1에 직접 입력");
+  await direct.click();
+  assert.equal(await input.getAttribute("type"), "password");
+  await input.fill(value);
+  assert.equal(await input.getAttribute("value"), null);
+  await card.getByRole("button", { name: "확인", exact: true }).click();
+  await card.getByRole("tab", { name: /Secret/ }).click();
+  assert.equal((await dialog.innerText()).includes(value), false);
+  await direct.click();
+  assert.equal(await input.getAttribute("type"), "password");
+  assert.equal(await input.inputValue(), value);
+  assert.equal(await input.getAttribute("value"), null);
+  await input.press("Escape");
+  await card.getByRole("tab", { name: /환경/ }).click();
+  const submitted = page.waitForResponse(r => r.url().endsWith(`/sessions/${id}/permission`) && r.request().method() === "POST");
+  await card.getByRole("button", { name: CHOICE, exact: true }).click();
+  assert.equal((await submitted).status(), 200);
+  const reply = inputs.find(input => input.id === id && input.message?.id === 9).message;
+  assert.deepEqual(reply.result.answers.secret, { answers: [value] });
+  await card.waitFor({ state: "hidden" });
+  assert.equal((await dialog.innerText()).includes(value), false);
+  assert.equal(JSON.stringify(hub.transcript(id)).includes(value), false);
+});

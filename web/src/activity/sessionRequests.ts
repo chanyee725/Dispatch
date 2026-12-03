@@ -61,6 +61,7 @@ export function askUserQuestionItems(input: unknown): (QuestionItem & { answerKe
     const item: QuestionItem & { answerKey: string } = { question, options, multiSelect: q.multiSelect === true, answerKey: questionAnswerKey(index) };
     const header = str(q.header);
     if (header) item.header = header;
+    if (q.isSecret === true) item.isSecret = true;
     items.push(item);
   }
   return items.length ? items : null;
