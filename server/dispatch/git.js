@@ -246,29 +246,138 @@ async function resolveBranchRevision(root, ref) {
   return (await resolveBranchTip(root, ref)) ?? resolveRefTip(root, `refs/remotes/${ref}`);
 }
 
+// Remote checks can run from timers. Bound the wait and keep credential prompts out of the server.
+const remoteGit = (root, ...args) => runCli("git", ["-C", root, ...args], {
+  timeout: 10_000, env: { ...ownGitEnv(), GIT_TERMINAL_PROMPT: "0" },
+});
+
+async function remoteIntegrationTip(root, candidateRef) {
+  const ref = "refs/heads/develop";
+  const refs = candidateRef && candidateRef !== ref ? [ref, candidateRef] : [ref];
+  const { stdout } = await remoteGit(root, "ls-remote", "--refs", "--exit-code", "origin", ...refs);
+  const tips = new Map(stdout.trim().split("\n").map(line => {
+    const [tip, ref] = line.split("\t");
+    return [ref, tip];
+  }));
+  const tip = await checkedOriginTip(root, ref, tips.get(ref));
+  if (!tip) throw new Error("Missing origin/develop tip");
+  return { tip, candidateTip: tips.get(candidateRef) };
+}
+
+async function checkedOriginTip(root, ref, tip) {
+  if (!tip || !/^[0-9a-f]{40}$/.test(tip)) return null;
+  // Pin the proof to the advertised object. Fetch missing objects without updating any ref or FETCH_HEAD.
+  if (!await resolveCommitSha(root, tip)) {
+    await remoteGit(root, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", "origin", ref);
+    if (!await resolveCommitSha(root, tip)) return null;
+  }
+  return tip;
+}
+
+async function localIntegrationState(root, base, remoteTip) {
+  const localTip = await resolveBranchTip(root, base);
+  if (!localTip) return "missing";
+  if (localTip === remoteTip) return "current";
+  try {
+    const { stdout } = await git(root, "rev-list", "--left-right", "--count", `${localTip}...${remoteTip}`);
+    const [ahead, behind] = stdout.trim().split(/\s+/).map(Number);
+    if (behind === 0) return "ahead";
+    if (ahead === 0) return "behind";
+    return "diverged";
+  } catch {
+    return "unknown";
+  }
+}
+
+async function branchBirth(root, ref) {
+  try {
+    const { stdout } = await git(root, "reflog", "show", "--format=%H", ref);
+    return stdout.trim().split("\n").at(-1) || null;
+  } catch { return null; }
+}
+
+async function branchHasOwnCommits(root, ref, tip) {
+  const log = await out(git(root, "reflog", "show", "--format=%H%x09%gs", ref));
+  for (const entry of log.split("\n")) {
+    const [sha, action] = entry.split("\t");
+    // Fast-forwards only move the ref. A rebase onto the resulting tip also adds no work.
+    if (!action || action === "cherry-pick: fast-forward") continue;
+    const onto = /^rebase \(finish\): .* onto ([0-9a-f]{40})$/.exec(action)?.[1];
+    if (!/^(?:commit(?: \([^)]+\))?|am|cherry-pick|revert):/.test(action) && (!onto || onto === sha)) continue;
+    if (sha === tip) return true;
+    // Work made on this branch may have been discarded by a later reset.
+    try {
+      await git(root, "merge-base", "--is-ancestor", sha, tip);
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
 /**
- * Whether `commit` (a hash or branch name) is already part of the integration branch in the
- * project folder — `git merge-base --is-ancestor`. Leads closed tasks as merged that were not on
- * develop; this is the check behind closing one. Returns { ok, commit, base, reason }.
+ * Prove the exact candidate is on live origin/develop. Repositories without a remote use
+ * their local integration branch. localSync describes the local branch independently.
  */
 export async function verifyMerged(root, commit) {
   const ref = String(commit || "").trim();
-  const base = await integrationBranch(root);
-  // A leading "-" would read as an option to git.
+  let base = await integrationBranch(root);
   if (!ref || ref.startsWith("-")) return { ok: false, commit: ref, base, reason: "커밋을 알 수 없어요" };
-  const [sha, baseTip] = await Promise.all([
-    resolveBranchRevision(root, ref),
-    base === "HEAD" ? resolveHead(root) : resolveBranchTip(root, base),
-  ]);
-  if (!sha) return { ok: false, commit: ref, base, reason: `${ref} 커밋을 프로젝트 폴더에서 찾을 수 없어요` };
+  // Read an origin candidate in the same advertisement as the integration branch.
+  const trackingName = ref.replace(/^refs\/remotes\//, "");
+  const originBranch = /^origin\/(.+)$/.exec(trackingName)?.[1];
+  const candidateRef = originBranch ? `refs/heads/${originBranch}` : null;
+  let candidateTip;
+  let baseTip;
+  let proof = {};
+  try {
+    const { stdout } = await git(root, "remote");
+    const remotes = stdout.trim().split("\n").filter(Boolean);
+    const needsOrigin = remotes.length > 0 || await resolveRefTip(root, "refs/remotes/origin/develop") !== null ||
+      await resolveRefTip(root, `refs/remotes/origin/${base}`) !== null;
+    if (needsOrigin) base = "develop";
+
+    // A remote such as origin/team can share the origin prefix. Require a SHA before
+    // treating that tracking name as evidence, since origin may advertise a different commit.
+    const overlappingRemote = candidateRef && remotes.some(remote =>
+      remote !== "origin" && trackingName.startsWith(`${remote}/`));
+    if (overlappingRemote || (!candidateRef && ref !== "HEAD" && !isCommitSha(ref) && !ref.startsWith("refs/heads/") &&
+        (ref.startsWith("refs/remotes/") || remotes.some(remote => ref.startsWith(`${remote}/`)) ||
+          await resolveRefTip(root, `refs/remotes/${ref}`)))) {
+      return { ok: false, commit: ref, base, reason: "origin 외 원격 브랜치는 커밋 SHA를 입력해 주세요" };
+    }
+
+    if (needsOrigin) {
+      if (!remotes.includes("origin")) throw new Error("Missing origin");
+      const remote = await remoteIntegrationTip(root, candidateRef);
+      baseTip = remote.tip;
+      candidateTip = remote.candidateTip;
+      proof = { remoteTip: baseTip, localSync: await localIntegrationState(root, base, baseTip) };
+    } else {
+      baseTip = base === "HEAD" ? await resolveHead(root) : await resolveBranchTip(root, base);
+    }
+  } catch {
+    return { ok: false, commit: candidateRef ? ref : await resolveBranchRevision(root, ref) ?? ref, base,
+      reason: `원격 origin/${base} 브랜치를 확인하지 못했어요` };
+  }
+  const sha = candidateRef
+    ? await checkedOriginTip(root, candidateRef, candidateTip).catch(() => null)
+    : await resolveBranchRevision(root, ref);
+  if (candidateRef && !sha) return { ok: false, commit: ref, base, ...proof,
+    reason: `원격 origin/${originBranch} 후보 커밋을 확인하지 못했어요` };
+  if (!sha) return { ok: false, commit: ref, base, ...proof, reason: `${ref} 커밋을 프로젝트 폴더에서 찾을 수 없어요` };
   if (!baseTip) return { ok: false, commit: sha, base, reason: `${base} 브랜치를 프로젝트 폴더에서 찾을 수 없어요` };
   try {
     await git(root, "merge-base", "--is-ancestor", sha, baseTip);
-    return { ok: true, commit: sha, base, reason: null };
+    if (proof.remoteTip && !isCommitSha(ref) && ref !== "HEAD") {
+      const localRef = localBranchRef(ref);
+      proof.branchHasCommits = !candidateRef && await branchHasOwnCommits(root, localRef, sha) &&
+        await resolveBranchTip(root, localRef) === sha;
+    }
+    return { ok: true, commit: sha, base, ...proof, reason: null };
   } catch (e) {
-    // Exit 1 means "not an ancestor"; anything else is git failing.
-    if (e.code === 1) return { ok: false, commit: sha, base, reason: `${sha.slice(0, 7)} 커밋이 아직 ${base}에 없어요. 병합하고 프로젝트 폴더의 ${base} 브랜치를 최신으로 맞춘 뒤 다시 닫으세요` };
-    return { ok: false, commit: sha, base, reason: `병합 확인에 실패했어요: ${String(e.stderr || e.message).trim().slice(0, 120)}` };
+    const target = proof.remoteTip ? `origin/${base}` : base;
+    const reason = e.code === 1 ? `${sha.slice(0, 7)} 커밋이 아직 ${target}에 없어요` : "커밋의 병합 여부를 확인하지 못했어요";
+    return { ok: false, commit: sha, base, ...proof, reason };
   }
 }
 
@@ -287,7 +396,7 @@ export async function branchStatus(root, branch, base) {
   const [counts, ct, born] = await Promise.all([
     baseTip && tip ? sh("rev-list", "--left-right", "--count", `${baseTip}...${tip}`) : "",
     tip ? sh("log", "-1", "--format=%ct", tip) : "",
-    tip ? sh("reflog", "show", "--format=%H", ref).then(r => r.split("\n").filter(Boolean).at(-1) || "") : "",
+    tip ? branchBirth(root, ref) : null,
   ]);
   const [behind, ahead = 0] = counts.split(/\s+/).map(n => +n || 0);
   const state = !counts || ahead > 0 ? "open" : born && born !== tip ? "merged" : "empty";
