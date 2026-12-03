@@ -1,4 +1,5 @@
 // The live-session card shared by the home 대시보드 and the 세션 보드 (#919), and the grid that lays them out.
+import { namedWaitLabel } from '../dispatch/lib/format.ts';
 import { type ReactNode } from 'react';
 import { FileText, LoaderCircle } from 'lucide-react';
 import { ProviderIcon } from '../ProviderIcon';
@@ -42,7 +43,7 @@ export function SessionCard({ agent: a, leadInboxCount = 0, waitingTeammate, sum
   const look = !busy && needsLook(a);
   const editing = isEditingDiagram(a);
   const model = a.modelLabel || a.model;
-  const state = a.state === 'waiting-teammate' && waitingTeammate ? `${waitingTeammate} 기다림` : agentStateLabel(a);
+  const state = namedWaitLabel(a.state, waitingTeammate) ?? agentStateLabel(a);
   // Second line (refresh mock, #889): the plan step, else what it does now, else the file it holds.
   const detail = a.step || a.statusLabel || null;
   // Working shows a loader icon; waiting gets the amber dot, idle a muted one (12px text-ok misses contrast on light).
@@ -74,10 +75,10 @@ export function SessionCard({ agent: a, leadInboxCount = 0, waitingTeammate, sum
               <span data-agent-name className="min-w-0 truncate text-base leading-5 font-semibold tracking-[-0.01em] text-foreground">{a.name}</span>
             )}
             <RoleBadge agent={a} className="shrink-0" />
-            <span data-agent-state className={cn('ml-auto inline-flex shrink-0 items-center gap-1.5 font-medium whitespace-nowrap', tone)} title={state}>
+            <span data-agent-state className={cn('ml-auto inline-flex min-w-0 items-center gap-1.5 font-medium whitespace-nowrap', tone)} title={state}>
               {/* Waiting and idle keep a dot before the label; working shows a loader after it (2026-11-20). */}
               {!busy && <span aria-hidden className={cn('session-dot size-1.5 shrink-0 rounded-full', dotTone, !look && 'opacity-60')} />}
-              {state}
+              <span className="truncate">{state}</span>
               {busy && (
                 // A square box that spins as a whole, so the ring turns on its own centre instead of wobbling.
                 <span aria-hidden className="grid size-3.5 shrink-0 place-items-center motion-safe:animate-spin">
