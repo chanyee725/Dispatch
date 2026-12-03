@@ -30,15 +30,22 @@ export function questionRecipientOf(sender, text, sessions) {
   const line = askLineOf(text, Infinity).replace(/^질문\s+\d+\s*\/\s*\d+\s*[:：]\s*/, "");
   const explicit = ADDRESSEE.exec(line);
   if (!explicit) return null;
-  const rest = line.slice(explicit[0].length)
-    .replace(/^\s*[,，:：]?\s*(?:(?:및|또는|or\b|and\b|[&/])\s*)?/i, "");
-  const second = ADDRESSEE.exec(rest)?.groups;
-  if (rest.startsWith("@") || second?.honorific) return null;
+  const rest = line.slice(explicit[0].length);
+  const adjacent = rest.replace(/^\s*[,，:：]?\s*/u, "");
+  const next = ADDRESSEE.exec(adjacent)?.groups;
+  if (adjacent.startsWith("@") || next?.honorific) return null;
+
+  // A colon ends the address. Until that boundary, another explicit address is ambiguous,
+  // regardless of how the names are joined. Without a colon, scan the rest of the line.
+  const addressTail = /[:：]$/u.test(explicit[0]) ? "" : /^[^:：]*[:：]?/u.exec(rest)[0];
+  if (/(?:^|[^\p{L}\p{N}_@-])(?:@[\p{L}\p{N}-]+|[\p{L}\p{N}-]+님(?=\s*[,，:：]))/u.test(addressTail)) return null;
+
   const available = sessions.filter(s => s.id !== sender.id && !s._killed &&
     s.status !== "done" && s.status !== "error" && (s.folder ?? null) === (sender.folder ?? null));
   // A bare "Name:" can also be a topic heading. Only a known session makes it another addressee.
-  const secondName = second?.name?.toLowerCase();
-  if (secondName && available.some(s => s.name?.toLowerCase() === secondName)) return null;
+  const lastName = /(?:^|[^\p{L}\p{N}_@-])([\p{L}\p{N}-]+)\s*[:：]$/u.exec(addressTail)?.[1];
+  const secondNames = [next?.name?.toLowerCase(), lastName?.toLowerCase()];
+  if (available.some(s => s.name && secondNames.includes(s.name.toLowerCase()))) return null;
   const name = (explicit.groups.mention ?? explicit.groups.name).toLowerCase();
   const matches = available.filter(s => s.name?.toLowerCase() === name);
   if (matches.length !== 1) return null;
