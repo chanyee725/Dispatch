@@ -323,7 +323,8 @@ export async function verifyMerged(root, commit) {
   let base = await integrationBranch(root);
   if (!ref || ref.startsWith("-")) return { ok: false, commit: ref, base, reason: "커밋을 알 수 없어요" };
   // Read an origin candidate in the same advertisement as the integration branch.
-  const originBranch = /^(?:refs\/remotes\/)?origin\/(.+)$/.exec(ref)?.[1];
+  const trackingName = ref.replace(/^refs\/remotes\//, "");
+  const originBranch = /^origin\/(.+)$/.exec(trackingName)?.[1];
   const candidateRef = originBranch ? `refs/heads/${originBranch}` : null;
   let candidateTip;
   let baseTip;
@@ -335,11 +336,13 @@ export async function verifyMerged(root, commit) {
       await resolveRefTip(root, `refs/remotes/origin/${base}`) !== null;
     if (needsOrigin) base = "develop";
 
-    // Only origin candidates are advertised by the remote check below. A different tracking ref
-    // can be stale, even when it points to a commit that is already on origin/develop.
-    if (!candidateRef && ref !== "HEAD" && !isCommitSha(ref) && !ref.startsWith("refs/heads/") &&
+    // A remote such as origin/team can share the origin prefix. Require a SHA before
+    // treating that tracking name as evidence, since origin may advertise a different commit.
+    const overlappingRemote = candidateRef && remotes.some(remote =>
+      remote !== "origin" && trackingName.startsWith(`${remote}/`));
+    if (overlappingRemote || (!candidateRef && ref !== "HEAD" && !isCommitSha(ref) && !ref.startsWith("refs/heads/") &&
         (ref.startsWith("refs/remotes/") || remotes.some(remote => ref.startsWith(`${remote}/`)) ||
-          await resolveRefTip(root, `refs/remotes/${ref}`))) {
+          await resolveRefTip(root, `refs/remotes/${ref}`)))) {
       return { ok: false, commit: ref, base, reason: "origin 외 원격 브랜치는 커밋 SHA를 입력해 주세요" };
     }
 

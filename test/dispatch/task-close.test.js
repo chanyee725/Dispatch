@@ -373,6 +373,29 @@ for (const prefix of ["upstream/", "refs/remotes/upstream/"]) {
   });
 }
 
+for (const prefix of ["", "refs/remotes/"]) {
+  const candidate = `${prefix}origin/team/feat/x`;
+  test(`manual close keeps ${candidate} open when another origin branch is merged`, async () => {
+    const { dir, g } = scratchRepo();
+    const origin = tmp("drawing-autoclose-remote-");
+    const team = tmp("drawing-autoclose-remote-");
+    g("clone", "-q", "--bare", dir, origin);
+    g("init", "-q", "--bare", team);
+    g("push", "-q", origin, "feat/905-done:refs/heads/team/feat/x");
+    g("push", "-q", team, "feat/903-open:refs/heads/feat/x");
+    g("remote", "add", "origin", origin);
+    g("remote", "add", "origin/team", team);
+    g("fetch", "-q", "origin/team");
+    const { hub, store } = await makeHub(dir);
+    store.data.tasks = { a: task("a", { commit: candidate, stage: "blocked" }) };
+
+    const card = await hub.setTask(null, { id: "a", stage: "done" });
+    assert.equal(card.stage, "blocked");
+    assert.equal(card.mergeCheck.ok, false);
+    assert.match(card.mergeCheck.reason, /SHA/);
+  });
+}
+
 for (const operation of [
   ["merge", "-q", "--ff-only", "origin/develop"],
   ["cherry-pick", "--ff", "feat/905-done"],
