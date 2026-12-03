@@ -5,7 +5,7 @@ import { spawnCli } from "./cli.js";
 import { redact } from "./redact.js";
 import { permissionResponse } from "./permission-response.js";
 import { branchStatus, dropWorktree, integrationBranch, prepareWorkdir, verifyMerged } from "./git.js";
-import { defaultEta, enterStage } from "./tasks.js";
+import { clearTaskEta, defaultEta, enterStage, invalidateTaskEta, taskUsesEta } from "./tasks.js";
 import { AUTO_CLOSE_STAGES, closeEvidence, taskIssue } from "./task-close.js";
 import { NAMES } from "./roles.js";
 import { MODE_IDS } from "./mode-profiles.js";
@@ -117,6 +117,10 @@ export class Hub extends EventEmitter {
     for (const t of Object.values(store.data.tasks || {})) {
       const folder = t.lead == null ? undefined : this.get(t.lead)?.folder;
       if (t.folder === undefined && folder !== undefined) { t.folder = folder; colored = true; }
+      if (!taskUsesEta(t) && (t.etaAt != null || t.etaSetAt != null || t.etaEstimated || t.etaRefreshNeeded || t.stuck?.reason === "over-eta")) {
+        clearTaskEta(t);
+        colored = true;
+      }
     }
     if (colored) store.save();
     this.leadCleanup = new LeadCleanup(this);
@@ -226,6 +230,7 @@ export class Hub extends EventEmitter {
     if (patch.status === "running" && patch.status !== prev) { const r = this.live.get(s.id); if (r) r.lastEventAt = Date.now(); }
     // A new turn, a permission request or a stop ends the auto-remove grace period.
     if (patch.status && patch.status !== "idle") this.cancelAutoRemove(s.id);
+    if (s.parent && isOpenStatus(prev) !== isOpenStatus(s.status)) this.refreshTeamEtas(s.parent);
     if (patch.status === "error" && prev !== "error") this.noticeError(s);
     if (s.stuck && patch.status) this.refreshStuck(s, Date.now(), false);
     this.store.save();
@@ -388,6 +393,21 @@ export class Hub extends EventEmitter {
       .sort((a, b) => a.createdAt - b.createdAt);
   }
 
+  invalidateTeamEtas(...leads) {
+    let changed = false;
+    for (const task of Object.values(this.store.data.tasks || {})) {
+      if (task.lead && leads.includes(task.lead) && invalidateTaskEta(task)) changed = true;
+    }
+    return changed;
+  }
+
+  refreshTeamEtas(lead) {
+    if (this.invalidateTeamEtas(lead)) {
+      this.store.save();
+      this.emit("tasks", this.tasks);
+    }
+  }
+
   taskCommits(task) {
     return [task.commit, ...(this.previousTaskCommits.get(task) ?? [])];
   }
@@ -472,18 +492,22 @@ export class Hub extends EventEmitter {
       this.store.data.runTimes = recordRunTime(this.store.data.runTimes, { lane: t.lane, minutes: (Date.now() - t.createdAt) / 60_000 });
     }
     if (step !== undefined) t.step = step;
+    const previousOwner = t.owner;
     if (input.owner !== undefined) t.owner = input.owner ? String(input.owner).slice(0, 60) : null;
-    if (input.eta_minutes !== undefined) {
-      t.etaAt = input.eta_minutes == null ? null : Date.now() + Math.max(0, Number(input.eta_minutes)) * 60_000;
-      t.etaSetAt = t.etaAt ? Date.now() : null;
-      t.etaEstimated = false;
-    } else if (stage || created) {
-      // A new stage without eta_minutes: estimate from finished tasks of this project (#1028).
-      defaultEta(t, Object.values(all));
+    if (!taskUsesEta(t) || input.eta_minutes !== undefined) {
+      clearTaskEta(t);
+      if (taskUsesEta(t) && input.eta_minutes != null) {
+        const now = Date.now();
+        t.etaAt = now + Math.max(0, Number(input.eta_minutes)) * 60_000;
+        t.etaSetAt = now;
+      }
+    } else {
+      if (stage || previousOwner !== t.owner) invalidateTaskEta(t);
+      if ((stage || created) && !t.etaRefreshNeeded) defaultEta(t, Object.values(all));
     }
     // Editing a closed card's commit invalidates its old merge proof.
     if (t.stage === "done" && !stage && input.commit !== undefined && t.commit !== previousCommit) t.mergeCheck = null;
-    if (t.stage === "done") { t.etaAt = null; t.etaEstimated = false; this.forgetParkLead(t.lead); }
+    if (t.stage === "done") this.forgetParkLead(t.lead);
     if (input.note !== undefined) t.note = redact(String(input.note || "")).slice(0, 200);
     t.updatedAt = Date.now();
     t.stuck = this.taskStuckOf(t);
@@ -544,6 +568,7 @@ export class Hub extends EventEmitter {
     task.lead = toLead;
     this.forgetParkLead(fromLead);
     for (const s of moved) s.parent = toLead;
+    if (incoming) this.invalidateTeamEtas(fromLead, toLead);
     if (resolved.size) this.resolveQueuedReviews(next, task, resolved);
     this.store.save();
     this.emit("tasks", this.tasks);
@@ -590,7 +615,7 @@ export class Hub extends EventEmitter {
           t.mergeCheck = { ok: true, commit: ev.commit ?? null, base: ev.base ?? null, reason: null, auto: true, via: ev.via, evidence: ev.evidence, candidate: snapshot.commit ?? null, issue: taskIssue(snapshot), at: now };
           enterStage(t, "done", now);
           this.forgetParkLead(t.lead);
-          t.etaAt = null;
+          clearTaskEta(t);
           t.stuck = null;
           delete t.autoCheck;
           t.updatedAt = now;
@@ -628,7 +653,12 @@ export class Hub extends EventEmitter {
     const open = this.tasks.filter(t => t.lead === lead && t.stage !== "done");
     if (!open.length) return "";
     const guess = t => (t.etaEstimated ? "(예상)" : "");
-    const left = t => !t.etaAt ? "예상 없음" : t.etaAt < now ? `${Math.round((now - t.etaAt) / 60000)}분 지연${guess(t)}` : `${Math.round((t.etaAt - now) / 60000)}분 남음${guess(t)}`;
+    const left = t => {
+      if (!taskUsesEta(t)) return "예상 없음";
+      if (t.etaRefreshNeeded) return "ETA를 다시 입력해 주세요";
+      if (!t.etaAt) return "예상 없음";
+      return t.etaAt < now ? `${Math.round((now - t.etaAt) / 60000)}분 지연${guess(t)}` : `${Math.round((t.etaAt - now) / 60000)}분 남음${guess(t)}`;
+    };
     const failed = t => (t.mergeCheck?.ok === false ? `, 닫기 보류: ${t.mergeCheck.reason}` : "");
     const lines = open.map(t => `- ${t.title} (id ${t.id}, ${t.stage}, ${t.owner || "담당 없음"}, ${left(t)}${failed(t)})`);
     return `\n\n[작업 보드] 이 보고로 바뀐 것을 같은 턴에 set_task(id)로 갱신한다(stage·owner·eta_minutes). 병합한 일은 이 id와 commit(브랜치나 커밋)으로 done, 그만둔 일은 commit 없이 done. 새 제목으로 다시 만들지 않는다:\n${lines.join("\n")}`;
@@ -772,6 +802,7 @@ export class Hub extends EventEmitter {
         if (s.canSpawn) s.commonPrompt = parkText(ticketStart ? ticketStart.commonPrompt : commonPrompt || it.task);
         if (ticketStart) s.pendingParkTicket = ticketStart.id;
         this.store.data.sessions[s.id] = s;
+        if (parent) this.refreshTeamEtas(parent);
         if (ticketStart) await ticketStart.reserve(s);
         if (wd.warning) this.push(s, { kind: "system", text: wd.warning });
         if (it.profileNote) this.push(s, { kind: "system", text: `모드 프로필: ${it.profileNote}` });
@@ -1280,9 +1311,14 @@ export class Hub extends EventEmitter {
       if (active + 1 > max) throw Object.assign(new Error(`관리자 한 명이 동시에 둘 수 있는 세션은 ${max}개까지예요 (현재 ${active}개)`), { status: 400 });
     }
     this.assertTeamNotParking(id, parent);
-    const previous = s.parent && this.get(s.parent);
-    const next = parent && this.get(parent);
-    this.touch(s, { parent: parent || null });
+    const previousParent = s.parent || null;
+    const nextParent = parent || null;
+    const previous = previousParent && this.get(previousParent);
+    const next = nextParent && this.get(nextParent);
+    const etaChanged = previousParent !== nextParent && isOpenStatus(s.status) &&
+      this.invalidateTeamEtas(previousParent, nextParent);
+    this.touch(s, { parent: nextParent });
+    if (etaChanged) this.emit("tasks", this.tasks);
     this.refreshParentInboxes(previous, next);
   }
 

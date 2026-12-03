@@ -130,7 +130,7 @@ export function attentionItems(
     const folded = owner?.stuck?.reason === "repeat-fail" && out.some(i => i.kind === "session" && i.sessionId === owner.id);
     if (st?.reason === "stage-mismatch" && !folded) {
       out.push({ key: `t:${t.id}`, kind: "mismatch", level: "warn", who: t.title, reason: by(st.label), since: st.sinceMs ?? null, sessionId: target, flagged: true });
-    } else if (st?.reason === "over-eta" || (t.etaAt != null && t.etaAt < now && !t.etaEstimated)) {
+    } else if (t.stage !== "blocked" && (st?.reason === "over-eta" || (t.etaAt != null && t.etaAt < now && !t.etaEstimated))) {
       // Lateness counts from the estimate either way; the server's sentence says how far past it is.
       // The auto close found no evidence it landed (#930): say why, so the reader knows to check it by hand.
       const base = st?.reason === "over-eta" ? st.label : "예상 시간을 넘겼어요";

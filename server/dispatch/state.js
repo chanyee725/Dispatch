@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { taskUsesEta } from "./tasks.js";
 
 // What a session needs from a person, decided on the server so every view (cards, sheet, the
 // attention strip, sorting) reads the same answer instead of re-deriving it from `status`.
@@ -225,7 +226,7 @@ export function sessionStuck(s, rt, now, cfg) {
  * `{ label, since }` while a turn runs.
  */
 export function taskStuck(t, owner, activity, now, cfg) {
-  if (!t || t.stage === "done") return null;
+  if (!t || !taskUsesEta(t)) return null;
   const early = t.stage === "plan" || t.stage === "impl";
   const ko = STAGE_KO[t.stage] || t.stage;
   const mismatchMs = cfg.stuckMismatchMinutes * 60_000;

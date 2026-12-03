@@ -68,11 +68,13 @@ export function span(ms: number): string {
 }
 
 /**
- * The ETA line of an open task: minutes left, or how far past it is; null when none was set or the task is done.
+ * The ETA line of an active task: refresh status, minutes left, or how far past it is.
  * A server estimate (#1028: `etaEstimated`, the stage median of finished tasks) says so: 약 N분 남음(예상).
  */
-export function etaLine(t: Pick<BoardTask, 'stage' | 'etaAt' | 'etaEstimated'>, now: number): { text: string; late: boolean; estimated: boolean } | null {
-  if (t.stage === 'done' || t.etaAt == null) return null;
+export function etaLine(t: Pick<BoardTask, 'stage' | 'etaAt' | 'etaEstimated' | 'etaRefreshNeeded'>, now: number): { text: string; late: boolean; estimated: boolean } | null {
+  if (t.stage === 'done' || t.stage === 'blocked') return null;
+  if (t.etaRefreshNeeded) return { text: 'ETA 갱신이 필요해요', late: false, estimated: false };
+  if (t.etaAt == null) return null;
   const estimated = !!t.etaEstimated;
   const left = t.etaAt - now;
   const marker = estimated ? '(예상)' : '';

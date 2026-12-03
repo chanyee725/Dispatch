@@ -42,6 +42,16 @@ test('etaLine: minutes left, almost, late, none, done', () => {
   assert.equal(etaLine({ stage: 'done', etaAt: 5 }, 0), null);
 });
 
+test('board ETA hides old terminal countdowns and shows a new ETA after refresh', () => {
+  const now = 4320 * MIN;
+  assert.equal(etaLine({ stage: 'blocked', etaAt: MIN }, now), null);
+  assert.equal(etaLine({ stage: 'done', etaAt: MIN }, now), null);
+  assert.deepEqual(etaLine({ stage: 'impl', etaAt: null, etaRefreshNeeded: true }, now),
+    { text: 'ETA 갱신이 필요해요', late: false, estimated: false });
+  assert.deepEqual(etaLine({ stage: 'impl', etaAt: now + 12 * MIN }, now),
+    { text: '12분 남음', late: false, estimated: false });
+});
+
 test('etaLine keeps the automatic marker as a fixed deadline approaches and passes', () => {
   const task = mk('review', 'review', 75 * MIN, { etaAt: 100 * MIN, etaEstimated: true });
   assert.deepEqual(etaLine(task, 88 * MIN), { text: '약 12분 남음(예상)', late: false, estimated: true });

@@ -14,6 +14,24 @@ export function enterStage(t, stage, at = Date.now()) {
   return t;
 }
 
+export const taskUsesEta = t => t.stage !== "done" && t.stage !== "blocked";
+
+export function clearTaskEta(t) {
+  t.etaAt = null;
+  t.etaSetAt = null;
+  t.etaEstimated = false;
+  delete t.etaRefreshNeeded;
+  if (t.stuck?.reason === "over-eta") t.stuck = null;
+}
+
+/** Invalidate an existing deadline when its stage, owner, or team changes. */
+export function invalidateTaskEta(t) {
+  if (!taskUsesEta(t) || t.etaAt == null) return false;
+  clearTaskEta(t);
+  t.etaRefreshNeeded = true;
+  return true;
+}
+
 /** Stages a default ETA is estimated for; done and blocked have no time left to guess. */
 const ESTIMATED = new Set(["plan", "impl", "review", "test", "merge"]);
 const RECENT = 20;

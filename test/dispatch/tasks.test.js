@@ -97,9 +97,145 @@ test("setTask fills etaAt from history on a new stage without eta_minutes", asyn
   await hub.setTask("lead", { id: t.id, stage: "review", eta_minutes: 40 });
   assert.equal(t.etaEstimated, false);
   await hub.setTask("lead", { id: t.id, stage: "test" });
-  assert.ok(t.etaAt - Date.now() > 39 * M, "the lead's ETA still ahead stays");
-  assert.match(hub.boardNote("lead"), /분 남음\)/);
+  assert.deepEqual([t.etaAt, t.etaRefreshNeeded], [null, true]);
+  assert.match(hub.boardNote("lead"), /ETA를 다시 입력해 주세요/);
   assert.equal(t.stuck, null);
+});
+
+function etaHub(tasks = {}) {
+  return new Hub({
+    root: process.cwd(),
+    store: {
+      data: {
+        sessions: { lead: { id: "lead", canSpawn: true, status: "idle", provider: "claude" } },
+        settings: { guard: { enabled: false } },
+        tasks,
+        seq: 0,
+      },
+      save() {},
+    },
+    roles: [{ id: "impl", name: "구현자", model: "test", perm: "auto" }],
+    models: [{ id: "test", provider: "claude" }],
+    limits: new EventEmitter(),
+  });
+}
+
+test("ETA refresh follows owner and team membership changes", async (test) => {
+  const hub = etaHub();
+  // Exercise the actual roster mutation and board events without launching a provider process.
+  test.mock.method(hub, "start", () => {});
+  const changed = [];
+  hub.on("tasks", tasks => changed.push(tasks.map(t => [t.id, t.etaRefreshNeeded])));
+  const { id } = await hub.setTask("lead", { title: "작업", stage: "impl", owner: "worker-a", eta_minutes: 20 });
+  const update = input => hub.setTask("lead", { id, ...input });
+  const task = hub.store.data.tasks[id];
+  const original = task.etaAt;
+  await update({ owner: "worker-a", note: "진행 중" });
+  assert.equal(task.etaAt, original);
+  await update({ owner: "worker-b" });
+  assert.deepEqual([task.etaAt, task.etaRefreshNeeded], [null, true]);
+  await update({ owner: "worker-c", eta_minutes: 12 });
+  assert.equal(task.etaRefreshNeeded, undefined);
+  assert.ok(task.etaAt > Date.now());
+  assert.match(hub.boardNote("lead"), /12분 남음/);
+
+  const other = await hub.setTask(null, { title: "별도 작업", stage: "impl", eta_minutes: 30 });
+  const [member] = await hub.create({ parent: "lead", items: [{ role: "impl" }], worktree: false });
+  assert.deepEqual(changed.at(-1).find(([taskId]) => taskId === id), [id, true]);
+  assert.ok(other.etaAt > Date.now());
+  await update({ eta_minutes: 10 });
+  hub.touch(hub.get(member.id), { status: "idle" });
+  assert.ok(task.etaAt > Date.now(), "a finished turn keeps the team member");
+  hub.kill(member.id);
+  assert.deepEqual(changed.at(-1).find(([taskId]) => taskId === id), [id, true]);
+  await update({ eta_minutes: 8 });
+  await hub.remove(member.id);
+  assert.ok(task.etaAt > Date.now(), "removing an already-ended session does not invalidate the refreshed ETA");
+});
+
+async function rosterEtaFixture(parent, status) {
+  const hub = etaHub();
+  const { sessions } = hub.store.data;
+  sessions.lead.folder = "project";
+  sessions.next = { ...sessions.lead, id: "next" };
+  sessions.member = { id: "member", parent, status, provider: "claude" };
+  const makeCard = (lead, title) => hub.setTask(lead, { title, stage: "impl", eta_minutes: 20 });
+  const source = await makeCard("lead", "Source");
+  const destination = await makeCard("next", "Destination");
+  const unrelated = await makeCard(null, "Unassigned");
+  const events = [];
+  hub.on("tasks", tasks => events.push(structuredClone(tasks)));
+  return { hub, source, destination, unrelated, events, makeCard };
+}
+
+test("setParent refreshes ETAs for changes to the active roster", async t => {
+  for (const [name, from, to, status, affected] of [
+    ["attach", null, "lead", "waiting", ["lead"]],
+    ["detach", "lead", null, "waiting", ["lead"]],
+    ["reparent", "lead", "next", "waiting", ["lead", "next"]],
+    ["same parent", "lead", "lead", "waiting", []],
+    ["inactive member", "lead", "next", "done", []],
+  ]) {
+    await t.test(name, async () => {
+      const { hub, source, destination, unrelated, events } = await rosterEtaFixture(from, status);
+      const cards = [source, destination, unrelated];
+      const etas = cards.map(card => card.etaAt);
+      hub.setParent("member", to);
+      assert.equal(hub.get("member").parent, to);
+      assert.equal(events.length, affected.length ? 1 : 0);
+      for (const [i, card] of cards.entries()) {
+        const refresh = affected.includes(card.lead);
+        assert.deepEqual([card.etaAt, card.etaRefreshNeeded], refresh ? [null, true] : [etas[i], undefined]);
+        if (affected.length) assert.deepEqual(events[0].find(task => task.id === card.id), card);
+      }
+    });
+  }
+});
+
+test("handoffTask publishes ETAs for both teams in the same board event when an active member moves", async t => {
+  for (const [name, parent, status, sessionIds, refresh] of [
+    ["active member moves", "lead", "waiting", ["member"], true],
+    ["card only", "lead", "waiting", [], false],
+    ["member already on destination team", "next", "waiting", ["member"], false],
+    ["inactive member moves", "lead", "done", ["member"], false],
+  ]) {
+    await t.test(name, async () => {
+      const { hub, source, destination, unrelated, events, makeCard } = await rosterEtaFixture(parent, status);
+      const transferred = await makeCard("lead", "Transferred");
+      events.length = 0;
+      const cards = [source, destination, transferred, unrelated];
+      const etas = cards.map(card => card.etaAt);
+      hub.handoffTask(transferred.id, { fromLead: "lead", toLead: "next", sessionIds });
+      assert.equal(hub.get("member").parent, sessionIds.length ? "next" : parent);
+      assert.equal(transferred.lead, "next");
+      assert.equal(events.length, 1);
+      for (const [i, card] of cards.entries()) {
+        const expected = refresh && card.lead ? [null, true] : [etas[i], undefined];
+        assert.deepEqual([card.etaAt, card.etaRefreshNeeded], expected);
+        assert.deepEqual(events[0].find(task => task.id === card.id), card);
+      }
+    });
+  }
+});
+
+test("blocked and done cards discard ETA, including cards saved with a deadline days ago", async () => {
+  const now = Date.now();
+  const oldEta = { etaAt: now - 4320 * M, etaSetAt: now - 4330 * M, stuck: { reason: "over-eta" } };
+  const blocked = { ...oldEta, id: "blocked", lead: "lead", stage: "blocked", updatedAt: now };
+  const closed = { ...oldEta, id: "closed", lead: "lead", stage: "done", updatedAt: now };
+  const hub = etaHub({ blocked, closed });
+  for (const task of [blocked, closed]) {
+    assert.deepEqual([task.etaAt, task.etaSetAt, task.stuck], [null, null, null]);
+  }
+  assert.doesNotMatch(hub.boardNote("lead"), /4320분 지연/);
+
+  const card = await hub.setTask("lead", { title: "작업", stage: "impl", eta_minutes: 20 });
+  await hub.setTask("lead", { id: card.id, stage: "blocked", blocked_reason: "승인 대기", eta_minutes: 45 });
+  assert.deepEqual([card.etaAt, card.etaSetAt, card.etaRefreshNeeded], [null, null, undefined]);
+  await hub.setTask("lead", { id: card.id, stage: "impl", eta_minutes: 10 });
+  assert.ok(card.etaAt > now);
+  await hub.setTask("lead", { id: card.id, stage: "done" });
+  assert.deepEqual([card.etaAt, card.etaSetAt, card.etaRefreshNeeded], [null, null, undefined]);
 });
 
 test("removing a lead keeps its board cards through a state reload", async () => {
