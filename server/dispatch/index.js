@@ -84,7 +84,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
   // Set by close(): a login that ends later must not save state or broadcast on a closed server.
   let closed = false;
   let codexLoaded = false;
-  async function refreshProviders() {
+  async function refreshProviders({ baseline = false } = {}) {
     if (closed) return;
     const next = decorate(await dep.providerStatus());
     if (next.openai?.connected !== providers.openai?.connected || next.openai?.method !== providers.openai?.method) {
@@ -100,7 +100,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
       const add = list.filter(m => !models.some(x => x.id === m.id));
       if (add.length) { models.push(...add); broadcast("models", models); }
     }
-    broadcast("providers", providers);
+    broadcast("providers", providers, { baseline });
   }
   const setEnabled = (id, on) => {
     if (closed) return;
@@ -266,7 +266,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
       const autoClose = () => hub.autoCloseTasks(d.issues);
       every(60_000, "auto-close", autoClose);
       autoClose().catch(e => console.error("dispatch auto-close:", e.code ?? e.name));
-      if (anyEnabled()) await refreshProviders().catch(e => console.error("dispatch providers:", e.code ?? e.name));
+      if (anyEnabled()) await refreshProviders({ baseline: true }).catch(e => console.error("dispatch providers:", e.code ?? e.name));
       try { hub.resumeInterrupted(); } catch (e) { console.error("dispatch resume:", e.code ?? e.name); }
     },
     async close() {

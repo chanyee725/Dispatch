@@ -4,6 +4,7 @@ import * as workspace from './workspace/index.js';
 import * as dispatch from './dispatch/index.js';
 import * as agents from './cursor/agents.js';
 import * as activity from './cursor/activity.js';
+import * as notifications from './notifications/index.js';
 
 export const modules = [
   // The user's defaults, ~/.dispatch/drawing.json (E555): read first by the modules below, written by the 설정 UI.
@@ -16,4 +17,5 @@ export const modules = [
   { name: 'agents', setup: agents.setup },
   // Agent activity log (E537): GET /api/activity + `activity` SSE, .drawing/activity.json.
   { name: 'activity', setup: activity.setup },
+  { name: 'notifications', setup: notifications.setup },
 ];
