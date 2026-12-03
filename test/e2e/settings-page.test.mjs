@@ -313,3 +313,75 @@ test('설정 modal: sections, save team settings, a role model and limits, remem
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'settings-modal-390.png') });
   assert.deepEqual(errors, []);
 });
+
+test('운영체제 알림 is on by default and persists through the settings API', options, async (t) => {
+  const { BASE, state, browser } = await openSettingsBrowser(t);
+  const page = await browser.newPage({ viewport: { width: 1440, height: 860 } });
+  const openGeneral = async () => {
+    await page.getByRole('button', { name: '설정', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '설정' });
+    await dialog.getByRole('button', { name: '일반', exact: true }).click();
+    return dialog.getByLabel('운영체제 알림 받기', { exact: true });
+  };
+
+  await page.goto(BASE);
+  let toggle = await openGeneral();
+  await toggle.waitFor();
+  assert.equal(await toggle.isChecked(), true);
+  assert.equal((await state()).settings.osNotifications, true);
+
+  const save = async (checked) => {
+    const posted = page.waitForResponse((res) => res.url() === `${BASE}/api/settings` && res.request().method() === 'POST');
+    await toggle.press('Space');
+    const result = await posted;
+    assert.equal(result.status(), 200);
+    assert.deepEqual(result.request().postDataJSON(), { osNotifications: checked });
+    await page.getByRole('dialog', { name: '설정' }).getByText('저장했어요.', { exact: true }).waitFor();
+    assert.equal((await state()).settings.osNotifications, checked);
+  };
+  await save(false);
+  await page.reload();
+  toggle = await openGeneral();
+  assert.equal(await toggle.isChecked(), false);
+  await save(true);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'settings-os-notifications.png') });
+});
+
+test('운영체제 알림 arbitration gives only one browser tab a notification', options, async (t) => {
+  const { BASE, browser } = await openSettingsBrowser(t);
+  const context = await browser.newContext();
+  await context.addInitScript(() => {
+    localStorage.setItem('drawing:alerts', '1');
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden' });
+    window.notifications = [];
+    window.Notification = class extends EventTarget {
+      static permission = 'granted';
+      constructor(title, options) {
+        super();
+        window.notifications.push({ title, body: options.body });
+        queueMicrotask(() => this.dispatchEvent(new Event('show')));
+      }
+    };
+  });
+  const pages = [await context.newPage(), await context.newPage()];
+  const open = async (page) => {
+    const connected = page.waitForResponse((res) => res.url() === `${BASE}/api/events`);
+    await page.goto(BASE);
+    await connected;
+    await page.getByRole('button', { name: '설정', exact: true }).waitFor();
+  };
+  await Promise.all(pages.map(open));
+  const claims = pages.map((page) => page.waitForResponse((res) => res.url().endsWith('/claim')));
+  const settings = await context.request.post(`${BASE}/api/settings`, {
+    headers: { 'x-drawing': '1' },
+    data: { team: { replyStyle: false } },
+  });
+  assert.equal(settings.status(), 200);
+  const grants = await Promise.all(claims.map(async (claim) => (await (await claim).json()).grant));
+  assert.equal(grants.filter(Boolean).length, 1);
+  await pages[grants.findIndex(Boolean)].waitForFunction(() => window.notifications.length === 1);
+  const shown = await Promise.all(pages.map((page) => page.evaluate(() => window.notifications)));
+  assert.deepEqual(shown.flat(), [{ title: 'Dispatch', body: '설정을 저장했어요' }]);
+  await open(pages[0]);
+  assert.deepEqual(await pages[0].evaluate(() => window.notifications), []);
+});

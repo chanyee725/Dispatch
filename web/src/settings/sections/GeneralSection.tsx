@@ -2,9 +2,8 @@
 // defaults from ~/.dispatch/drawing.json (UserDefaultsForm, #724) and the answer
 // style switch (a team setting, saved through POST /api/settings `team`; read-only with Dispatch off, #620).
 import { useId, useState } from 'react';
-import { api } from '../../dispatch/store';
+import { api, useDispatch } from '../../dispatch/store';
 import { turnAlertsOff, turnAlertsOn, useAlertStatus } from '../../dispatch/lib/notify';
-import { useDispatch } from '../../dispatch/store';
 import { cn } from '../../lib/utils';
 import { TOAST_CATEGORIES } from '../../activity/appEvents';
 import { setCategoryOn, useToastOff } from '../../activity/appNotify';
@@ -29,6 +28,10 @@ export default function GeneralSection() {
   const toastOff = useToastOff();
   const toastHint = useId();
   const alertsHint = useId();
+  const osHint = useId();
+  const osSaved = useDispatch((s) => s.settings.osNotifications) !== false;
+  const [osPending, setOsPending] = useState<boolean | null>(null);
+  const [osNote, setOsNote] = useState({ text: '', bad: false });
   const replyHint = useId();
   const offId = useId();
   const saved = useDispatch((s) => s.settings.team.replyStyle) !== false;
@@ -52,8 +55,21 @@ export default function GeneralSection() {
     }
   };
 
+  const setOsAlerts = async (checked: boolean) => {
+    setOsPending(checked);
+    setOsNote({ text: '', bad: false });
+    try {
+      await api('POST', '/api/settings', { osNotifications: checked });
+      setOsNote({ text: '저장했어요.', bad: false });
+    } catch {
+      setOsNote({ text: '알림 설정을 저장하지 못했어요.', bad: true });
+    } finally {
+      setOsPending(null);
+    }
+  };
+
   return (
-    <SectionFrame title="일반" hint="알림은 이 브라우저에만, 테마와 기본값은 이 컴퓨터에 저장돼요." testId="settings-section-general">
+    <SectionFrame title="일반" hint="브라우저 알림과 운영체제 알림을 설정하고 테마와 기본값을 바꿔요." testId="settings-section-general">
       <ThemeField />
       <div className="flex flex-col">
         <h4 className="pb-2 text-sm font-medium">브라우저 알림</h4>
@@ -77,10 +93,31 @@ export default function GeneralSection() {
           />
         </div>
       </div>
+      <div className={cn('settings-row', !ready && 'opacity-60')}>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <label htmlFor="settings-os-alerts" className="text-sm font-medium">운영체제 알림 받기</label>
+          <span id={osHint} className="text-xs text-muted-foreground">
+            브라우저에 표시되지 않은 알림은 Dispatch 서버를 실행하는 컴퓨터에 보내요. 탭을 닫아도 받을 수 있어요.
+          </span>
+          <span role="status" className={cn('text-xs', osNote.bad ? 'text-destructive' : 'text-muted-foreground')}>
+            {osNote.text}
+          </span>
+        </div>
+        <input
+          id="settings-os-alerts"
+          type="checkbox"
+          role="switch"
+          {...({ switch: '' } as object)}
+          aria-describedby={osHint}
+          checked={osPending ?? osSaved}
+          disabled={!ready || osPending !== null}
+          onChange={(e) => void setOsAlerts(e.target.checked)}
+        />
+      </div>
       <fieldset className="flex flex-col" aria-describedby={toastHint} data-testid="settings-toast-categories">
-        <legend className="text-sm font-medium">알림 종류</legend>
+        <legend className="text-sm font-medium">브라우저 알림 종류</legend>
         <span id={toastHint} className="pt-1 pb-2 text-xs text-muted-foreground">
-          꺼 두면 그 종류의 알림은 뜨지 않아요.
+          꺼 두면 그 종류의 알림은 브라우저에 표시하지 않아요.
         </span>
         {TOAST_CATEGORIES.map((c) => (
           <label key={c.id} className="settings-row py-2.5 text-sm">

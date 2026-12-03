@@ -4,6 +4,7 @@
 export function createHub() {
   const clients = new Set();
   const attachers = [];
+  const observers = new Set();
 
   function attach(req, res) {
     res.writeHead(200, {
@@ -29,9 +30,18 @@ export function createHub() {
     });
   }
 
-  function broadcast(event, data) {
+  function broadcast(event, data, options) {
     const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of clients) res.write(msg);
+    for (const observe of observers) {
+      try { observe(event, data, options); }
+      catch (err) { console.error('event observer failed:', err?.code ?? err?.name); }
+    }
+  }
+
+  function onBroadcast(fn) {
+    observers.add(fn);
+    return () => observers.delete(fn);
   }
 
   function closeAll() {
@@ -48,5 +58,5 @@ export function createHub() {
     attachers.length = 0;
   }
 
-  return { attach, broadcast, closeAll, onAttach, clearAttachers, get size() { return clients.size; } };
+  return { attach, broadcast, onBroadcast, closeAll, onAttach, clearAttachers, get size() { return clients.size; } };
 }
