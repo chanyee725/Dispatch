@@ -21,7 +21,7 @@ import { createBranchTree, createLiveBranches } from "./live-branches.js";
 import { createIssueList } from "./issues.js";
 import { createAccountsComment } from "./pr-comment.js";
 import { findProject, OFF_MESSAGES } from "./project.js";
-import { listServiceProjects } from "./service-projects.js";
+import { createConnectionIdentity, listServiceProjects, registeredIdentity } from "./service-projects.js";
 import { claimState } from "./state-migrate.js";
 import { SharedLimits } from "./limits.js";
 import { codexModels, staticModels } from "./models.js";
@@ -46,7 +46,7 @@ const UNCHECKED = Object.fromEntries(PROVIDER_IDS.map(id => [id, { installed: nu
  * logout, cancelLogin, spawnCli } (spawnCli as in ./cli.js: the session runners start every agent CLI through it).
  * `deps.globalSettings` is the server's shared settings store. Direct Hub tests keep project settings in memory.
  */
-export async function createDispatch({ root, broadcast, port, workspaceDir, layout, deps = {} }) {
+export async function createDispatch({ root, broadcast, port, workspaceDir, layout, connectionIdentity = null, deps = {} }) {
   const dep = { providerStatus, claudeAccount, codexModels, readClaudeUsage, login, loginWithKey, logout, cancelLogin, ...deps };
   const store = new Store(root, ...(layout ? [layout] : []));
   await store.load();
@@ -233,12 +233,14 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
 
   // The identity endpoint stays local so peer lookups never recurse.
   const sessionCount = () => hub.sessions.filter(s => isOpenStatus(s.status)).length;
-  const projects = async () => [{
+  const projects = async (connection = false) => [{
     port: hub.port, name: path.basename(root), path: tilde(root), current: true, sessionCount: sessionCount(),
+    ...(connection && await registeredIdentity(root, hub.port, connectionIdentity)),
   }];
-  const serviceProjects = () => listServiceProjects({
+  const serviceProjects = (sourcePort) => listServiceProjects({
     root,
     port: hub.port,
+    connectionIdentity, sourcePort,
     sessionCount: sessionCount(),
     // Loaded inside the lookup so a slow settings read stays within its deadline.
     workspaces: async () => (await userDefaults.current()).workspaces ?? [],
@@ -268,7 +270,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
 
   const d = {
     modeProfiles,
-    root, store, hub, ledger, models, broadcast, snapshot, usage, projects, serviceProjects, updateSettings,
+    root, store, hub, ledger, models, broadcast, snapshot, usage, projects, serviceProjects, connectionIdentity, updateSettings,
     readAccountUsage, providerLimits,
     providers: () => providers, refreshProviders, setEnabled,
     // The logged-in account email per provider for 설정 > 모델 연결 (#1023). Claude only: Codex and agy print none
@@ -365,6 +367,7 @@ export async function setup(ctx, deps = {}) {
     const { defaults, settings } = ctx.modules.userDefaults ?? {};
     d = await createDispatch({
       root: found.root, layout: claim.layout, workspaceDir: ctx.workspaceDir, broadcast: ctx.hub.broadcast, port: () => ctx.port,
+      connectionIdentity: ctx.projectMode ? createConnectionIdentity() : null,
       deps: { topFolders, userDefaults: defaults, globalSettings: settings?.file ? settings : undefined, ...deps, ...(ctx.spawnCli && !deps.spawnCli && { spawnCli: ctx.spawnCli }) },
     });
   } catch (e) {

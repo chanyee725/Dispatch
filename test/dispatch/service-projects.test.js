@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import appPackage from '../../package.json' with { type: 'json' };
 import { listServiceProjects } from '../../server/dispatch/service-projects.js';
 
 async function fixtureHome(t) {
@@ -263,4 +264,39 @@ test('a request joining after a slow settings read keeps its own deadline', { ti
   assert.deepEqual(resultAtDeadline, [{ name: 'Dispatch', port: 4100, current: true, sessionCount: 0 }]);
   assert.deepEqual(discovered.map((entry) => entry.port), [4100, 4101]);
   assert.equal(fetchPeer.mock.callCount(), 1);
+});
+
+
+test('connection identities require the registered PID, app version and protocol', async (t) => {
+  const { peers, query } = await peerFixture(t, 5);
+  const connectionIdentity = { version: appPackage.version, protocol: 1, instanceId: '00000000-0000-4000-8000-000000000001' };
+  const peerIdentity = { ...connectionIdentity, instanceId: '00000000-0000-4000-8000-000000000002' };
+  const reported = [
+    { identity: peerIdentity, pid: process.pid },
+    { identity: { ...peerIdentity, version: '0.0.0' }, pid: process.pid },
+    { identity: { ...peerIdentity, protocol: 0 }, pid: process.pid },
+    { identity: peerIdentity, pid: process.pid + 1 },
+    { identity: { ...peerIdentity, instanceId: 'invalid' }, pid: process.pid },
+  ];
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const target = new URL(url);
+    const index = peers.findIndex(peer => peer.port === Number(target.port));
+    assert.equal(target.pathname, '/api/projects');
+    assert.equal(target.searchParams.get('connection'), '1');
+    calls.push(peers[index].port);
+    return Response.json({ projects: [{ ...peers[index], ...reported[index] }] });
+  });
+
+  const list = await listServiceProjects({ ...query, connectionIdentity });
+  assert.deepEqual(list[0].identity, connectionIdentity);
+  assert.deepEqual(list[1].identity, peerIdentity);
+  assert.ok(list.slice(2).every(peer => !peer.identity));
+
+  calls.length = 0;
+  const verified = await listServiceProjects({ ...query, connectionIdentity, sourcePort: peers[0].port });
+  assert.deepEqual(calls, [peers[0].port]);
+  assert.deepEqual(verified.map(project => project.identity), [connectionIdentity, peerIdentity]);
+  const old = await listServiceProjects({ ...query, connectionIdentity, sourcePort: peers[1].port });
+  assert.deepEqual(old.map(project => project.identity), [connectionIdentity]);
 });

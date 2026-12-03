@@ -1,10 +1,22 @@
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pidAlive } from '../lock.js';
 import { expandHome } from '../user-defaults.js';
 
+import appPackage from '../../package.json' with { type: 'json' };
 import { DEPLOYMENTS } from './paths.js';
+
+const CONNECTION_PROTOCOL = 1;
+const { version } = appPackage;
+
+export function createConnectionIdentity() {
+  return { version, protocol: CONNECTION_PROTOCOL, instanceId: randomUUID() };
+}
+
+export const isInstanceId = value => typeof value === 'string' &&
+  /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
 
 const STATE_DIRS = ['.dispatch', '.atelier'];
 const INTERNAL_DIRS = new Set([...STATE_DIRS, 'transcripts', 'wt', 'worktrees']);
@@ -55,14 +67,21 @@ async function registeredService(dir, signal) {
   }
 }
 
-async function currentProject(root, port, signal) {
+async function currentProject(root, port, signal, identity) {
   for (const stateDir of STATE_DIRS) {
     const service = await registeredService(join(root, stateDir), signal);
     if (service?.pid === process.pid && service.port === port) {
-      return { name: basename(root), port, current: true };
+      return { name: basename(root), port, current: true, ...(identity && { identity }) };
     }
   }
   return null;
+}
+
+// The legacy projects payload is unchanged unless the existing probe requests connection metadata.
+export async function registeredIdentity(root, port, connectionIdentity) {
+  if (!connectionIdentity) return {};
+  const current = await currentProject(root, port, AbortSignal.timeout(PROBE_TIMEOUT_MS), connectionIdentity);
+  return current ? { identity: current.identity, pid: process.pid } : {};
 }
 
 async function readService(port, lookupSignal) {
@@ -70,7 +89,7 @@ async function readService(port, lookupSignal) {
   try {
     // The peers' existing endpoint returns project metadata only. Never follow a redirect.
     const signal = AbortSignal.any([lookupSignal, AbortSignal.timeout(PROBE_TIMEOUT_MS)]);
-    const res = await fetch(`http://127.0.0.1:${port}/api/projects`, {
+    const res = await fetch(`http://127.0.0.1:${port}/api/projects?connection=1`, {
       redirect: 'error',
       signal,
     });
@@ -98,7 +117,7 @@ async function readService(port, lookupSignal) {
   }
 }
 
-async function scanServices(root, port, candidates, peers, signal) {
+async function scanServices(root, port, candidates, peers, signal, sourcePort) {
   const roots = new Set();
   for (const raw of candidates) {
     if (signal.aborted) return;
@@ -120,7 +139,7 @@ async function scanServices(root, port, candidates, peers, signal) {
       for (const stateDir of STATE_DIRS) {
         const service = await registeredService(join(dir, stateDir), signal);
         if (signal.aborted) return;
-        if (!service || service.port === port) continue;
+        if (!service || service.port === port || (sourcePort && service.port !== sourcePort)) continue;
         const peerPort = service.port;
         if (!probes.has(peerPort)) probes.set(peerPort, readService(peerPort, signal));
         const state = await probes.get(peerPort);
@@ -131,7 +150,14 @@ async function scanServices(root, port, candidates, peers, signal) {
             expandHome(project.path) === dir && pidAlive(service.pid)) {
           const count = project.sessionCount;
           const sessionCount = Number.isSafeInteger(count) && count >= 0 ? count : null;
-          peers[i + offset] = { name: project.name, port: peerPort, current: false, sessionCount };
+          const identity = project.identity;
+          const compatible = project.pid === service.pid && identity?.version === version &&
+            identity.protocol === CONNECTION_PROTOCOL && isInstanceId(identity.instanceId);
+          if (sourcePort && !compatible) continue;
+          peers[i + offset] = {
+            name: project.name, port: peerPort, current: false, sessionCount,
+            ...(compatible && { identity: { version, protocol: CONNECTION_PROTOCOL, instanceId: identity.instanceId } }),
+          };
           return;
         }
       }
@@ -143,7 +169,7 @@ async function scanServices(root, port, candidates, peers, signal) {
  * Only skill-registered servers, with peer identities confirmed against their project roots.
  * `workspaces` may be a loader; its wait counts toward the same deadline as the scan.
  */
-export async function listServiceProjects({ root, port, sessionCount, workspaces, deployments = DEPLOYMENTS }) {
+export async function listServiceProjects({ root, port, sessionCount, workspaces, deployments = DEPLOYMENTS, connectionIdentity, sourcePort }) {
   const controller = new AbortController();
   let timer;
   const deadline = new Promise((resolve) => {
@@ -158,7 +184,11 @@ export async function listServiceProjects({ root, port, sessionCount, workspaces
   const load = Promise.resolve()
     .then(() => (typeof workspaces === 'function' ? workspaces() : workspaces))
     .catch(() => []);
-  const current = await Promise.race([currentProject(root, port, controller.signal), deadline]);
+  const current = await Promise.race([currentProject(root, port, controller.signal, connectionIdentity), deadline]);
+  if (sourcePort && !current?.identity) {
+    clearTimeout(timer);
+    return [];
+  }
   const local = current ? [{ ...current, sessionCount }] : [];
   const entries = await Promise.race([load, deadline]);
   // A slow settings read must not start a scan after the deadline.
@@ -167,6 +197,17 @@ export async function listServiceProjects({ root, port, sessionCount, workspaces
   const candidates = [...deployments, ...(entries ?? []).map((entry) => entry.path)];
   const key = JSON.stringify([root, port, candidates]);
   const projectList = (peers) => [...local, ...peers].sort((a, b) => a.name.localeCompare(b.name));
+  // Authorization never reuses a discovery snapshot. It checks only the Origin's registered port.
+  if (sourcePort) {
+    const peers = [];
+    const scan = scanServices(root, port, candidates, peers, controller.signal, sourcePort);
+    try {
+      await Promise.race([scan, deadline]);
+      return projectList(peers.filter(Boolean));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   if (activeLookup) {
     // Share matching lookups without handing peers from one workspace list to another.
     try {

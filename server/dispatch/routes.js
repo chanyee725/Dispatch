@@ -146,7 +146,7 @@ export function routeTable(d) {
       return hub.folderUsage(p);
     }],
     ["GET", /^\/api\/usage\/limits\/(claude|openai|gemini)$/, async ([id]) => d.readAccountUsage(id)],
-    ["GET", /^\/api\/projects$/, async () => ({ projects: await d.projects() })],
+    ["GET", /^\/api\/projects$/, async (_, __, url) => ({ projects: await d.projects(url?.searchParams.get("connection") === "1") })],
     ["GET", /^\/api\/service-projects$/, async () => ({ projects: await d.serviceProjects() })],
     ["POST", /^\/api\/settings$/, async (_, b) => {
       const alertPatch = {};
