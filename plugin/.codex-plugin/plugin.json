@@ -17,6 +17,7 @@
     "gemini"
   ],
   "skills": "./skills/",
+  "hooks": "./hooks/codex.json",
   "interface": {
     "displayName": "Dispatch",
     "shortDescription": "Local agent sessions and teams",

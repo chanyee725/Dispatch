@@ -148,7 +148,7 @@ fi
 
 lead_line="$(post "$(mk "$lead_items" "Your team is being created right now as your children (list_sessions shows them). Do not create sessions for these roles again; assign work to them with send_message. Each teammate's finished turn reaches you automatically as a \"[name 보고 · branch]\" message, so end your turn when you are waiting for a report instead of sleeping or polling.${merger:+ The merge role of this project is $merger (not your child): hand merges to it with send_message.}")")"
 lead_id="${lead_line##*$'\t'}"
-if ! team_lines="$(post "$(mk "$team_items" "Your lead is the 관리자 session. Wait for its assignment before starting work: answer this first message only with a one-line ready note. Your final answer each turn is forwarded to the lead automatically; use message_lead only for questions mid-turn." "$lead_id")")"; then
+if ! team_lines="$(post "$(mk "$team_items" "Your lead is the 관리자 session. Wait for its assignment before starting work: answer this first message only with a one-line ready note. Final work reports go to the lead. Use message_lead for questions to the lead, and this session's Dispatch web question card for questions to the user." "$lead_id")")"; then
   # No lone lead: it would hold the issue, and a rerun would only print its name (#1034).
   curl -sf -X POST "$url/api/sessions/$lead_id/remove" "${H[@]}" -d '{}' >/dev/null \
     || echo "Could not remove the lead ${lead_line%%$'\t'*}; remove it before running again." >&2

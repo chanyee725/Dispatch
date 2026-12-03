@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NOTE, QUICKFIX_FILES, REMIND_MS, expandHome, findServer, lockLive, looksLikeWrite, projectRoot, readPort, run, shellSkeleton } from "../plugin/hooks/main-delegates.mjs";
+import { NOTE, QUICKFIX_FILES, REMIND_MS, WEB_QUESTION_NOTE, expandHome, findServer, lockLive, looksLikeWrite, projectRoot, readPort, run, shellSkeleton } from "../plugin/hooks/main-delegates.mjs";
 
 // Temp git project with a fake Drawing server (a loopback http server answering /api/info) whose port is kept in
 // <project>/.dispatch/server.port, as plugin/scripts/start.sh does (issue #367).
@@ -50,10 +50,25 @@ const input = (proj, extra = {}) => ({ session_id: "abc-123", cwd: proj, tool_in
 
 test("does nothing inside a Dispatch session", async () => {
   const { home, proj, marks } = await setup();
-  for (const k of ["DISPATCH_SESSION", "DISPATCH_PARENT", "DISPATCH_SELF"]) {
+  for (const k of ["DISPATCH_SESSION", "DISPATCH_PARENT", "DISPATCH_SELF", "DRAWING_SESSION"]) {
     assert.equal(await run({ [k]: "x" }, input(proj), marks, home), null);
   }
   assert.deepEqual(readdirSync(marks), []);
+});
+
+test("both plugin SessionStart hooks tell the external main session where team questions are answered", async () => {
+  const dir = new URL("../plugin/", import.meta.url);
+  const codex = JSON.parse(readFileSync(new URL(".codex-plugin/plugin.json", dir), "utf8"));
+  for (const config of ["hooks/hooks.json", codex.hooks]) {
+    const start = JSON.parse(readFileSync(new URL(config, dir), "utf8")).hooks.SessionStart;
+    assert.match(start[0].hooks[0].command, /\/hooks\/main-delegates\.mjs/);
+  }
+  const event = { hook_event_name: "SessionStart" };
+  assert.deepEqual(await run({}, event), {
+    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: WEB_QUESTION_NOTE },
+  });
+  assert.match(WEB_QUESTION_NOTE, /웹 대화 탭/);
+  assert.equal(await run({ DRAWING_SESSION: "managed" }, event), null);
 });
 
 test("valid port file + responding project server -> note", async () => {
@@ -107,7 +122,7 @@ test("stale server.port: port held by another project's server -> no notice, no 
 test("subprocess: hook reads the event from stdin", async () => {
   const hook = new URL("../plugin/hooks/main-delegates.mjs", import.meta.url).pathname;
   const env = { ...process.env };
-  for (const k of ["DISPATCH_SESSION", "DISPATCH_PARENT", "DISPATCH_SELF"]) delete env[k];
+  for (const k of ["DISPATCH_SESSION", "DISPATCH_PARENT", "DISPATCH_SELF", "DRAWING_SESSION"]) delete env[k];
   env.DISPATCH_QUICKFIX_FILES = "0";
   // Async spawn: the fake server lives in this process, so the event loop must stay free to answer the hook.
   const spawnHook = (stdin, e) => new Promise(done => {

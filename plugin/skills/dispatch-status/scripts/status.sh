@@ -17,7 +17,7 @@ state="$(curl -sf "$url/api/state")" || { echo "No Dispatch server on $url" >&2;
 tasks="$(curl -sf "$url/api/tasks" || echo '{"tasks":[]}')"
 
 node -e '
-  const s = JSON.parse(process.argv[1]), t = JSON.parse(process.argv[2]).tasks ?? [], now = Date.now();
+  const s = JSON.parse(process.argv[1]), t = JSON.parse(process.argv[2]).tasks ?? [], url = process.argv[3], now = Date.now();
   const pct = v => (typeof v === "number" ? Math.round(v * 100) + "%" : "-");
   const min = ms => Math.max(0, Math.round((now - ms) / 60000)) + "분";
   const l = s.limits ?? {}, g = s.settings?.guard ?? {};
@@ -25,7 +25,9 @@ node -e '
   const open = (s.sessions ?? []).filter(x => x.status !== "done");
   console.log(`\n세션 ${open.length}개`);
   for (const x of open) {
-    const flag = x.attention ? `  ⚠ ${x.attention.reason}` : x.longRun ? `  ⚠ 오래 씀 ${x.longRun.mtok}M` : "";
+    const question = x.questionPending || (x.state === "waiting" && x.ask && !x.pending?.length);
+    const flag = question ? `  ⚠ 웹 답변 대기 · ${url}/dispatch#agent=${encodeURIComponent(x.id)} · 대화 탭`
+      : x.attention ? `  ⚠ ${x.attention.reason}` : x.longRun ? `  ⚠ 오래 씀 ${x.longRun.mtok}M` : "";
     const ctx = x.ctx && x.ctxWindow ? ` ctx ${Math.round((x.ctx / x.ctxWindow) * 100)}%` : "";
     console.log(`- ${x.name} (${x.role}, ${x.model}) ${x.state ?? x.status} ${x.stateSince ? min(x.stateSince) : ""}${ctx}  ${x.branch ?? ""}${flag}`);
   }
@@ -35,4 +37,4 @@ node -e '
     const eta = x.etaAt ? (x.etaAt > now ? ` 남은 ${Math.round((x.etaAt - now) / 60000)}분` : " 예상 시간 지남") : "";
     console.log(`- [${x.stage}] ${x.title} · ${x.owner ?? "-"}${eta}${x.stuck ? `  ⚠ ${x.stuck.label}` : ""}`);
   }
-' "$state" "$tasks"
+' "$state" "$tasks" "$url"
