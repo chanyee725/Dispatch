@@ -19,6 +19,7 @@ skill="$(dirname "$here")"
 plugin_root="$(dirname "$(dirname "$skill")")"
 start_sh="$plugin_root/scripts/start.sh"
 setup_sh="$(dirname "$skill")/dispatch/scripts/setup.sh"
+source "$plugin_root/scripts/skill-json.sh"
 
 project="${1:?usage: team.sh <project-dir> <small|risky|standard|ui|full> \"<task>\"}"
 preset="${2:?preset: small | risky | standard | ui | full}"
@@ -44,7 +45,7 @@ case "$issue" in ""|*[!0-9]*) issue="" ;; esac
 
 # Checked before anything starts: a bad value inside mk's command substitution would not stop the script.
 if [ -n "${DISPATCH_TEAM_ROLE_MODELS:-}" ]; then
-  node -e 'const v = JSON.parse(process.argv[1]); if (!v || typeof v !== "object" || Array.isArray(v)) throw 0' "$DISPATCH_TEAM_ROLE_MODELS" 2>/dev/null \
+  node -e 'const v = JSON.parse(require("node:fs").readFileSync(0, "utf8")); if (!v || typeof v !== "object" || Array.isArray(v)) throw 0' <<<"$DISPATCH_TEAM_ROLE_MODELS" 2>/dev/null \
     || { echo 'DISPATCH_TEAM_ROLE_MODELS is not JSON like {"impl":"gemini-4-hydrogen-high"}' >&2; exit 2; }
 fi
 
@@ -54,31 +55,35 @@ case "${DISPATCH_TEAM_MODE:-}" in
 esac
 
 # Server: reuse when it already serves this project; start.sh prints why it can't otherwise.
-DISPATCH_PORT="$port" "$start_sh" "$project"
+DISPATCH_PORT="$port" "$start_sh" "$project" >&2
 
-state="$(curl -sf "$url/api/state")"
-connected="$(node -e 'const s=JSON.parse(process.argv[1]);console.log(String(!!s.providers?.claude?.connected))' "$state")"
-logged_in="$(node -e 'const s=JSON.parse(process.argv[1]);console.log(String(!!s.providers?.claude?.cliLoggedIn))' "$state")"
-if [ "$connected" != "true" ]; then
-  if [ "$logged_in" != "true" ]; then
+declare +x state tasks lead_body team_body
+state="$(skill_curl 'GET /api/state' -f "$url/api/state")"
+claude="$(skill_json 'Check Claude connection' '
+  const provider = readJson(0, "GET /api/state").providers?.claude;
+  console.log(provider?.connected ? "connected" : provider?.cliLoggedIn ? "logged-in" : "unavailable");
+' <<<"$state")"
+if [ "$claude" != "connected" ]; then
+  if [ "$claude" != "logged-in" ]; then
     echo "Claude CLI is not logged in. Ask the user to run: ! $setup_sh claude" >&2
     exit 1
   fi
-  curl -sf -X POST "$url/api/providers/claude/login" "${H[@]}" -d '{}' >/dev/null
+  skill_curl 'POST /api/providers/claude/login' -f -X POST "$url/api/providers/claude/login" "${H[@]}" -d '{}' >/dev/null
 fi
 
 # Duplicate guard: after a server restart a relay may run again; the issue's live lead keeps it.
-tasks="$(curl -sf "$url/api/tasks" || echo '{"tasks":[]}')"
-holder="$(node -e '
-  const [st, tk, issue, ignore] = process.argv.slice(1);
+tasks="$(skill_curl 'GET /api/tasks' -f "$url/api/tasks")" || tasks='{"tasks":[]}'
+holder="$(skill_json 'Check for an existing lead' '
+  const [issue, ignore] = process.argv.slice(1);
   const n = Number(issue); if (!n) process.exit(0);
-  const sessions = JSON.parse(st).sessions || [], tasks = JSON.parse(tk).tasks || [];
+  const sessions = readJson(0, "GET /api/state").sessions || [];
+  const tasks = readJson(3, "GET /api/tasks").tasks || [];
   const live = (s) => ["starting", "running", "waiting", "idle"].includes(s.status);
   const re = new RegExp(`#${n}(?![0-9])`);
   const l = sessions.find((s) => s.canSpawn && live(s) && s.id !== ignore && s.name !== ignore && (s.issue === n
     || re.test(s.task || "") || tasks.some((t) => t.lead === s.id && t.stage !== "done" && re.test(t.title || ""))));
   if (l) console.log(l.name);
-' "$state" "$tasks" "$issue" "${DISPATCH_TEAM_IGNORE_LEAD:-}")"
+' "$issue" "${DISPATCH_TEAM_IGNORE_LEAD:-}" <<<"$state" 3<<<"$tasks")"
 if [ -n "$holder" ]; then
   echo "$holder"
   echo "Issue #$issue already has a live lead ($holder); no new team started." >&2
@@ -86,13 +91,13 @@ if [ -n "$holder" ]; then
 fi
 # One merge role per project: a live one stays the project's merger, so this team gets none. The ignored lead's
 # children do not count: relay.sh removes them once this team is up, so this team makes its own merge role.
-merger="$(node -e '
-  const [raw, ignore] = process.argv.slice(1);
-  const sessions = JSON.parse(raw).sessions || [];
+merger="$(skill_json 'Find the merge role' '
+  const ignore = process.argv[1];
+  const sessions = readJson(0, "GET /api/state").sessions || [];
   const old = ignore ? sessions.find((x) => x.id === ignore || x.name === ignore) : null;
   const s = sessions.find((x) => x.role === "merge" && ["starting", "running", "waiting", "idle"].includes(x.status) && !(old && x.parent === old.id));
   if (s) console.log(s.name);
-' "$state" "${DISPATCH_TEAM_IGNORE_LEAD:-}")"
+' "${DISPATCH_TEAM_IGNORE_LEAD:-}" <<<"$state")"
 if [ -n "$merger" ]; then
   items="$(node -e 'console.log(JSON.stringify(JSON.parse(process.argv[1]).filter((i) => i.role !== "merge")))' "$items")"
 fi
@@ -100,12 +105,11 @@ fi
 # Lead first, then every teammate created as its child: a child's finished turn is forwarded to the lead,
 # so the lead wakes on reports instead of polling, and its list_sessions shows the team.
 mk() { # mk <items-json> <role-note> [parent-id] → POST body
-  node -e '
-    const fs = require("fs");
-    const [rulesPath, task, items, note, parent, model, effort, perm, roleModelsRaw, mode, issue] = process.argv.slice(1);
+  local role_models='{}'
+  skill_json 'Build session creation request' '
+    const [rulesPath, task, items, note, parent, model, effort, perm, mode, issue] = process.argv.slice(1);
     const rules = fs.readFileSync(rulesPath, "utf8").trim();
-    let roleModels = {};
-    try { roleModels = roleModelsRaw ? JSON.parse(roleModelsRaw) : {}; } catch { console.error("DISPATCH_TEAM_ROLE_MODELS is not JSON"); process.exit(1); }
+    const roleModels = readJson(0, "DISPATCH_TEAM_ROLE_MODELS");
     // DISPATCH_TEAM_MODEL / _EFFORT / _PERM override every item (cheap test runs: claude-haiku-5-5, low;
     // a fully hands-off team: auto).
     const list = JSON.parse(items).map((i) => ({
@@ -118,16 +122,7 @@ mk() { # mk <items-json> <role-note> [parent-id] → POST body
       ...(parent && { parent }),
       ...(mode && { mode }),
     }));
-  ' "$skill/reference/rules.md" "$task" "$1" "$2" "${3:-}" "${DISPATCH_TEAM_MODEL:-}" "${DISPATCH_TEAM_EFFORT:-}" "${DISPATCH_TEAM_PERM:-}" "${DISPATCH_TEAM_ROLE_MODELS:-}" "${DISPATCH_TEAM_MODE:-}" "$issue"
-}
-post() { # post <body> → prints sessions, exits on error; sets $ids
-  local resp
-  resp="$(curl -s -X POST "$url/api/sessions" "${H[@]}" -d "$1")"
-  node -e '
-    const r = JSON.parse(process.argv[1]);
-    if (r.error) { console.error(r.error); process.exit(1); }
-    for (const s of r.sessions) console.log(`${s.name}\t${s.model}\t${s.branch ?? "(project folder)"}\t${s.id}`);
-  ' "$resp"
+  ' "$skill/reference/rules.md" "$task" "$1" "$2" "${3:-}" "${DISPATCH_TEAM_MODEL:-}" "${DISPATCH_TEAM_EFFORT:-}" "${DISPATCH_TEAM_PERM:-}" "${DISPATCH_TEAM_MODE:-}" "$issue" <<<"${DISPATCH_TEAM_ROLE_MODELS:-$role_models}"
 }
 
 lead_items="$(node -e 'console.log(JSON.stringify(JSON.parse(process.argv[1]).filter(i => i.role === "lead")))' "$items")"
@@ -135,25 +130,31 @@ team_items="$(node -e 'console.log(JSON.stringify(JSON.parse(process.argv[1]).fi
 
 # The server refuses a lead's children past settings.team.maxChildren (default 8). Checked before the lead exists,
 # so a team that cannot be built leaves no lone lead holding the issue.
-over="$(node -e '
-  const [raw, items] = process.argv.slice(1);
-  const max = JSON.parse(raw).settings?.team?.maxChildren ?? 8;
+over="$(skill_json 'Check the teammate limit' '
+  const items = process.argv[1];
+  const max = readJson(0, "GET /api/state").settings?.team?.maxChildren ?? 8;
   const n = JSON.parse(items).reduce((a, i) => a + (i.n ?? 1), 0);
   if (n > max) console.log(`${n} teammates but maxChildren is ${max}`);
-' "$state" "$team_items")"
+' "$team_items" <<<"$state")"
 if [ -n "$over" ]; then
   echo "Preset '$preset' needs $over (설정 → 관리자와 팀). Pick a smaller preset or raise it; no team started." >&2
   exit 1
 fi
 
-lead_line="$(post "$(mk "$lead_items" "Your team is being created right now as your children (list_sessions shows them). Do not create sessions for these roles again; assign work to them with send_message. Each teammate's finished turn reaches you automatically as a \"[name 보고 · branch]\" message, so end your turn when you are waiting for a report instead of sleeping or polling.${merger:+ The merge role of this project is $merger (not your child): hand merges to it with send_message.}")")"
+lead_body="$(mk "$lead_items" "Your team is being created right now as your children (list_sessions shows them). Do not create sessions for these roles again; assign work to them with send_message. Each teammate's finished turn reaches you automatically as a \"[name 보고 · branch]\" message, so end your turn when you are waiting for a report instead of sleeping or polling.${merger:+ The merge role of this project is $merger (not your child): hand merges to it with send_message.}")"
+lead_line="$(printf '%s' "$lead_body" | skill_create_sessions 'Create lead (POST /api/sessions)' "$url" with-id)"
 lead_id="${lead_line##*$'\t'}"
-if ! team_lines="$(post "$(mk "$team_items" "Your lead is the 관리자 session. Wait for its assignment before starting work: answer this first message only with a one-line ready note. Final work reports go to the lead. Use message_lead for questions to the lead, and this session's Dispatch web question card for questions to the user." "$lead_id")")"; then
+if ! team_lines="$(
+  team_body="$(mk "$team_items" "Your lead is the 관리자 session. Wait for its assignment before starting work: answer this first message only with a one-line ready note. Final work reports go to the lead. Use message_lead for questions to the lead, and this session's Dispatch web question card for questions to the user." "$lead_id")" || exit "$?"
+  printf '%s' "$team_body" | skill_create_sessions 'Create teammates (POST /api/sessions)' "$url" with-id
+)"; then
   # No lone lead: it would hold the issue, and a rerun would only print its name (#1034).
-  curl -sf -X POST "$url/api/sessions/$lead_id/remove" "${H[@]}" -d '{}' >/dev/null \
-    || echo "Could not remove the lead ${lead_line%%$'\t'*}; remove it before running again." >&2
-  echo "The team was not created, so its lead was removed. Fix the reason above and run again." >&2
+  if curl -sf -X POST "$url/api/sessions/$lead_id/remove" "${H[@]}" -d '{}' >/dev/null; then
+    echo 'The team was not created, so its lead was removed.' >&2
+  else
+    printf 'Could not remove the lead %s (curl exit %s).\n' "${lead_line%%$'\t'*}" "$?" >&2
+  fi
   exit 1
 fi
 printf '%s\n%s\n' "$lead_line" "$team_lines" | cut -f1-3
-echo "Dispatch: $url"
+echo "Dispatch: $url" >&2
