@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import { spawnCli } from "./cli.js";
-import { conflictingTaskOwner, resolveTaskLead, resolveTaskOwner } from "../../shared/dispatch/task-assignment.ts";
+import { conflictingTaskOwner, resolveTaskLead, resolveTaskOwner, survivingTaskOwner, taskSessionByReference } from "../../shared/dispatch/task-assignment.ts";
 import { redact } from "./redact.js";
 import { permissionResponse } from "./permission-response.js";
 import { branchStatus, dropWorktree, integrationBranch, prepareWorkdir, verifyMerged } from "./git.js";
@@ -118,6 +118,10 @@ export class Hub extends EventEmitter {
     // Backfill cards while the saved lead still gives us the original project.
     const sessions = this.sessions;
     for (const t of Object.values(store.data.tasks || {})) {
+      if (t.lead && !this.get(t.lead)) {
+        const lead = taskSessionByReference(t.lead, sessions.filter(s => s.canSpawn && (t.folder === undefined || s.folder === t.folder)));
+        if (lead) { t.lead = lead.id; colored = true; }
+      }
       const folder = t.lead == null ? undefined : this.get(t.lead)?.folder;
       if (t.folder === undefined && folder !== undefined) { t.folder = folder; colored = true; }
       if (t.owner && t.ownerId === undefined) {
@@ -420,13 +424,22 @@ export class Hub extends EventEmitter {
   }
 
   publicTask(task, sessions = this.sessions) {
-    const owner = resolveTaskOwner(task, sessions);
-    if (owner && task.owner === owner.name) return task;
+    const owner = resolveTaskOwner(task, sessions) ?? survivingTaskOwner(task, sessions);
+    if (owner && task.owner === owner.name && task.ownerId === owner.id) return task;
     if (!owner && !task.owner && !task.ownerId && task.stuck?.reason !== "stage-mismatch") return task;
     // Keep the recorded lead available to explicit handoff, while withholding a conflicting board label.
-    const lead = !owner && conflictingTaskOwner(task, sessions) ? null : task.lead;
+    const conflict = !owner && conflictingTaskOwner(task, sessions);
+    const lead = conflict ? null : task.lead;
     const stuck = !owner && task.stuck?.reason === "stage-mismatch" ? null : task.stuck;
-    return { ...task, lead, owner: owner?.name ?? null, ...(task.ownerId !== undefined && { ownerId: owner?.id ?? null }), stuck };
+    const reference = task.ownerId ?? task.owner;
+    const session = task.ownerId
+      ? sessions.find(s => s.id === task.ownerId)
+      : taskSessionByReference(reference, sessions);
+    const ownerEnded = !owner && !conflict && !!reference && (!session || session._killed || session.status === "done" || session.status === "error");
+    return {
+      ...task, lead, owner: owner?.name ?? null, ...(owner || task.ownerId !== undefined ? { ownerId: owner?.id ?? null } : {}),
+      ...(ownerEnded && { ownerEnded }), stuck,
+    };
   }
 
   hasAssignedTasks(id) {

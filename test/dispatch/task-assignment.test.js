@@ -136,16 +136,29 @@ test('task assignment stays within live sessions on this server, project and tea
     const [update, tasks] = (await events.next()).value;
     assert.equal(update, 'tasks');
     assert.equal(tasks.find(task => task.id === id).owner, null);
+    assert.equal(tasks.find(task => task.id === id).ownerEnded, true);
     const state = await local.state();
     assert.ok(!state.sessions.some(session => session.id === departed.id));
     assert.equal(state.tasks.find(task => task.id === id).owner, null);
+    assert.equal(state.tasks.find(task => task.id === id).ownerEnded, true);
     assert.equal((await local.read(id)).owner, null);
+    assert.equal((await local.read(id)).ownerEnded, true);
     await local.write({ id, owner: departed.id, stage: 'impl' }, 409);
     assert.equal((await local.read(id)).stage, 'plan');
     const replacement = await local.session('impl', lead.id);
     local.hub.get(replacement.id).name = departed.name;
     assert.equal(local.hub.ownerSession(local.hub.store.data.tasks[id]), null);
     assert.equal((await local.read(id)).owner, null);
+  });
+
+  await t.test('a retained task exposes its surviving owner for chat after the lead is removed', async () => {
+    const retiredLead = await local.session('lead');
+    const survivor = await local.session('impl', retiredLead.id);
+    const task = await local.write({ title: 'retained owner', lead: retiredLead.id, owner: survivor.id });
+    await local.remove(retiredLead.id);
+    assert.equal(local.hub.ownerSession(local.hub.store.data.tasks[task.id]), null);
+    assert.equal((await local.read(task.id)).ownerId, survivor.id);
+    assert.equal((await local.state()).tasks.find(card => card.id === task.id).owner, survivor.name);
   });
 
   await t.test('a different server cannot supply a lead or an owner', async () => {
@@ -198,6 +211,7 @@ test('task assignment stays within live sessions on this server, project and tea
     const saved = await local.hub.setTask(lead.id, { title: 'saved UUID' });
     const stale = await local.hub.setTask(lead.id, { title: 'saved missing name' });
     const wrong = await local.hub.setTask(otherLead.id, { title: 'saved mismatch' });
+    saved.lead = lead.name;
     saved.owner = worker.id;
     stale.owner = 'MissingFixture';
     wrong.owner = worker.id;
@@ -206,6 +220,7 @@ test('task assignment stays within live sessions on this server, project and tea
     const read = id => restarted.publicTasks().find(task => task.id === id);
 
     assert.equal(read(saved.id).owner, worker.name);
+    assert.equal(read(saved.id).lead, lead.id);
     assert.equal(store.data.tasks[saved.id].ownerId, worker.id);
     assert.equal(store.data.tasks[stale.id].ownerId, null);
     restarted.get(worker.id).name = 'MissingFixture';

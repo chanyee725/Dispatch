@@ -48,6 +48,30 @@ export function resolveTaskOwner(task: Assignment, sessions: readonly Assignment
 
 const ownerName = (reference: string) => reference.split(/[\s(·,/]/)[0];
 
+/** Resolve a stored session reference for display, including cards saved with a name. */
+export function taskSessionByReference<T extends Pick<AssignmentSession, 'id' | 'name'>>(
+  reference: string | null | undefined, sessions: readonly T[],
+): T | undefined {
+  if (!reference?.trim()) return undefined;
+  const value = reference.trim();
+  const byId = sessions.find(session => session.id === value);
+  if (byId) return byId;
+  const exact = sessions.filter(session => session.name === value);
+  const matches = exact.length ? exact : sessions.filter(session => session.name === ownerName(value));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** A surviving teammate may still be opened from a retained card. */
+export function survivingTaskOwner(task: Assignment, sessions: readonly AssignmentSession[]): AssignmentSession | null {
+  if (!task.lead || task.folder === undefined) return null;
+  const lead = sessions.find(session => session.id === task.lead);
+  if (lead && (isLive(lead) || lead.folder !== task.folder)) return null;
+  const teammates = sessions.filter(session => session.parent === task.lead && session.folder === task.folder && isLive(session));
+  return (task.ownerId === undefined
+    ? taskSessionByReference(task.owner, teammates)
+    : teammates.find(session => session.id === task.ownerId)) ?? null;
+}
+
 /** The unambiguous member of a different live team named by a legacy card. */
 export function conflictingTaskOwner(task: Assignment, sessions: readonly AssignmentSession[]): AssignmentSession | null {
   const reference = task.ownerId ?? ownerReference(task.owner);
