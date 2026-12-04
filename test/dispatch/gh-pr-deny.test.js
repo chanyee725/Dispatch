@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { Hub } from "../../server/dispatch/hub.js";
 import { ghPrDenied } from "../../server/dispatch/hub-runners.js";
 import { Store } from "../../server/dispatch/dispatch-store.js";
@@ -30,15 +31,18 @@ async function claudeArgs(role) {
   return i < 0 ? [] : call.args.slice(i + 1).filter((a, k, all) => !all.slice(0, k + 1).some((x) => x.startsWith("--")));
 }
 
+const mergePrScript = fileURLToPath(new URL("../../server/dispatch/merge-pr.js", import.meta.url));
+const mergeDenied = ["Bash(gh pr merge:*)", `Bash(${process.execPath} ${mergePrScript}:*)`];
+
 test("ghPrDenied: PR create is the PR role's, merge is the merge role's", () => {
-  assert.deepEqual(ghPrDenied("impl"), ["Bash(gh pr create:*)", "Bash(gh pr merge:*)"]);
-  assert.deepEqual(ghPrDenied("lead"), ["Bash(gh pr create:*)", "Bash(gh pr merge:*)"]);
-  assert.deepEqual(ghPrDenied("pr"), ["Bash(gh pr merge:*)"]);
+  assert.deepEqual(ghPrDenied("impl"), ["Bash(gh pr create:*)", ...mergeDenied]);
+  assert.deepEqual(ghPrDenied("lead"), ["Bash(gh pr create:*)", ...mergeDenied]);
+  assert.deepEqual(ghPrDenied("pr"), mergeDenied);
   assert.deepEqual(ghPrDenied("merge"), ["Bash(gh pr create:*)"]);
 });
 
 test("Claude sessions get the deny rules of their role on the command line", async () => {
-  assert.deepEqual(await claudeArgs("impl"), ["Bash(gh pr create:*)", "Bash(gh pr merge:*)"]);
-  assert.deepEqual(await claudeArgs("pr"), ["Bash(gh pr merge:*)"]);
+  assert.deepEqual(await claudeArgs("impl"), ["Bash(gh pr create:*)", ...mergeDenied]);
+  assert.deepEqual(await claudeArgs("pr"), mergeDenied);
   assert.deepEqual(await claudeArgs("merge"), ["Bash(gh pr create:*)"]);
 });
