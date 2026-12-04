@@ -303,6 +303,41 @@ test('project identity reports all open sessions on the local server', async () 
   }
 });
 
+test('project identity counts each session waiting for a person once', async () => {
+  const { root, ws } = scratchRepo();
+  const { deps } = fakeDeps(root);
+  const { app, base, stop } = await start(ws, deps);
+  try {
+    const { hub, store } = app.ctx.modules.dispatch;
+    Object.assign(store.data.sessions, {
+      lead: { id: 'lead', name: 'lead', canSpawn: true, status: 'running' },
+      solo: { id: 'solo', status: 'running' },
+      permission: { id: 'permission', parent: 'lead', status: 'waiting' },
+      teammate: { id: 'teammate', parent: 'lead', status: 'running' },
+      pending: { id: 'pending', status: 'error' },
+      resting: { id: 'resting', status: 'idle' },
+    });
+    hub.rt('lead').lastText = '질문 1/2: 계속할까요?';
+    hub.rt('solo').lastText = '어떤 옵션을 사용할까요?';
+    hub.rt('teammate').lastText = '@lead: 계속할까요?';
+    for (const id of ['lead', 'solo', 'teammate']) hub.touch(hub.get(id), { status: 'idle' });
+    const project = async () => (await (await fetch(`${base}/api/projects`)).json()).projects[0];
+    assert.equal((await project()).waitingCount, 3);
+
+    hub.rt('permission').perms.set('one', {});
+    hub.rt('permission').perms.set('two', {});
+    hub.rt('pending').perms.set('one', {});
+    assert.equal((await project()).waitingCount, 4);
+
+    for (const id of ['permission', 'pending']) hub.rt(id).perms.clear();
+    for (const id of ['lead', 'solo', 'permission']) hub.touch(hub.get(id), { status: 'running' });
+    assert.equal((await project()).waitingCount, 0);
+  } finally {
+    await stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a failing dispatch call answers { error } and leaves drawing routes working', async () => {
   const { root, ws } = scratchRepo();
   const { deps } = fakeDeps(root);

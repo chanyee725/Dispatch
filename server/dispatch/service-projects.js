@@ -26,6 +26,8 @@ const MAX_RESPONSE_BYTES = 64 * 1024;
 const BATCH_SIZE = 8;
 let activeLookup;
 
+const projectCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+
 async function readMetadata(path, limit, signal) {
   let file;
   try {
@@ -148,14 +150,14 @@ async function scanServices(root, port, candidates, peers, signal, sourcePort) {
         const [project] = reported;
         if (reported.length === 1 && project.port === peerPort && project.name === name &&
             expandHome(project.path) === dir && pidAlive(service.pid)) {
-          const count = project.sessionCount;
-          const sessionCount = Number.isSafeInteger(count) && count >= 0 ? count : null;
           const identity = project.identity;
           const compatible = project.pid === service.pid && identity?.version === version &&
             identity.protocol === CONNECTION_PROTOCOL && isInstanceId(identity.instanceId);
           if (sourcePort && !compatible) continue;
           peers[i + offset] = {
-            name: project.name, port: peerPort, current: false, sessionCount,
+            name: project.name, port: peerPort, current: false,
+            sessionCount: projectCount(project.sessionCount),
+            waitingCount: projectCount(project.waitingCount),
             ...(compatible && { identity: { version, protocol: CONNECTION_PROTOCOL, instanceId: identity.instanceId } }),
           };
           return;
@@ -169,7 +171,7 @@ async function scanServices(root, port, candidates, peers, signal, sourcePort) {
  * Only skill-registered servers, with peer identities confirmed against their project roots.
  * `workspaces` may be a loader; its wait counts toward the same deadline as the scan.
  */
-export async function listServiceProjects({ root, port, sessionCount, workspaces, deployments = DEPLOYMENTS, connectionIdentity, sourcePort }) {
+export async function listServiceProjects({ root, port, sessionCount, waitingCount = null, workspaces, deployments = DEPLOYMENTS, connectionIdentity, sourcePort }) {
   const controller = new AbortController();
   let timer;
   const deadline = new Promise((resolve) => {
@@ -189,7 +191,7 @@ export async function listServiceProjects({ root, port, sessionCount, workspaces
     clearTimeout(timer);
     return [];
   }
-  const local = current ? [{ ...current, sessionCount }] : [];
+  const local = current ? [{ ...current, sessionCount, waitingCount }] : [];
   const entries = await Promise.race([load, deadline]);
   // A slow settings read must not start a scan after the deadline.
   if (controller.signal.aborted) return local;
