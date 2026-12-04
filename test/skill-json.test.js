@@ -103,7 +103,11 @@ for (const script of scripts) {
     assert.ok(Buffer.byteLength(JSON.stringify({ tasks })) > 300 * 1024);
     await withScript(script, { tasks }, (result) => {
       assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.stderr, '');
+      if (script === team || script.name === 'relay') {
+        assert.match(result.stderr, /^Dispatch: http:\/\/127\.0\.0\.1:\d+\n$/);
+      } else {
+        assert.equal(result.stderr, '');
+      }
       assert.match(result.stdout, script.output);
     });
   });

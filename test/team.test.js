@@ -2,6 +2,7 @@
 // start.sh against a stub HTTP server that records POST /api/sessions bodies; no real server or CLI runs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stubServer, pluginTree, runScript, MAX_CHILDREN } from './helpers/dispatch-team.mjs';
 
@@ -18,6 +19,27 @@ async function runTeam(preset, env, { task = 'Issue #1', ...state } = {}) {
 }
 
 const roles = (posts) => posts.flatMap((p) => p.items.map((i) => i.role));
+
+test('team.sh writes only session TSV to stdout when Node warns during teammate creation', async () => {
+  const stub = await stubServer();
+  const tree = pluginTree();
+  try {
+    const warning = join(tree.dir, 'warning.cjs');
+    writeFileSync(warning, 'if (process.argv[1]?.startsWith("Create teammates")) process.emitWarning("stub teammate warning");\n');
+    writeFileSync(join(tree.dir, 'plugin/scripts/start.sh'), '#!/bin/sh\necho "stub server URL"\n');
+    const r = await runScript(join(tree.scripts, 'team.sh'), [tree.dir, 'small', 'Issue #165'], {
+      DISPATCH_PORT: String(stub.port), NODE_OPTIONS: `--require ${warning}`,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, stub.sessions.map((s) => `${s.name}\t${s.model}\t${s.branch}\n`).join(''));
+    assert.match(r.stderr, /^stub server URL$/m);
+    assert.match(r.stderr, /Warning: stub teammate warning/);
+    assert.match(r.stderr, /^Dispatch: http:/m);
+  } finally {
+    stub.close();
+    tree.cleanup();
+  }
+});
 
 test('team.sh small preset: lead, then impl, review, a tester, the PR and merge roles as its children; role defaults pick the models', async () => {
   const r = await runTeam('small', { DISPATCH_TEAM_ROLE_MODELS: '' });
@@ -144,7 +166,7 @@ test('team.sh refuses a preset bigger than the project\'s maxChildren before any
 test('team.sh removes its lead when the teammates are refused, so a rerun is not blocked by a lone lead (#1034)', async () => {
   const r = await runTeam('small', {}, { failTeam: 'Gemini 한도에 닿았어요' });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /^Create teammates \(POST \/api\/sessions\): server rejected the request \(HTTP 400\)\. The team was not created, so its lead was removed\.\n$/);
+  assert.equal(r.stderr, 'Create teammates (POST /api/sessions): server rejected the request (HTTP 400).\nThe team was not created, so its lead was removed.\n');
   assert.doesNotMatch(r.stderr, /Gemini 한도에 닿았어요/);
   assert.equal(r.posts.length, 2);
   assert.deepEqual(r.sessions, [], 'the lead made first is gone');

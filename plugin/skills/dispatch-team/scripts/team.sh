@@ -55,7 +55,7 @@ case "${DISPATCH_TEAM_MODE:-}" in
 esac
 
 # Server: reuse when it already serves this project; start.sh prints why it can't otherwise.
-DISPATCH_PORT="$port" "$start_sh" "$project"
+DISPATCH_PORT="$port" "$start_sh" "$project" >&2
 
 declare +x state tasks lead_body team_body
 state="$(skill_curl 'GET /api/state' -f "$url/api/state")"
@@ -145,18 +145,16 @@ lead_body="$(mk "$lead_items" "Your team is being created right now as your chil
 lead_line="$(printf '%s' "$lead_body" | skill_create_sessions 'Create lead (POST /api/sessions)' "$url" with-id)"
 lead_id="${lead_line##*$'\t'}"
 if ! team_lines="$(
-  {
-    team_body="$(mk "$team_items" "Your lead is the 관리자 session. Wait for its assignment before starting work: answer this first message only with a one-line ready note. Final work reports go to the lead. Use message_lead for questions to the lead, and this session's Dispatch web question card for questions to the user." "$lead_id")" || exit "$?"
-    printf '%s' "$team_body" | skill_create_sessions 'Create teammates (POST /api/sessions)' "$url" with-id
-  } 2>&1
+  team_body="$(mk "$team_items" "Your lead is the 관리자 session. Wait for its assignment before starting work: answer this first message only with a one-line ready note. Final work reports go to the lead. Use message_lead for questions to the lead, and this session's Dispatch web question card for questions to the user." "$lead_id")" || exit "$?"
+  printf '%s' "$team_body" | skill_create_sessions 'Create teammates (POST /api/sessions)' "$url" with-id
 )"; then
   # No lone lead: it would hold the issue, and a rerun would only print its name (#1034).
   if curl -sf -X POST "$url/api/sessions/$lead_id/remove" "${H[@]}" -d '{}' >/dev/null; then
-    printf '%s The team was not created, so its lead was removed.\n' "$team_lines" >&2
+    echo 'The team was not created, so its lead was removed.' >&2
   else
-    printf '%s Could not remove the lead %s (curl exit %s).\n' "$team_lines" "${lead_line%%$'\t'*}" "$?" >&2
+    printf 'Could not remove the lead %s (curl exit %s).\n' "${lead_line%%$'\t'*}" "$?" >&2
   fi
   exit 1
 fi
 printf '%s\n%s\n' "$lead_line" "$team_lines" | cut -f1-3
-echo "Dispatch: $url"
+echo "Dispatch: $url" >&2
