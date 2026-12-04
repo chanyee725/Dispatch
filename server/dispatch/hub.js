@@ -38,6 +38,8 @@ function sameTaskCandidate(tasks, task, snapshot) {
 }
 
 const workingStatus = status => status === "starting" || status === "running";
+const MAX_REPORT_BOARD_CARDS = 5;
+const MAX_REPORT_BOARD_TEXT = 4_000;
 
 export class Hub extends EventEmitter {
   constructor({ root, store, models, roles, port, limits, workspaceDir = null, spawnCli: spawner = spawnCli }) {
@@ -713,14 +715,37 @@ export class Hub extends EventEmitter {
   }
 
   /**
-   * Rides on every report the lead gets anyway (no extra turn): its open tasks with ids and time
-   * left, so the lead moves stage/owner/eta in the same turn and closes the right task by id.
-   * Without it leads let etas go stale ("17분 남음" on merged work) and closed renamed copies.
+   * A report batch carries a few related open cards with ids and time left, plus a count
+   * of the other open cards owned by this lead.
    */
-  boardNote(lead) {
+  boardNote(lead, reports) {
     const now = Date.now();
     const open = this.tasks.filter(t => t.lead === lead && t.stage !== "done");
     if (!open.length) return "";
+    let related = open;
+    if (reports) {
+      const senders = new Set(reports.map(item => item.sender));
+      const team = [this.get(lead), ...[...senders].map(id => this.get(id))].filter(Boolean);
+      const issues = new Set(team.map(s => issueNumber(s.issue)).filter(Boolean));
+      const branches = new Set(team.map(s => s.branch).filter(Boolean));
+      const reviewed = new Set(reports.map(item => item.review?.taskId).filter(Boolean));
+      const sessions = this.sessions;
+      const priority = t => {
+        if (reviewed.has(t.id)) return 3;
+        if (branches.has(t.commit) || senders.has(resolveTaskOwner(t, sessions)?.id)) return 2;
+        return Number(issues.has(taskIssue(t)));
+      };
+      related = open.map(task => ({ task, priority: priority(task) }))
+        .filter(card => card.priority)
+        .sort((a, b) => b.priority - a.priority || b.task.updatedAt - a.task.updatedAt)
+        .map(card => card.task);
+      // A legacy team can have one open card without issue, branch or assignee metadata.
+      const [only] = open;
+      if (open.length === 1 && !issues.size && !branches.size && !only.owner && !only.ownerId && !only.commit && !taskIssue(only)) related = open;
+    }
+    const heading = "\n\n[작업 보드]";
+    const summary = `열린 작업 ${open.length}장`;
+    if (!related.length) return `${heading} ${summary}`;
     const guess = t => (t.etaEstimated ? "(예상)" : "");
     const left = t => {
       if (!taskUsesEta(t)) return "예상 없음";
@@ -729,8 +754,17 @@ export class Hub extends EventEmitter {
       return t.etaAt < now ? `${Math.round((now - t.etaAt) / 60000)}분 지연${guess(t)}` : `${Math.round((t.etaAt - now) / 60000)}분 남음${guess(t)}`;
     };
     const failed = t => (t.mergeCheck?.ok === false ? `, 닫기 보류: ${t.mergeCheck.reason}` : "");
-    const lines = open.map(t => `- ${t.title} (id ${t.id}, ${t.stage}, ${t.owner || "담당 없음"}, ${left(t)}${failed(t)})`);
-    return `\n\n[작업 보드] 이 보고로 바뀐 것을 같은 턴에 set_task(id)로 갱신한다(stage·owner·eta_minutes). 병합한 일은 이 id와 commit(브랜치나 커밋)으로 done, 그만둔 일은 commit 없이 done. 새 제목으로 다시 만들지 않는다:\n${lines.join("\n")}`;
+    let note = `${heading} 이 보고로 바뀐 카드의 stage·owner·eta_minutes를 같은 턴에 set_task(id)로 갱신한다. 병합한 일은 기존 id와 commit으로 done, 그만둔 일은 기존 id와 commit 없이 done으로 갱신한다.`;
+    const omitted = count => `\n외 ${count}장 (${summary})`;
+    let shown = 0;
+    for (const t of related.slice(0, MAX_REPORT_BOARD_CARDS)) {
+      const line = `\n- ${t.title} (id ${t.id}, ${t.stage}, ${t.owner || "담당 없음"}, ${left(t)}${failed(t)})`;
+      if (note.length + line.length + omitted(open.length).length > MAX_REPORT_BOARD_TEXT) continue;
+      note += line;
+      shown++;
+    }
+    if (!shown) return `${heading} ${summary}`;
+    return shown < open.length ? note + omitted(open.length - shown) : note;
   }
 
   /** A random name no listed session uses yet; once all are taken, the name gets the session number. */

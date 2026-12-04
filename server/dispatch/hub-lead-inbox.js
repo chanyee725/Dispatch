@@ -3,7 +3,11 @@ import { clip, sameCommitSha, uniqueCommitSha } from "./hub-util.js";
 import { redact } from "./redact.js";
 
 const MAX_BATCH_TEXT = 32_000;
-const MAX_BOARD_TEXT = 4_000;
+const IDLE_REPORT_WINDOW_MS = 500;
+
+function waitsForIdleBatch(item, sender) {
+  return item.source === "report" && !item.review && !item.resolvedReview && !item.tellsLong && sender?.role !== "review";
+}
 
 function leadMessageId(id = randomUUID()) {
   if (typeof id !== "string" || !/^[\w.-]{1,128}$/.test(id)) {
@@ -103,13 +107,14 @@ export class HubLeadInbox {
     // Interruption handoffs and lifecycle notices carry instructions of their own.
     const notice = !board || text.startsWith(`[${sender.name}(${sender.roleName}) 중단`);
     const source = receipt ? "teammate" : question ? "question" : notice ? "notice" : "report";
-    this.rt(sender.id).pendingReports.push({
+    const item = {
       sender: sender.id, source, text: redact(text), board, tellsLong, receipt, review, order: ++this.leadReportSeq,
-    });
+    };
+    this.rt(sender.id).pendingReports.push(item);
     const lead = sender.parent && this.get(sender.parent);
     if (!lead || lead.status === "done") return;
     this.emit("session", this.publicSession(lead));
-    this.drainLeadInbox(lead);
+    this.drainLeadInbox(lead, { idleReport: waitsForIdleBatch(item, sender) ? item : undefined });
   }
 
   /** @this {import("./hub-util.js").HubThis} */
@@ -176,7 +181,7 @@ export class HubLeadInbox {
   }
 
   /** @this {import("./hub-util.js").HubThis} */
-  collectLeadBatch(lead, answer, own) {
+  collectLeadBatch(lead, answer, own, idleReportTimer) {
     if (answer) {
       if (answer.dispatching) return;
       return { entries: [{ item: answer, queue: own }], text: answer.text, images: answer.images };
@@ -207,25 +212,27 @@ export class HubLeadInbox {
       || a.item.order - b.item.order);
 
     const entries = [], parts = [];
-    let length = 0, board;
+    let length = 0, board = "";
+    let boardReports = [];
     let images;
     for (const { item, entries: group } of groups) {
+      // The latest report controls eligibility. Its delivery also consumes older reports in the group.
+      if (idleReportTimer && item.idleReportTimer === idleReportTimer && waitsForIdleBatch(item, this.get(item.sender))) continue;
       if (group.some(({ item }) => item.dispatching)) break;
       // Keep image requests in their own turn so the text stays paired with its images
       // and the per-request attachment limit still applies.
       if (parts.length && item.images?.length) break;
       const part = item.resolvedReview ?? item.text;
       const nextLength = length + (parts.length ? 2 : 0) + part.length;
-      let nextBoard = board;
-      if (nextBoard === undefined && item.board && !item.resolvedReview) {
-        const note = this.boardNote(lead.id);
-        nextBoard = note.length > MAX_BOARD_TEXT ? clip(note, MAX_BOARD_TEXT - 1) : note;
-      }
+      const carriesBoard = item.board && !item.resolvedReview;
+      const nextBoardReports = carriesBoard ? [...boardReports, item] : boardReports;
+      const nextBoard = carriesBoard ? this.boardNote(lead.id, nextBoardReports) : board;
       // A single oversized input keeps its existing delivery contract. Never add another
       // entry to it, and leave whole overflow entries queued for the next available turn.
-      if (parts.length && nextLength + (nextBoard?.length ?? 0) > MAX_BATCH_TEXT) break;
+      if (parts.length && nextLength + nextBoard.length > MAX_BATCH_TEXT) break;
       length = nextLength;
       board = nextBoard;
+      boardReports = nextBoardReports;
       parts.push(part);
       for (const entry of group) entries.push(entry);
       if (item.images?.length) {
@@ -234,11 +241,11 @@ export class HubLeadInbox {
       }
     }
     if (!entries.length) return;
-    return { entries, text: parts.join("\n\n") + (board ?? ""), images };
+    return { entries, text: parts.join("\n\n") + board, images };
   }
 
   /** @this {import("./hub-util.js").HubThis} */
-  drainLeadInbox(lead, { resume = false } = {}) {
+  drainLeadInbox(lead, { resume = false, idleReport } = {}) {
     let r = this.live.get(lead.id);
     resume ||= r?.leadInboxResume;
     if (this.stopping || this.get(lead.id) !== lead || lead._killed ||
@@ -250,7 +257,27 @@ export class HubLeadInbox {
     // Resuming a held inbox cannot use a report or instruction as the user's answer.
     if (lead.asksUser && !answer) return;
     if (this.pausedFor(lead) || this.holdTeam?.(lead.id) || this.runBlock(lead)) return;
-    const batch = this.collectLeadBatch(lead, answer, own);
+    if (!answer && idleReport) {
+      const queued = this.leadInboxSize(lead);
+      const full = queued >= this.team().maxLeadInbox;
+      if (full && r?.idleReportTimer) {
+        // Give a full inbox its turn immediately so the window doesn't extend backpressure.
+        clearTimeout(r.idleReportTimer);
+        r.idleReportTimer = null;
+      } else if (!full && queued === 1 && !r?.idleReportTimer && this.sessions.some(s =>
+        s.parent === lead.id && s.id !== idleReport.sender && (s.status === "running" || s.status === "starting"))) {
+        const runtime = r ??= this.rt(lead.id);
+        // The first idle report starts one fixed window. Busy and held inboxes drain as before.
+        runtime.idleReportTimer = setTimeout(() => {
+          runtime.idleReportTimer = null;
+          this.drainLeadInbox(lead);
+        }, IDLE_REPORT_WINDOW_MS);
+        runtime.idleReportTimer.unref();
+      }
+      // Only reports received while the idle inbox can drain join this window.
+      if (r?.idleReportTimer) idleReport.idleReportTimer = r.idleReportTimer;
+    }
+    const batch = this.collectLeadBatch(lead, answer, own, r?.idleReportTimer);
     if (!batch) return;
     // The replacement's handoff runs first. Keep the item in the queue that moves to the successor.
     if (this.replaceDue(lead) && this.replaceSession(lead)) return;

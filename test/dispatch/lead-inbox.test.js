@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { PassThrough, Readable } from "node:stream";
 import { diskView } from "../../server/dispatch/dispatch-store.js";
@@ -7,6 +11,7 @@ import { Hub } from "../../server/dispatch/hub.js";
 import { onJsonLines } from "../../server/dispatch/hub-util.js";
 import { adapt, routeTable } from "../../server/dispatch/routes.js";
 import { patchTeam } from "../../server/dispatch/settings.js";
+import { fakeCliBin, fakeSpawner, until } from "../fixtures/fake-cli/index.mjs";
 
 function fixture({ provider = "claude", limit = 4 } = {}) {
   const store = { data: { seq: 0, sessions: {}, tasks: {}, settings: { guard: { enabled: false }, team: { maxLeadInbox: limit, rotateLead: 0 } } }, save() {} };
@@ -122,9 +127,256 @@ test("a newer automatic report preserves a question addressed to the parent lead
   hub.cancelAutoRemove(a.id);
 });
 
+for (const state of ["busy", "idle", "waiting for a web answer"]) {
+  test(`five fake CLI completions deliver reports to a lead that starts ${state}`, async t => {
+    const root = mkdtempSync(join(tmpdir(), "dispatch-report-burst-"));
+    const git = (...args) => execFileSync("git", ["-C", root, ...args]);
+    git("init", "-qb", "develop");
+    git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
+    const gate = join(root, "finish-first-turn");
+    const workersGate = join(root, "finish-worker-turns");
+    const waiting = state === "waiting for a web answer";
+    const question = "질문 1/1: 어디에서 확인할까요?\n1. 격리 환경\n2. 개발 환경";
+    const bin = fakeCliBin({ scenarios: {
+      claude: [
+        { type: "assistant", message: { content: [{ type: "text", text: waiting ? question : "Working." }] } },
+        ...(!waiting ? [{ $waitFor: gate }] : []),
+        { type: "result", subtype: "success" },
+      ],
+      agy: [{ $waitFor: workersGate }, { event: "result", result: { status: "OK", response: "Worker finished." } }],
+    } });
+    const models = [
+      { id: "claude-haiku-5-5", provider: "claude", contextWindow: 200_000 },
+      { id: "gemini-4-hydrogen-low", provider: "gemini", contextWindow: 200_000 },
+    ];
+    const store = { data: { sessions: {}, tasks: {}, settings: { guard: { enabled: false }, team: { rotateLead: 0 } } }, save() {}, addDaily() {} };
+    const hub = new Hub({ root, store, models, roles: [], port: 0, limits: Object.assign(new EventEmitter(), { claude: {} }), spawnCli: fakeSpawner(bin) });
+    t.after(() => {
+      hub.stopAll();
+      bin.cleanup();
+      rmSync(root, { recursive: true, force: true });
+    });
+    const add = (id, parent = null) => (store.data.sessions[id] = {
+      id, name: id, parent, cwd: root, roleName: parent ? "팀원" : "관리자", canSpawn: !parent, perm: "auto",
+      provider: models[parent ? 1 : 0].provider, model: models[parent ? 1 : 0].id,
+      status: "idle", turns: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    });
+    const lead = add("lead");
+    const reports = () => hub.transcript(lead.id).filter(e => e.kind === "user" && e.text.includes("보고]"));
+    if (state !== "idle") hub.send(lead.id, "Start the first turn");
+    if (waiting) await until(() => hub.publicSession(lead).state === "waiting");
+
+    const workers = Array.from({ length: 5 }, (_, i) => add(`worker-${i + 1}`, lead.id));
+    for (const worker of workers) hub.send(worker.id, "Finish the assigned check");
+    await until(() => bin.calls().filter(call => call.bin === "agy" && call.cwd === root).length === 5);
+    writeFileSync(workersGate, "");
+    await until(() => workers.every(worker => worker.turns === 1 && !hub.rt(worker.id).proc));
+    if (state !== "idle") {
+      assert.equal(reports().length, 0);
+      assert.equal(hub.leadInboxSize(lead), 5);
+    }
+    if (waiting) hub.messageSession(lead.id, "격리 환경", { messageId: "fixture-answer" });
+    else writeFileSync(gate, "");
+
+    const totalTurns = waiting ? 3 : state === "idle" ? 1 : 2;
+    await until(() => lead.status === "idle" && lead.turns > 0 && !hub.leadInboxSize(lead));
+    const sizes = reports().map(({ text }) => (text.match(/Worker finished\./g) ?? []).length);
+    t.diagnostic(`report turns: ${sizes.length}, reports per turn: ${sizes.join("+")}, total completed lead turns: ${lead.turns}`);
+    assert.equal(sizes.length, 1);
+    assert.deepEqual(sizes, [5]);
+    assert.equal(lead.turns, totalTurns);
+    assert.deepEqual(reports().flatMap(({ text }) => [...text.matchAll(/\[worker-(\d)\(팀원\) 보고\]/g)].map(match => Number(match[1]))).sort(), [1, 2, 3, 4, 5]);
+    if (waiting) {
+      const inputs = hub.transcript(lead.id).filter(e => e.kind === "user");
+      assert.deepEqual(inputs.slice(0, 2).map(e => e.text), ["Start the first turn", "격리 환경"]);
+      assert.equal(inputs[2], reports()[0]);
+    }
+  });
+}
+
+for (const scope of ["mixed", "all related", "unmatched"]) {
+  test(`a report batch sends a bounded board note with 121 cards (${scope})`, async t => {
+    const { hub, store, lead, a, b, add, report, work, done } = fixture();
+    hub.boardNote = Hub.prototype.boardNote;
+    t.after(() => { for (const sender of [a, b]) hub.cancelAutoRemove(sender.id); });
+    lead.issue = 158;
+    b.branch = "fix/current-candidate";
+    const other = add("other-lead");
+    for (let i = 0; i < 118; i++) {
+      const cardLead = scope === "mixed" && i % 2 === 0 ? other : lead;
+      const issue = scope === "all related" ? 158 : 300 + i;
+      await hub.setTask(cardLead.id, { title: `#${issue} Background card ${i}`, stage: "impl" });
+    }
+    const current = await hub.setTask(lead.id, {
+      title: scope === "all related" ? "#158 Current work" : "Current work",
+      stage: "impl", owner: scope === "unmatched" ? undefined : a.name, eta_minutes: 12,
+    });
+    const candidate = await hub.setTask(lead.id, {
+      title: scope === "all related" ? "#158 Current candidate" : "Current candidate",
+      stage: "review", commit: scope === "unmatched" ? "fix/unrelated" : b.branch,
+    });
+    const issueCard = await hub.setTask(lead.id, { title: scope === "unmatched" ? "#600 Issue card" : "#158 Issue card" });
+    // Direct matches outrank recently edited cards with only a matching issue.
+    current.updatedAt = candidate.updatedAt = 1;
+    assert.equal(Object.keys(store.data.tasks).length, 121);
+
+    report(a, "Implementation checked.");
+    report(b, "Candidate checked.");
+    done();
+    assert.equal(work.length, 1);
+    const [body, note] = work[0].split("\n\n[작업 보드]");
+    assert.match(body, /Implementation checked\.[\s\S]*Candidate checked\./);
+    assert.ok(note && note.length <= 4_000);
+    const rows = note.split("\n").filter(line => line.startsWith("- "));
+    if (scope === "unmatched") {
+      assert.equal(rows.length, 0);
+      assert.match(note, /열린 작업 121장/);
+    } else {
+      assert.match(note, new RegExp(`id ${current.id}, impl, a, 12분 남음`));
+      assert.match(note, new RegExp(`id ${candidate.id}, review`));
+      const expectedRows = scope === "all related" ? 5 : 3;
+      assert.equal(rows.length, expectedRows);
+      assert.match(note, new RegExp(`외 ${hub.openTasks(lead.id).length - expectedRows}장`));
+      if (scope === "mixed") {
+        assert.match(note, new RegExp(`id ${issueCard.id}, plan`));
+        assert.doesNotMatch(note, /Background card/);
+      }
+    }
+  });
+}
+
+for (const kind of ["operator", "session question", "review", "explicit teammate message"]) {
+  test(`an idle report window delivers a ${kind} immediately`, t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { hub, lead, a, b, report, done, work, inboxCount } = fixture();
+    lead.status = "idle";
+    b.status = "running";
+    report(a, "Ordinary report");
+    assert.deepEqual(work, []);
+    assert.equal(inboxCount(), 1);
+    if (kind === "operator") hub.messageSession(lead.id, "Priority input");
+    if (kind === "session question") hub.queueSessionQuestion(b, lead, "Priority input?");
+    if (kind === "review") {
+      b.role = "review";
+      report(b, "Priority input");
+    }
+    if (kind === "explicit teammate message") assert.equal(hub.messageLead(b.id, "Priority input").delivered, true);
+    assert.equal(work.length, 1);
+    assert.match(work[0], /Priority input/);
+    assert.doesNotMatch(work[0], /Ordinary report/);
+    done();
+    t.mock.timers.tick(499);
+    assert.equal(work.length, 1);
+    t.mock.timers.tick(1);
+    assert.equal(work.length, 2);
+    assert.match(work[1], /Ordinary report/);
+    assert.equal(inboxCount(), 0);
+  });
+}
+
+test("a report received during a turn joins the next instruction inside an idle report window", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { hub, lead, a, b, report, done, work, inboxCount } = fixture();
+  lead.status = "idle";
+  b.status = "running";
+  report(a, "Idle report");
+  assert.deepEqual(work, []);
+
+  hub.messageSession(lead.id, "First instruction");
+  assert.deepEqual(work, ["First instruction"]);
+  assert.equal(lead.status, "running");
+  b.status = "idle";
+  report(b, "Busy report");
+  hub.messageSession(lead.id, "Second instruction");
+  assert.equal(inboxCount(), 3);
+
+  t.mock.timers.tick(499);
+  assert.deepEqual(work, ["First instruction"]);
+  done();
+  assert.deepEqual(work, ["First instruction", "Second instruction\n\n[b(팀원) 보고]\nBusy report"]);
+  assert.equal(inboxCount(), 1);
+  done();
+  assert.equal(work.length, 2);
+  t.mock.timers.tick(1);
+  assert.equal(work[2], "[a(팀원) 보고]\nIdle report");
+  assert.equal(inboxCount(), 0);
+});
+
+test("a delivered busy report supersedes the same teammate's idle report", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { hub, lead, a, b, report, done, work, inboxCount } = fixture();
+  lead.status = "idle";
+  b.status = "running";
+  report(a, "Idle report");
+  assert.deepEqual(work, []);
+
+  hub.messageSession(lead.id, "First instruction");
+  report(a, "First busy report");
+  report(a, "Latest busy report");
+  hub.messageSession(lead.id, "Second instruction");
+  t.mock.timers.tick(499);
+  done();
+  assert.deepEqual(work, ["First instruction", "Second instruction\n\n[a(팀원) 보고]\nLatest busy report"]);
+  done();
+
+  t.mock.timers.tick(1);
+  assert.equal(work.length, 2);
+  assert.equal(inboxCount(), 0);
+});
+
+test("superseded idle reports stay queued through batch overflow and failed delivery", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { hub, lead, a, b, report, done, work, proc, inboxCount } = fixture();
+  lead.status = "idle";
+  b.status = "running";
+  report(a, "Idle report");
+  hub.messageSession(lead.id, "First instruction");
+  report(a, "Latest busy report");
+  const fullInstruction = "Full instruction".padEnd(32_000, "x");
+  hub.messageSession(lead.id, fullInstruction);
+
+  done();
+  assert.deepEqual(work, ["First instruction", fullInstruction]);
+  assert.equal(inboxCount(), 2);
+
+  const write = proc.stdin.write;
+  proc.stdin.write = (_line, callback) => callback(new Error("broken pipe"));
+  done();
+  assert.equal(work.length, 2);
+  assert.equal(inboxCount(), 2);
+
+  proc.stdin.write = write;
+  hub.messageSession(lead.id, "Retry instruction");
+  assert.equal(work[2], "Retry instruction\n\n[a(팀원) 보고]\nLatest busy report");
+  assert.equal(inboxCount(), 0);
+  done();
+  t.mock.timers.tick(500);
+  assert.equal(work.length, 3);
+});
+
+test("an idle report window keeps its first deadline and releases a full inbox immediately", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const limit of [2, 3]) {
+    const { lead, a, b, add, report, work, inboxCount } = fixture({ limit });
+    lead.status = "idle";
+    b.status = add("still-working", lead.id).status = "running";
+    report(a, "First report");
+    t.mock.timers.tick(499);
+    assert.deepEqual(work, []);
+    b.status = "idle";
+    report(b, "Second report");
+    assert.equal(work.length, limit === 2 ? 1 : 0);
+    t.mock.timers.tick(1);
+    assert.equal(work.length, 1);
+    assert.match(work[0], /First report[\s\S]*Second report/);
+    assert.equal(inboxCount(), 0);
+  }
+});
+
 test("batch bounds aggregate text and leaves whole overflow entries queued", () => {
   const { hub, lead, a, work, done, inboxCount } = fixture({ limit: 20 });
-  hub.boardNote = () => "\n\n[작업 보드] " + "b".repeat(40_000);
+  const board = "\n\n[작업 보드] ".padEnd(4_000, "b");
+  hub.boardNote = () => board;
   for (let i = 0; i < 3; i++) {
     hub.messageSession(lead.id, ("instruction-" + i + "-").padEnd(12_000, "x"), { messageId: "instruction-" + i });
   }
@@ -138,7 +390,7 @@ test("batch bounds aggregate text and leaves whole overflow entries queued", () 
   done();
   assert.match(work[1], /^instruction-2-[x]+\n\n\[a\(팀원\) 보고\]\nreport body\n\n\[작업 보드\]/);
   assert.ok(work[1].length <= 32_000);
-  assert.match(work[1], /…$/);
+  assert.ok(work[1].endsWith(board));
   assert.equal(inboxCount(), 0);
 });
 
