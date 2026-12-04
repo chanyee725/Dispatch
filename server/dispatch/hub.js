@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import { spawnCli } from "./cli.js";
-import { conflictingTaskOwner, resolveTaskLead, resolveTaskOwner, taskSessionByReference } from "../../shared/dispatch/task-assignment.ts";
+import { conflictingTaskOwner, resolveTaskLead, resolveTaskOwner, survivingTaskOwner, taskSessionByReference } from "../../shared/dispatch/task-assignment.ts";
 import { redact } from "./redact.js";
 import { permissionResponse } from "./permission-response.js";
 import { branchStatus, dropWorktree, integrationBranch, prepareWorkdir, verifyMerged } from "./git.js";
@@ -424,7 +424,7 @@ export class Hub extends EventEmitter {
   }
 
   publicTask(task, sessions = this.sessions) {
-    const owner = resolveTaskOwner(task, sessions);
+    const owner = resolveTaskOwner(task, sessions) ?? survivingTaskOwner(task, sessions);
     if (owner && task.owner === owner.name && task.ownerId === owner.id) return task;
     if (!owner && !task.owner && !task.ownerId && task.stuck?.reason !== "stage-mismatch") return task;
     // Keep the recorded lead available to explicit handoff, while withholding a conflicting board label.

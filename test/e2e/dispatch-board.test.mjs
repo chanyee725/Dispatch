@@ -262,7 +262,7 @@ test('작업 보드 shows tasks by stage and follows live changes', options, (t)
     await board.locator('[data-stage="done"]').locator('[data-task="완료한 프로젝트 작업"]').waitFor();
     await card('같은 프로젝트 작업').waitFor();
     assert.deepEqual(await retained.locator('[data-bar]').evaluateAll((els) => els.map((el) => el.getAttribute('data-bar'))), spans);
-    assert.deepEqual((await call('GET', '/api/tasks')).tasks.find((item) => item.id === task.id), { ...current, owner: null, ownerId: null });
+    assert.deepEqual((await call('GET', '/api/tasks')).tasks.find((item) => item.id === task.id), current);
     await page.keyboard.press('Escape');
     await board.waitFor({ state: 'detached' });
 
@@ -598,5 +598,66 @@ test('#155 task assignments render names, roles and ended sessions without UUIDs
       const rendered = await detail.innerText();
       assert.ok(!rendered.includes(owner.id) && !rendered.includes(lead.id));
       if (SHOTS) await detail.screenshot({ path: join(SHOTS, `task-owner-detail-${theme}.png`) });
+    }
+  }));
+
+test('#156 task activation opens the live owner chat or the live lead chat', options, (t) =>
+  withBoard(t, async context => {
+    const { at, page } = context;
+    page.setDefaultTimeout(5000);
+    const { BASE, lead, owner, named, byId, missing, ended } = await assignmentFixture(context);
+    const dashboard = page.locator('[data-card="tasks"]');
+    const panelFor = session => page.locator(`dialog[data-agent-live="${session.id}"]`);
+    const chatIsOpen = async (session, theme) => {
+      const panel = panelFor(session);
+      await panel.getByRole('tab', { name: '대화', selected: true }).waitFor({ timeout: 3000 });
+      await panel.locator('[data-session-tab="chat"]').waitFor({ timeout: 3000 });
+      if (SHOTS) await panel.screenshot({ path: join(SHOTS, `task-chat-${session.role}-${theme}.png`) });
+      await panel.getByRole('button', { name: '닫기', exact: true }).click();
+    };
+    await page.goto(`${BASE}/#board`);
+    const showBoard = dashboard.getByRole('button', { name: '전체 보기' });
+    const board = page.locator('[data-board]');
+    const row = task => dashboard.locator(`[data-row="${task.id}"]`);
+    const card = task => board.locator(`[data-task-id="${task.id}"]`);
+    const opener = (root, task) => root.getByRole('button', { name: `${task.title} 대화 열기` });
+    for (const theme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.reload();
+      at(`#156 ${theme} compact list keyboard opens the owner chat`);
+      await opener(row(byId), byId).press('Enter', { timeout: 3000 });
+      await chatIsOpen(owner, theme);
+      await opener(row(byId), byId).and(page.locator(':focus')).waitFor();
+
+      at(`#156 ${theme} compact list pointer resolves a stored name`);
+      await row(named).locator('[data-eta]').click();
+      await chatIsOpen(owner, theme);
+
+      at(`#156 ${theme} card actions stay independent`);
+      await showBoard.click();
+      await card(missing).getByRole('button', { name: '보류', exact: true }).click();
+      const detail = page.getByRole('dialog', { name: '작업 보류' });
+      await detail.waitFor();
+      assert.equal(await page.locator('dialog[data-agent-live]').count(), 0);
+      await detail.getByRole('button', { name: '취소' }).click();
+      await detail.waitFor({ state: 'hidden' });
+
+      at(`#156 ${theme} board pointer opens the lead chat when the owner is gone`);
+      await card(missing).locator('[data-eta]').click();
+      await chatIsOpen(lead, theme);
+      await showBoard.and(page.locator(':focus')).waitFor();
+
+      at(`#156 ${theme} board keyboard opens the owner chat`);
+      await showBoard.click();
+      await opener(card(byId), byId).press('Space', { timeout: 3000 });
+      await chatIsOpen(owner, theme);
+      await board.waitFor({ state: 'hidden' });
+
+      at(`#156 ${theme} ended tasks show an explanation`);
+      await row(ended).getByText('연결된 세션이 종료됐어요.', { exact: true }).waitFor();
+      assert.equal(await row(ended).getByRole('button', { name: /대화 열기/ }).count(), 0);
+      await showBoard.click();
+      await card(ended).getByText('연결된 세션이 종료됐어요.', { exact: true }).waitFor();
+      assert.equal(await card(ended).getByRole('button', { name: /대화 열기/ }).count(), 0);
     }
   }));

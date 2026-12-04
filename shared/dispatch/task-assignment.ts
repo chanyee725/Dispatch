@@ -61,6 +61,17 @@ export function taskSessionByReference<T extends Pick<AssignmentSession, 'id' | 
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+/** A surviving teammate may still be opened from a retained card. */
+export function survivingTaskOwner(task: Assignment, sessions: readonly AssignmentSession[]): AssignmentSession | null {
+  if (!task.lead || task.folder === undefined) return null;
+  const lead = sessions.find(session => session.id === task.lead);
+  if (lead && (isLive(lead) || lead.folder !== task.folder)) return null;
+  const teammates = sessions.filter(session => session.parent === task.lead && session.folder === task.folder && isLive(session));
+  return (task.ownerId === undefined
+    ? taskSessionByReference(task.owner, teammates)
+    : teammates.find(session => session.id === task.ownerId)) ?? null;
+}
+
 /** The unambiguous member of a different live team named by a legacy card. */
 export function conflictingTaskOwner(task: Assignment, sessions: readonly AssignmentSession[]): AssignmentSession | null {
   const reference = task.ownerId ?? ownerReference(task.owner);

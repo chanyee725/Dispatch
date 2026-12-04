@@ -151,6 +151,16 @@ test('task assignment stays within live sessions on this server, project and tea
     assert.equal((await local.read(id)).owner, null);
   });
 
+  await t.test('a retained task exposes its surviving owner for chat after the lead is removed', async () => {
+    const retiredLead = await local.session('lead');
+    const survivor = await local.session('impl', retiredLead.id);
+    const task = await local.write({ title: 'retained owner', lead: retiredLead.id, owner: survivor.id });
+    await local.remove(retiredLead.id);
+    assert.equal(local.hub.ownerSession(local.hub.store.data.tasks[task.id]), null);
+    assert.equal((await local.read(task.id)).ownerId, survivor.id);
+    assert.equal((await local.state()).tasks.find(card => card.id === task.id).owner, survivor.name);
+  });
+
   await t.test('a different server cannot supply a lead or an owner', async () => {
     assert.ok(!(await local.state()).sessions.some(session => session.id === foreignWorker.id));
     assert.ok((await remote.state()).sessions.some(session => session.id === foreignWorker.id));
