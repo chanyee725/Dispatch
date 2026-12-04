@@ -182,3 +182,20 @@ test('관리자와 팀 saves the inbox limit and rejects out-of-range input', ()
   const invalid = sectionSave(saved, form, 'team');
   assert.equal(invalid.kind === 'invalid' && invalid.first, 'maxLeadInbox');
 });
+
+test('allowed push branch names save only from the team section and reset to the PR default', () => {
+  const form = teamForm(saved);
+  assert.equal(form.pushBranchesText, '');
+  form.pushBranchesText = ' develop\n\nrelease/stable\ndevelop\n';
+  assert.equal(sectionDirty(saved, form, 'team'), true);
+  assert.equal(sectionDirty(saved, form, 'folders'), false);
+  assert.deepEqual(sectionSave(saved, form, 'folders'), { kind: 'unchanged' });
+  const result = sectionSave(saved, form, 'team');
+  assert.equal(result.kind, 'save');
+  if (result.kind !== 'save') return;
+  assert.deepEqual(result.patch, { allowedPushBranches: ['develop', 'release/stable'] });
+  assert.equal(resyncTeamForm(saved, result.next, teamForm(saved)).pushBranchesText, 'develop\nrelease/stable');
+  const reset = resetSection(teamForm(result.next), 'team');
+  const cleared = sectionSave(result.next, reset, 'team');
+  assert.deepEqual(cleared.kind === 'save' && cleared.patch, { allowedPushBranches: [] });
+});

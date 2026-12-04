@@ -31,7 +31,7 @@ import { PERMS, ROLES } from "./roles.js";
 import { adapt, routeTable } from "./routes.js";
 import { CWD_ERROR, refreshSessionCwds } from "./session-cwd.js";
 import { patchProfiles, profileGrid, readStored, resolveProfile } from "./mode-profiles.js";
-import { effectiveRoles, GUARD_DEFAULTS, patchGuard, patchTeamSettings, teamSettings } from "./settings.js";
+import { checkAllowedPushBranches, effectiveRoles, GUARD_DEFAULTS, patchGuard, patchTeamSettings, teamSettings } from "./settings.js";
 import { DISPATCH_SETTINGS_KEYS, selectKeys } from "./settings-migration.js";
 import { UserDefaults } from "../user-defaults.js";
 
@@ -224,18 +224,29 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
     return next;
   }
 
-  async function updateSettings({ team, guard, alerts }) {
+  let settingsWrites = Promise.resolve();
+  function updateSettings(patch) {
+    const write = settingsWrites.then(() => saveSettings(patch));
+    settingsWrites = write.catch(() => {});
+    return write;
+  }
+
+  async function saveSettings({ team, guard, alerts }) {
+    const { allowedPushBranches, ...sharedTeam } = team ?? {};
+    const branches = allowedPushBranches === undefined ? undefined : await checkAllowedPushBranches(root, allowedPushBranches);
     const apply = current => {
       const next = { ...alerts };
       if (guard) next.guard = patchGuard(current.guard ?? {}, guard);
-      if (team) next.team = patchTeamSettings(current.team ?? {}, team, { roles: ROLES, models });
+      if (Object.keys(sharedTeam).length) next.team = patchTeamSettings(current.team ?? {}, sharedTeam, { roles: ROLES, models });
       return next;
     };
-    if (globalSettings) await globalSettings.update(apply);
-    else {
+    if (globalSettings) {
+      if (guard || Object.keys(sharedTeam).length || Object.keys(alerts).length) await globalSettings.update(apply);
+    } else {
       Object.assign(store.data.settings, apply(store.data.settings));
       store.save();
     }
+    if (branches !== undefined) await store.flush({ allowedPushBranches: branches });
     return publishSettings({ baseline: !team && !guard && Object.keys(alerts).length > 0, force: true });
   }
 

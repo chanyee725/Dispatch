@@ -207,6 +207,14 @@ export async function integrationBranch(root, base = "develop") {
   return [base, "main", "master"].find(b => branches.includes(b)) ?? (await currentBranch(root)) ?? "HEAD";
 }
 
+export async function isBranchName(root, name) {
+  if (typeof name !== "string" || !name || name.startsWith("refs/") || name.startsWith("-") || name === "HEAD" || name === "@") return false;
+  try {
+    await git(root, "check-ref-format", `refs/heads/${name}`);
+    return true;
+  } catch { return false; }
+}
+
 export function isCommitSha(candidate) {
   return /^[0-9a-f]{7,40}$/i.test(candidate ?? "");
 }

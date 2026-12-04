@@ -652,3 +652,38 @@ test('work notification settings default off and persist independent partial upd
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('allowed push branches default to PR, stay per project and survive a reload', async () => {
+  const a = scratchRepo();
+  const b = scratchRepo();
+  const shared = {
+    values: { team: { maxChildren: 3 } },
+    currentSync() { return this.values; },
+    async update(apply) { Object.assign(this.values, apply(this.values)); },
+  };
+  const launch = ({ root, ws }) => start(ws, { ...fakeDeps(root).deps, globalSettings: shared });
+  let first = await launch(a);
+  const second = await launch(b);
+  const read = async ({ base }) => (await (await fetch(`${base}/api/state`)).json()).settings.team;
+  const save = ({ base }, team) => fetch(`${base}/api/settings`, { method: 'POST', headers: W, body: JSON.stringify({ team }) });
+  try {
+    assert.deepEqual((await read(first)).allowedPushBranches, []);
+    assert.equal((await save(first, { allowedPushBranches: ['feat/*'], maxChildren: 4 })).status, 400);
+    assert.equal((await read(first)).maxChildren, 3);
+    const response = await save(first, { allowedPushBranches: ['develop', 'release/stable'], maxChildren: 5 });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).team.allowedPushBranches, ['develop', 'release/stable']);
+    assert.deepEqual((await read(second)).allowedPushBranches, []);
+    assert.equal((await read(second)).maxChildren, 5);
+    assert.equal(shared.values.team.allowedPushBranches, undefined);
+    await first.stop();
+    first = null;
+    first = await launch(a);
+    assert.deepEqual((await read(first)).allowedPushBranches, ['develop', 'release/stable']);
+    assert.equal((await save(first, { allowedPushBranches: [] })).status, 200);
+    assert.deepEqual((await read(first)).allowedPushBranches, []);
+  } finally {
+    await Promise.all([first?.stop(), second.stop()]);
+    for (const { root } of [a, b]) rmSync(root, { recursive: true, force: true });
+  }
+});
