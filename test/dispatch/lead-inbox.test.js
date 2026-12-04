@@ -302,6 +302,58 @@ test("a report received during a turn joins the next instruction inside an idle 
   assert.equal(inboxCount(), 0);
 });
 
+test("a delivered busy report supersedes the same teammate's idle report", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { hub, lead, a, b, report, done, work, inboxCount } = fixture();
+  lead.status = "idle";
+  b.status = "running";
+  report(a, "Idle report");
+  assert.deepEqual(work, []);
+
+  hub.messageSession(lead.id, "First instruction");
+  report(a, "First busy report");
+  report(a, "Latest busy report");
+  hub.messageSession(lead.id, "Second instruction");
+  t.mock.timers.tick(499);
+  done();
+  assert.deepEqual(work, ["First instruction", "Second instruction\n\n[a(팀원) 보고]\nLatest busy report"]);
+  done();
+
+  t.mock.timers.tick(1);
+  assert.equal(work.length, 2);
+  assert.equal(inboxCount(), 0);
+});
+
+test("superseded idle reports stay queued through batch overflow and failed delivery", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { hub, lead, a, b, report, done, work, proc, inboxCount } = fixture();
+  lead.status = "idle";
+  b.status = "running";
+  report(a, "Idle report");
+  hub.messageSession(lead.id, "First instruction");
+  report(a, "Latest busy report");
+  const fullInstruction = "Full instruction".padEnd(32_000, "x");
+  hub.messageSession(lead.id, fullInstruction);
+
+  done();
+  assert.deepEqual(work, ["First instruction", fullInstruction]);
+  assert.equal(inboxCount(), 2);
+
+  const write = proc.stdin.write;
+  proc.stdin.write = (_line, callback) => callback(new Error("broken pipe"));
+  done();
+  assert.equal(work.length, 2);
+  assert.equal(inboxCount(), 2);
+
+  proc.stdin.write = write;
+  hub.messageSession(lead.id, "Retry instruction");
+  assert.equal(work[2], "Retry instruction\n\n[a(팀원) 보고]\nLatest busy report");
+  assert.equal(inboxCount(), 0);
+  done();
+  t.mock.timers.tick(500);
+  assert.equal(work.length, 3);
+});
+
 test("an idle report window keeps its first deadline and releases a full inbox immediately", t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const limit of [2, 3]) {

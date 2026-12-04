@@ -191,7 +191,6 @@ export class HubLeadInbox {
     const reports = new Map();
     for (const queue of this.leadInboxQueues(lead)) {
       for (const item of queue) {
-        if (idleReportTimer && item.idleReportTimer === idleReportTimer && waitsForIdleBatch(item, this.get(item.sender))) continue;
         const entry = { item, queue };
         // Keep scoped findings, their resolutions, and length warnings even if a later
         // progress report arrived from the same teammate.
@@ -217,6 +216,8 @@ export class HubLeadInbox {
     let boardReports = [];
     let images;
     for (const { item, entries: group } of groups) {
+      // The latest report controls eligibility. Its delivery also consumes older reports in the group.
+      if (idleReportTimer && item.idleReportTimer === idleReportTimer && waitsForIdleBatch(item, this.get(item.sender))) continue;
       if (group.some(({ item }) => item.dispatching)) break;
       // Keep image requests in their own turn so the text stays paired with its images
       // and the per-request attachment limit still applies.
