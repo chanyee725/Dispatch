@@ -1,3 +1,5 @@
+import type { BoardSnapshot } from '../dispatch/types.ts';
+
 type ConnectionIdentity = { version: string; protocol: number; instanceId: string };
 
 export type ServiceProject = {
@@ -51,8 +53,8 @@ export function serviceAddress(shellOrigin: string, project: ServiceProject): st
 }
 
 type Remote = { origin: string; target: ConnectionIdentity; source: ConnectionIdentity };
-type Verify = (remote: Remote, signal: AbortSignal) => Promise<boolean>;
-export type Selection = { kind: 'selected'; remote: Remote | null };
+type Verify = (remote: Remote, signal: AbortSignal) => Promise<BoardSnapshot | null>;
+export type Selection = { kind: 'selected'; remote: Remote; snapshot: BoardSnapshot } | { kind: 'selected'; remote: null; snapshot?: never };
 type Pick = Selection | { kind: 'ignored' } | { kind: 'incompatible' | 'unavailable'; href: string };
 
 const sameVersion = (a: ConnectionIdentity, b: ConnectionIdentity) => a.version === b.version && a.protocol === b.protocol;
@@ -81,9 +83,9 @@ export function createProjectPicker(shellOrigin: string, registered: () => reado
       const remote = { origin: new URL(href).origin, target, source };
       const request = pending = new AbortController();
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5_000)]);
-      let verified = false;
+      let snapshot: BoardSnapshot | null = null;
       try {
-        verified = await verify(remote, signal) && !signal.aborted;
+        snapshot = await verify(remote, signal);
       } catch {
         // A failed CORS request can mean an unavailable server or a replaced registration.
       }
@@ -93,8 +95,8 @@ export function createProjectPicker(shellOrigin: string, registered: () => reado
       const destination = fresh.find(p => !p.current && p.port === port && p.name === project.name);
       if (!destination) return { kind: 'ignored' };
       const document = fresh.find(p => p.current && p.port === shellPort);
-      return verified && sameIdentity(destination.identity, target) && sameIdentity(document?.identity, source)
-        ? { kind: 'selected', remote }
+      return snapshot && !signal.aborted && sameIdentity(destination.identity, target) && sameIdentity(document?.identity, source)
+        ? { kind: 'selected', remote, snapshot }
         : { kind: 'unavailable', href };
     },
   };
@@ -143,9 +145,13 @@ function fetchRemote(request: typeof fetch, remote: Remote, path: string, init?:
 /** The board state GET passes the same origin and instance gates as remote actions and SSE. */
 export const verifyProject: Verify = async (remote, signal) => {
   const response = await fetchRemote(fetchRequest, remote, '/api/state', { signal });
-  if (!response.ok) return false;
-  const snapshot: { sessions?: unknown } | null = await response.json();
-  return Array.isArray(snapshot?.sessions);
+  if (!response.ok) return null;
+  const snapshot: BoardSnapshot | null = await response.json();
+  return Array.isArray(snapshot?.sessions) && Array.isArray(snapshot.tasks) &&
+    Array.isArray(snapshot.tickets) && Array.isArray(snapshot.roles) &&
+    Array.isArray(snapshot.perms) && Array.isArray(snapshot.models) &&
+    typeof snapshot.project?.name === 'string' && snapshot.providers && snapshot.limits && snapshot.settings?.guard
+    ? snapshot : null;
 };
 
 export type ProjectScope = {

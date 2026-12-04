@@ -37,7 +37,7 @@ import { SessionTimelineSplit } from './SessionTimelineSplit';
 import { TimelineCard } from './TimelineCard';
 import { TaskBoardCard } from './TaskBoard';
 import { UsagePage } from './UsagePage';
-import { api, connect, useDispatch } from './store';
+import { api, useDispatch } from './store';
 import { usePrTracking, useStatusLine } from './usePrTracking';
 import type { Session } from './types';
 import { useProjectScope } from '../root/ProjectScope';
@@ -64,14 +64,13 @@ export default function SessionBoard(p: BoardProps) {
   const ready = useDispatch((s) => s.ready);
   const online = useDispatch((s) => s.online);
   const unavailable = useDispatch((s) => s.unavailable);
-  const offStatus = useDispatchStatus();
+  const offStatus = useDispatchStatus(unavailable);
   const [projects, listState] = p.projectList;
   const scope: Scope = p.folder;
   const known = useMemo(() => knownFolders(projects.map((x) => x.path), scope, listState === 'ready'), [projects, scope, listState]);
   const names = useMemo(() => new Map(projects.map((x) => [x.path, x.name])), [projects]);
   const pending = scopePending(scope, listState);
   const ctx = useMemo(() => ({ scope, known, names, pending }), [scope, known, names, pending]);
-  useEffect(() => connect(), []);
 
   // The one place a session opens (design §4): its live progress view (#728). The sheet (chat, stop) is reached from there.
   const openSession = (id: string, from?: HTMLElement | null) => openAgentLive(id, { trigger: from ?? undefined, from: 'board' });

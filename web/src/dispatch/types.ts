@@ -42,12 +42,15 @@ export interface ParkedTicket {
 
 export type Ticket = UsageTicket | ParkedTicket;
 
-export interface DispatchState extends Snapshot {
+export interface BoardSnapshot extends Snapshot {
   tasks: BoardTask[];
   tickets: Ticket[];
+}
+
+export interface DispatchState extends BoardSnapshot {
   /** The first snapshot arrived. */
   ready: boolean;
-  /** The event stream is connected. */
+  /** The peer was just verified or the event stream is connected. */
   online: boolean;
   /** Set when the server has no Dispatch module (workspace outside a git project). */
   unavailable: boolean;
