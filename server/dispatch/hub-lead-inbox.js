@@ -114,7 +114,7 @@ export class HubLeadInbox {
     const lead = sender.parent && this.get(sender.parent);
     if (!lead || lead.status === "done") return;
     this.emit("session", this.publicSession(lead));
-    this.drainLeadInbox(lead, { reportSender: waitsForIdleBatch(item, sender) ? sender.id : undefined });
+    this.drainLeadInbox(lead, { idleReport: waitsForIdleBatch(item, sender) ? item : undefined });
   }
 
   /** @this {import("./hub-util.js").HubThis} */
@@ -181,7 +181,7 @@ export class HubLeadInbox {
   }
 
   /** @this {import("./hub-util.js").HubThis} */
-  collectLeadBatch(lead, answer, own, deferIdleReports) {
+  collectLeadBatch(lead, answer, own, idleReportTimer) {
     if (answer) {
       if (answer.dispatching) return;
       return { entries: [{ item: answer, queue: own }], text: answer.text, images: answer.images };
@@ -191,7 +191,7 @@ export class HubLeadInbox {
     const reports = new Map();
     for (const queue of this.leadInboxQueues(lead)) {
       for (const item of queue) {
-        if (deferIdleReports && waitsForIdleBatch(item, this.get(item.sender))) continue;
+        if (idleReportTimer && item.idleReportTimer === idleReportTimer && waitsForIdleBatch(item, this.get(item.sender))) continue;
         const entry = { item, queue };
         // Keep scoped findings, their resolutions, and length warnings even if a later
         // progress report arrived from the same teammate.
@@ -244,7 +244,7 @@ export class HubLeadInbox {
   }
 
   /** @this {import("./hub-util.js").HubThis} */
-  drainLeadInbox(lead, { resume = false, reportSender } = {}) {
+  drainLeadInbox(lead, { resume = false, idleReport } = {}) {
     let r = this.live.get(lead.id);
     resume ||= r?.leadInboxResume;
     if (this.stopping || this.get(lead.id) !== lead || lead._killed ||
@@ -256,7 +256,7 @@ export class HubLeadInbox {
     // Resuming a held inbox cannot use a report or instruction as the user's answer.
     if (lead.asksUser && !answer) return;
     if (this.pausedFor(lead) || this.holdTeam?.(lead.id) || this.runBlock(lead)) return;
-    if (!answer && reportSender) {
+    if (!answer && idleReport) {
       const queued = this.leadInboxSize(lead);
       const full = queued >= this.team().maxLeadInbox;
       if (full && r?.idleReportTimer) {
@@ -264,18 +264,19 @@ export class HubLeadInbox {
         clearTimeout(r.idleReportTimer);
         r.idleReportTimer = null;
       } else if (!full && queued === 1 && !r?.idleReportTimer && this.sessions.some(s =>
-        s.parent === lead.id && s.id !== reportSender && (s.status === "running" || s.status === "starting"))) {
-        const runtime = this.rt(lead.id);
+        s.parent === lead.id && s.id !== idleReport.sender && (s.status === "running" || s.status === "starting"))) {
+        const runtime = r ??= this.rt(lead.id);
         // The first idle report starts one fixed window. Busy and held inboxes drain as before.
         runtime.idleReportTimer = setTimeout(() => {
           runtime.idleReportTimer = null;
           this.drainLeadInbox(lead);
         }, IDLE_REPORT_WINDOW_MS);
         runtime.idleReportTimer.unref();
-        return;
       }
+      // Only reports received while the idle inbox can drain join this window.
+      if (r?.idleReportTimer) idleReport.idleReportTimer = r.idleReportTimer;
     }
-    const batch = this.collectLeadBatch(lead, answer, own, !!r?.idleReportTimer);
+    const batch = this.collectLeadBatch(lead, answer, own, r?.idleReportTimer);
     if (!batch) return;
     // The replacement's handoff runs first. Keep the item in the queue that moves to the successor.
     if (this.replaceDue(lead) && this.replaceSession(lead)) return;

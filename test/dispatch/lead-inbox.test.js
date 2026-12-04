@@ -274,6 +274,34 @@ for (const kind of ["operator", "session question", "review", "explicit teammate
   });
 }
 
+test("a report received during a turn joins the next instruction inside an idle report window", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { hub, lead, a, b, report, done, work, inboxCount } = fixture();
+  lead.status = "idle";
+  b.status = "running";
+  report(a, "Idle report");
+  assert.deepEqual(work, []);
+
+  hub.messageSession(lead.id, "First instruction");
+  assert.deepEqual(work, ["First instruction"]);
+  assert.equal(lead.status, "running");
+  b.status = "idle";
+  report(b, "Busy report");
+  hub.messageSession(lead.id, "Second instruction");
+  assert.equal(inboxCount(), 3);
+
+  t.mock.timers.tick(499);
+  assert.deepEqual(work, ["First instruction"]);
+  done();
+  assert.deepEqual(work, ["First instruction", "Second instruction\n\n[b(팀원) 보고]\nBusy report"]);
+  assert.equal(inboxCount(), 1);
+  done();
+  assert.equal(work.length, 2);
+  t.mock.timers.tick(1);
+  assert.equal(work[2], "[a(팀원) 보고]\nIdle report");
+  assert.equal(inboxCount(), 0);
+});
+
 test("an idle report window keeps its first deadline and releases a full inbox immediately", t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const limit of [2, 3]) {
