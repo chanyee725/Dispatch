@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { which } from "../../server/dispatch/cli.js";
 
 const script = fileURLToPath(new URL("../../server/dispatch/merge-checkout.js", import.meta.url));
 
@@ -32,8 +33,8 @@ function setup(t) {
   git("commit", "-qm", "next");
   const tip = head();
   git("switch", "-q", "develop");
-  const sync = (checkout = root) => {
-    const run = spawnSync(process.execPath, [script, checkout, tip], { encoding: "utf8" });
+  const sync = (checkout = root, env = process.env) => {
+    const run = spawnSync(process.execPath, [script, checkout, tip], { encoding: "utf8", env });
     assert.equal(run.stderr, "");
     const result = JSON.parse(run.stdout);
     assert.equal(run.status, result.ok ? 0 : 1);
@@ -91,6 +92,61 @@ test("a Git fast-forward failure leaves the ignored file and the current commit 
   assert.equal(head(), base);
   assert.equal(read("artifact"), "local ignored artifact\n");
   assert.equal(read("tracked"), "base\n");
+});
+
+// Schedule the other checkout at a specific Git command without changing the helper.
+function interceptGit(file, command, before, expectedStatus) {
+  const bin = file(".git/test-bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "git"), `#!${process.execPath}
+const { spawnSync } = require("node:child_process");
+const { writeFileSync } = require("node:fs");
+const git = ${JSON.stringify(which("git"))};
+const args = process.argv.slice(2);
+const intercepted = args.includes(${JSON.stringify(command)});
+function switchBranch() {
+  const env = { ...process.env };
+  for (const key of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete env[key];
+  const attempt = spawnSync(git, ["switch", "-q", "other"], { env });
+  writeFileSync(${JSON.stringify(file(".git/switch-exit"))}, String(attempt.status));
+  writeFileSync(${JSON.stringify(file(".git/switch-stderr"))}, attempt.stderr);
+  if (attempt.status !== ${expectedStatus}) process.exit(1);
+}
+if (intercepted && ${before}) switchBranch();
+const result = spawnSync(git, args, { stdio: "inherit" });
+if (intercepted && !${before} && result.status === 0) switchBranch();
+process.exit(result.status ?? 1);
+`, { mode: 0o755 });
+  return { ...process.env, PATH: [bin, process.env.PATH].join(path.delimiter) };
+}
+
+test("the merger preserves the other branch and checkout after a switch during ancestry verification", t => {
+  const { git, head, base, read, sync, file } = setup(t);
+  git("branch", "other", base);
+  const env = interceptGit(file, "merge-base", false, 0);
+
+  assert.equal(sync(undefined, env).ok, false);
+  assert.equal(read(".git/switch-exit"), "0");
+  assert.equal(git("branch", "--show-current"), "other");
+  assert.equal(head(), base);
+  assert.equal(git("rev-parse", "develop"), base);
+  assert.equal(read("tracked"), "base\n");
+  assert.equal(git("status", "--porcelain"), "");
+});
+
+test("a switch cannot change the index or checkout during the protected fast-forward", t => {
+  const { git, base, tip, read, sync, file } = setup(t);
+  git("branch", "other", base);
+  const env = interceptGit(file, "merge", true, 128);
+
+  assert.deepEqual(sync(undefined, env), { ok: true, commit: tip });
+  assert.equal(read(".git/switch-exit"), "128");
+  assert.match(read(".git/switch-stderr"), /index\.lock/);
+  assert.equal(git("branch", "--show-current"), "develop");
+  assert.equal(git("rev-parse", "develop"), tip);
+  assert.equal(git("rev-parse", "other"), base);
+  assert.equal(read("tracked"), "merged\n");
+  assert.equal(git("status", "--porcelain"), "");
 });
 
 test("the merger refuses a linked worktree", t => {
