@@ -422,7 +422,7 @@ for (const operation of [
   });
 }
 
-test("a blocked merger closes from the reviewed remote SHA without a lead report or local fast-forward", async () => {
+test("a blocked merger closes from the reviewed remote SHA and preserves unmerged and held work", async () => {
   const { dir, head, g } = scratchRepo();
   const remote = tmp("drawing-autoclose-remote-");
   g("clone", "-q", "--bare", dir, remote);
@@ -434,24 +434,34 @@ test("a blocked merger closes from the reviewed remote SHA without a lead report
   g("switch", "-q", "develop");
   writeFileSync(path.join(dir, "a.txt"), "uncommitted edit\n");
   const { hub, store } = await makeHub(dir);
-  const blocked = { stage: "blocked", blockedReason: "기본 체크아웃 갱신에 실패했어요",
-    stages: [{ stage: "merge", at: 0 }, { stage: "blocked", at: 1 }] };
+  const blocked = () => ({ stage: "blocked", blockedReason: "기본 체크아웃 갱신에 실패했어요",
+    stages: [{ stage: "merge", at: 0 }, { stage: "blocked", at: 1 }] });
   store.data.tasks = {
-    merged: task("merged", { ...blocked, commit: candidate }),
-    open: task("open", { ...blocked, commit: g("rev-parse", "feat/903-open") }),
-    impl: task("impl", { ...blocked, commit: head, stages: [{ stage: "impl", at: 0 }, { stage: "blocked", at: 1 }] }),
-    abbreviated: task("abbreviated", { ...blocked, commit: candidate.slice(0, 7) }),
+    merged: task("merged", { ...blocked(), commit: candidate }),
+    open: task("open", { ...blocked(), commit: g("rev-parse", "feat/903-open") }),
+    impl: task("impl", { ...blocked(), commit: head, stages: [{ stage: "impl", at: 0 }, { stage: "blocked", at: 1 }] }),
+    abbreviated: task("abbreviated", { ...blocked(), commit: candidate.slice(0, 7) }),
+    held: task("held", { ...blocked(), commit: candidate, lead: "held-lead" }),
+    parked: task("parked", { ...blocked(), commit: candidate }),
   };
+  hub.holdTeam = lead => lead === "held-lead";
+  const parked = await hub.parkTask("parked", { reason: "사용자가 작업을 보류했어요." });
   assert.deepEqual(await hub.autoCloseTasks(), ["merged"]);
+  assert.equal(store.data.tasks.parked, undefined);
+  assert.equal(store.data.tickets[parked.id].status, "open");
   const card = store.data.tasks.merged;
   assert.equal(card.stage, "done");
   assert.equal(card.mergeCheck.ok, true);
   assert.equal(card.mergeCheck.commit, candidate);
   assert.equal(card.mergeCheck.remoteTip, remoteTip);
   assert.equal(card.blockedReason, undefined);
-  assert.match(card.note, /기본 체크아웃.*서비스 재시작/);
-  assert.match(card.note, /기본 체크아웃 갱신에 실패했어요/);
-  for (const id of ["open", "impl", "abbreviated"]) assert.equal(store.data.tasks[id].stage, "blocked");
+  assert.match(card.note, /^남은 수동 단계 · 기본 체크아웃 갱신.*후속 명령.*서비스 재시작/);
+  assert.match(store.data.tasks.open.autoCheck.reason, /아직 origin\/develop에 없어요/);
+  assert.equal(store.data.tasks.held.autoCheck, undefined);
+  for (const id of ["open", "impl", "abbreviated", "held"]) {
+    assert.equal(store.data.tasks[id].stage, "blocked");
+    assert.equal(store.data.tasks[id].blockedReason, blocked().blockedReason);
+  }
   assert.equal(g("rev-parse", "HEAD"), head);
   assert.equal(readFileSync(path.join(dir, "a.txt"), "utf8"), "uncommitted edit\n");
   const note = "기본 체크아웃에 커밋되지 않은 변경이 있어요.";
@@ -461,12 +471,37 @@ test("a blocked merger closes from the reviewed remote SHA without a lead report
   assert.equal(updated.mergeCheck.remoteTip, remoteTip);
 
   store.data.tasks.manual = task("manual", { commit: candidate });
-  const pending = "기본 체크아웃 갱신과 서비스 재시작 여부 확인이 남았어요.";
+  const pending = "남은 수동 단계 · 기본 체크아웃 갱신, 빌드, 서비스 재시작 필요 여부 확인.";
   const manual = await hub.setTask(null, { id: "manual", stage: "done", commit: candidate, note: pending });
   assert.equal(manual.stage, "done");
   assert.equal(manual.mergeCheck.remoteTip, remoteTip);
   assert.equal(manual.note, pending);
   assert.equal(g("rev-parse", "HEAD"), head);
+});
+
+test("automatic merge closure records an already-current default checkout", async () => {
+  const { dir, g } = scratchRepo();
+  const remote = tmp("drawing-autoclose-remote-");
+  g("clone", "-q", "--bare", dir, remote);
+  g("remote", "add", "origin", remote);
+  const { hub, store } = await makeHub(dir);
+  const commit = g("rev-parse", "feat/905-done");
+  store.data.tasks = { current: task("current", { commit }) };
+
+  assert.deepEqual(await hub.autoCloseTasks(), ["current"]);
+  assert.match(store.data.tasks.current.note, /^남은 수동 단계 · 기본 체크아웃은 이미 최신이에요/);
+});
+
+test("a blocked merger with only local ancestry stays blocked", async () => {
+  const { dir, g } = scratchRepo();
+  const { hub, store } = await makeHub(dir);
+  const commit = g("rev-parse", "feat/905-done");
+  store.data.tasks = { local: task("local", { commit, stage: "blocked",
+    stages: [{ stage: "merge", at: 0 }, { stage: "blocked", at: 1 }] }) };
+
+  assert.deepEqual(await hub.autoCloseTasks(), []);
+  assert.equal(store.data.tasks.local.stage, "blocked");
+  assert.match(store.data.tasks.local.autoCheck.reason, /원격 origin\/develop에서 커밋을 확인하지 못했어요/);
 });
 
 for (const available of [true, false]) {

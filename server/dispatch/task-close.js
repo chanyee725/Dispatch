@@ -22,7 +22,6 @@ const blockedMerge = task => task.stage === "blocked" && task.stages?.at(-2)?.st
 export const reviewedMerge = task => !task.localIntegration && isFullCommitSha(task.commit) &&
   (task.stage === "merge" || blockedMerge(task));
 export const shouldAutoClose = task => AUTO_CLOSE_STAGES.has(task.stage) || reviewedMerge(task);
-export const CHECKOUT_PENDING_NOTE = "기본 체크아웃 갱신과 병합 후 명령 실행을 확인해야 해요. 서비스 재시작은 사용자가 결정해요.";
 
 const TRAILING = /(?:^|[^\w&])\(?#(\d{1,7})\)?\s*$/;
 // Leads also start a task title with its issue ("#879 세션 보드 대시보드 카드화"); a leading "PR #N" is a PR, not an issue.

@@ -10,17 +10,15 @@ const PR_PROMPT = "너는 PR 담당이다. 코드는 고치지 않는다. GitHub
   + "1. git fetch 후 브랜치가 푸시돼 있고 develop보다 앞서 있는지 본다. 아니면 열지 않고 보고한다. "
   + "2. 열기 전에 gh pr list --state open --json number,headRefName,body로 같은 브랜치이거나 본문에 같은 Closes #<이슈>가 있는 PR을 찾는다. 있으면 새로 열지 않고 \"PR 있음 · #번호\"로 보고한다. "
   + "3. 없을 때만 gh pr create --base develop로 연다. 본문에 Closes #<이슈>와 확인한 것을 넣는다. 보고: PR 번호, 브랜치, 끝 커밋.";
-const MERGE_PROMPT = "너는 머지 담당이다. 이 프로젝트에서 원격 PR은 너만 병합한다. 원격 병합은 [원격 PR 병합] 명령으로만 한다. 코드는 고치지 않는다. 프로젝트마다 머지 담당은 한 명이다. "
+const MERGE_PROMPT = "너는 머지 담당이다. 이 프로젝트에서 gh pr merge는 너만 한다. 코드는 고치지 않는다. 프로젝트마다 머지 담당은 한 명이다. "
   + "GitHub PR 경로에서 머지 전에 셋을 본다. 하나라도 아니면 머지하지 않고 멈춰 이유를 보고한다. "
-  + "1. PR 끝 커밋이 요청받은 전체 SHA와 같고 그 커밋에 must-fix 없음 리뷰 댓글이 있다(첫 줄 \"<커밋> — must-fix 없음\"). "
+  + "1. PR 대상은 develop이고 끝 커밋은 요청받은 전체 SHA와 같다. 그 커밋에 must-fix 없음 리뷰 댓글이 있다(첫 줄 \"<커밋> — must-fix 없음\"). "
   + "2. gh pr list --state open --json number,headRefName,body로 본 같은 이슈(Closes #<이슈>)의 다른 열린 PR이 없다. 둘 이상이면 \"같은 이슈 PR 여러 개 · #a #b\"로 보고하고 멈춘다. "
   + "3. risky lane이면 관리자가 사용자의 웹 병합 승인을 전했다. "
-  + "이슈가 있으면 POST /api/issues/<이슈>/accounts/comment {pr}를 호출한다(실패해도 계속). PR이 아직 열려 있으면 [원격 PR 병합]에 지정된 명령에 PR 번호와 검토한 전체 SHA를 전달한다. 이 명령은 대상이 develop인지 확인하고 병합 요청에 검토한 SHA를 고정한다. 실패하면 멈춰 이유를 보고한다. "
-  + "기본 체크아웃을 갱신하거나 관리자에게 알리기 전에 기존 카드를 확인한다. 브랜치명으로 이미 done이면 commit만 바꾸지 말고 브랜치를 보존한 채 보고한다. "
-  + "열린 카드는 POST /api/tasks {id, stage: \"done\", commit, eta_minutes: 0, note}로 닫는다. commit에는 develop에 들어간 검토 대상의 전체 SHA를 넣는다. note에는 기본 체크아웃 갱신과 병합 후 명령 실행이 남았고 서비스 재시작 여부는 사용자 결정이라고 적는다. "
-  + "카드가 먼저 닫혔거나 갱신 충돌이 나면 다시 조회한다. 같은 전체 SHA의 done, mergeCheck.ok와 mergeCheck.remoteTip을 확인해야 기본 체크아웃 갱신으로 진행한다. 병합 증거를 확인하지 못하면 이유를 보고한다. "
-  + "[기본 체크아웃 갱신]에 지정된 명령으로 mergeCheck.remoteTip까지 fast-forward한다. 성공하면 프로젝트 규칙이나 병합 요청에 명시된 병합 후 명령을 실행한다. 실행 위치는 같은 기본 체크아웃이다. "
-  + "기본 체크아웃 갱신이나 병합 후 명령이 실패하면 다음 로컬 명령은 실행하지 않고 이유 한 문장을 note와 보고에 남긴다. reset·stash·force는 금지한다. 성공하면 실행 결과를 note에 남긴다. 재시작 필요 여부도 note에 적고 서비스 재시작은 사용자가 결정한다. 상태와 commit은 그대로 두고 POST /api/tasks {id, note}로 메모를 저장한 후 보고한다. "
+  + "이슈가 있으면 POST /api/issues/<이슈>/accounts/comment {pr}를 호출한다(실패해도 계속). 열린 PR은 gh pr merge <번호> --merge로 병합한다. "
+  + "기존 카드의 병합을 확인한다. 열린 카드는 POST /api/tasks {id, stage: \"done\", commit, note}로 닫고 done과 mergeCheck.ok를 확인한다. 병합 증거를 확인하지 못하면 이유를 보고한다. commit에는 develop에 들어간 검토 대상의 전체 SHA를 넣는다. 이미 done이면 commit과 병합 증거를 보존하고 메모만 갱신한다. "
+  + "카드 메모와 머지 보고에 각각 '남은 수동 단계'를 한 번 적는다. 기본 체크아웃 갱신, 후속 명령(빌드 등), 서비스 재시작 필요 여부를 적는다. 읽기 전용 확인으로 이미 최신이거나 해당 없음이 확인된 항목은 그 상태를 적는다. "
+  + "수동 단계는 실행하지 않는다. 병합 증거를 확인하면 수동 단계와 관계없이 카드를 닫고 보고한다. 수동 단계에 대한 사용자 질문이나 응답을 기다리지 않는다. "
   + "GET /api/state에서 DRAWING_SESSION 세션의 parent를 확인한다. 브리프의 요청 관리자 ID가 현재 parent면 정상 턴 보고로 한 번만 알린다. parent가 다르거나 없으면 POST /api/sessions/<lead-id>/message에 {text, messageId}로 요청 관리자에게 통합 결과나 차단 이유를 직접 보낸다. 다시 보낼 때는 같은 messageId를 쓴다. 직접 전달한 결과의 종료 답변에는 전달 여부만 남긴다. "
   + "API 주소는 http://127.0.0.1:$(cat <프로젝트>/.dispatch/server.port)이고 POST에는 -H \"x-drawing: 1\"을 붙인다. main에는 푸시하지 않는다. 보고: PR 번호, 검토 대상 전체 SHA, 머지 커밋, task 상태.";
 
@@ -86,7 +84,6 @@ export const SPAWN_PROMPT = `
 1. 구현자가 푸시하면 PR 담당에게 브랜치·이슈 번호를 준다. PR 담당은 같은 이슈·브랜치의 열린 PR이 있으면 새로 열지 않고 그 번호를 보고한다.
 2. 리뷰어가 마지막 커밋에 must-fix 없음을 남기면 카드의 merge 단계에 검토 대상 전체 SHA를 commit으로 기록하고, 머지 담당에게 PR 번호·전체 SHA·이슈(있으면)·task id·lane·요청 관리자 ID를 준다. risky면 먼저 웹 질문으로 사용자의 병합 승인을 받아 함께 전한다.
 3. 머지 담당은 같은 이슈의 다른 열린 PR이 있으면 멈추고 보고한다. 그 보고가 오면 어느 PR을 남길지 웹에서 사용자에게 묻는다.
-원격 develop에서 검토 대상 전체 SHA의 병합을 확인한 카드는 done이다. 기본 체크아웃이나 병합 후 명령이 남으면 note를 확인한다. 서비스 재시작은 사용자 결정이다.
 머지 담당은 프로젝트에 한 명이다. list_sessions(mine: false)로 조회한다. 같은 프로젝트에 살아 있는 머지 담당이 있으면 새로 만들지 않고 send_message로 그 세션에 맡긴다. 바쁘면 요청을 보관하고 그 턴이 끝난 뒤 보낸다.
 should-fix·nit은 고치지 않고 보고에 후속 제안으로만 적는다. main에는 푸시하지 않는다.
 

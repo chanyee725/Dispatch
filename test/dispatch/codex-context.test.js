@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,13 +34,13 @@ async function setup(t, old = {}) {
   store.data.sessions = old;
   const processes = [];
   const hub = new Hub({
-    root, store, models: [MODEL], roles: [ROLE, { ...ROLE, id: "merge" }], port: 0,
+    root, store, models: [MODEL], roles: [ROLE], port: 0,
     limits: new SharedLimits(path.join(root, "limits.json")),
-    spawnCli: (bin, args, { cwd }) => {
+    spawnCli: (bin, args) => {
       assert.equal(bin, "codex");
       assert.deepEqual(args.slice(0, 3), ["app-server", "--listen", "stdio://"]);
       const proc = Object.assign(new EventEmitter(), {
-        args, cwd, requests: [], stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+        requests: [], stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
         kill: () => {}, send: msg => proc.stdout.write(JSON.stringify(msg) + "\n"),
       });
       onJsonLines(proc.stdin, request => proc.requests.push(request));
@@ -52,115 +51,6 @@ async function setup(t, old = {}) {
   t.after(() => { hub.stopAll(); rmSync(root, { recursive: true, force: true }); });
   return { hub, store, processes };
 }
-
-function initRepo(root) {
-  const git = (...args) => execFileSync("git", ["-C", root, ...args]);
-  git("init", "-qb", "develop");
-  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "init");
-}
-
-test("Codex starts and resumes only an auto merger with project checkout write roots", async t => {
-  const { hub, processes } = await setup(t);
-  initRepo(hub.root);
-  const roots = [hub.root, path.join(hub.root, ".git")];
-  const config = `sandbox_workspace_write.writable_roots=${JSON.stringify(roots)}`;
-  const [s] = await hub.create({ items: [{ role: "merge", perm: "auto", effort: "low" }], commonPrompt: "test" });
-  for (const [index, method] of ["thread/start", "thread/resume"].entries()) {
-    const proc = processes[index];
-    assert.notEqual(proc.cwd, hub.root);
-    assert.ok(proc.args.includes(config));
-    proc.send({ id: 1, result: {} });
-    const thread = proc.requests[2];
-    assert.equal(thread.method, method);
-    assert.equal(thread.params.sandbox, "workspace-write");
-    assert.equal(thread.params.cwd, proc.cwd);
-    const sandbox = {
-      type: "workspaceWrite", writableRoots: roots, networkAccess: false,
-      excludeTmpdirEnvVar: false, excludeSlashTmp: false,
-    };
-    proc.send({ id: 2, result: { thread: { id: THREAD }, approvalPolicy: "never", sandbox } });
-    const turn = proc.requests[3];
-    assert.equal(turn.method, "turn/start");
-    assert.deepEqual(turn.params.sandboxPolicy, sandbox);
-    assert.equal(turn.params.approvalPolicy, "never");
-    assert.match(turn.params.input[0].text, /merge-checkout\.js/);
-    proc.send({ id: 3, result: { turn: { id: TURN } } });
-    proc.send(finished());
-    proc.emit("close", 0);
-    if (index === 0) hub.send(s.id, "next");
-  }
-
-  hub.setPerm(s.id, "plan");
-  hub.send(s.id, "read only");
-  const plan = processes.at(-1);
-  assert.ok(!plan.args.some(arg => arg.startsWith("sandbox_workspace_write.writable_roots=")));
-  handshake(plan, { resume: true });
-  assert.equal(plan.requests[3].params.sandboxPolicy, undefined);
-
-  await hub.create({ items: [{ role: "impl", perm: "auto" }], commonPrompt: "test" });
-  const impl = processes.at(-1);
-  assert.ok(!impl.args.some(arg => arg.startsWith("sandbox_workspace_write.writable_roots=")));
-  impl.send({ id: 1, result: {} });
-  assert.equal(impl.requests[2].params.sandbox, "workspace-write");
-});
-
-test("Codex can omit the implicit cwd from the writable roots of a merger in the main checkout", async t => {
-  const { hub, processes } = await setup(t);
-  initRepo(hub.root);
-  await hub.create({ items: [{ role: "merge", perm: "auto" }], commonPrompt: "test", worktree: false });
-  const [proc] = processes;
-  assert.equal(proc.cwd, hub.root);
-  proc.send({ id: 1, result: {} });
-  const sandbox = { type: "workspaceWrite", writableRoots: [path.join(hub.root, ".git")] };
-  proc.send({ id: 2, result: { thread: { id: THREAD }, approvalPolicy: "never", sandbox } });
-  assert.equal(proc.requests[3]?.method, "turn/start");
-});
-
-for (const worktree of [false, true]) {
-  test(`a Codex auto implementer cannot use the main checkout when worktree creation is ${worktree ? "unsuccessful" : "disabled"}`, async t => {
-    const { hub, processes } = await setup(t);
-    initRepo(hub.root);
-    if (worktree) {
-      // A conflicting branch makes Git reject the first worktree creation.
-      execFileSync("git", ["-C", hub.root, "branch", "dispatch/impl-1"]);
-    }
-    const [session] = await hub.create({ items: [{ role: "impl", perm: "auto" }], commonPrompt: "test", worktree });
-    assert.equal(hub.get(session.id).cwd, hub.root);
-    assert.equal(hub.get(session.id).worktree, false);
-    assert.equal(processes.length, 0);
-    assert.equal(hub.get(session.id).status, "error");
-    assert.match(hub.get(session.id).error, /별도 worktree/);
-  });
-}
-
-test("a saved Codex plan session in the main checkout cannot start a writable turn", async t => {
-  const { hub, processes } = await setup(t);
-  initRepo(hub.root);
-  const [session] = await hub.create({ items: [{ role: "impl", perm: "plan", effort: "low" }], commonPrompt: "test", worktree: false });
-  const [proc] = processes;
-  handshake(proc);
-  proc.send(finished());
-  proc.emit("close", 0);
-  hub.setPerm(session.id, "auto");
-  hub.send(session.id, "next");
-  assert.equal(processes.length, 1);
-  assert.equal(hub.get(session.id).status, "error");
-  assert.match(hub.get(session.id).error, /별도 worktree/);
-});
-
-test("an auto merger stops before turn/start when Codex reports missing or foreign write roots", async t => {
-  const { hub, processes } = await setup(t);
-  initRepo(hub.root);
-  for (const extra of [[], [hub.root, path.join(hub.root, ".git"), path.dirname(hub.root)]]) {
-    const [s] = await hub.create({ items: [{ role: "merge", perm: "auto" }], commonPrompt: "test" });
-    const proc = processes.at(-1);
-    proc.send({ id: 1, result: {} });
-    proc.send({ id: 2, result: { thread: { id: THREAD }, approvalPolicy: "never",
-      sandbox: { type: "workspaceWrite", writableRoots: [proc.cwd, ...extra] } } });
-    assert.equal(proc.requests.some(req => req.method === "turn/start"), false);
-    assert.equal(hub.get(s.id).status, "error");
-  }
-});
 
 function handshake(proc, { resume = false, turnId = TURN, replay = null } = {}) {
   assert.equal(proc.requests[0].method, "initialize");

@@ -3,7 +3,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ROLES, SPAWN_PROMPT, CHILD_PROMPT } from "../../server/dispatch/roles.js";
-import { mergeReviewedPr } from "../../server/dispatch/merge-pr.js";
 
 const role = id => ROLES.find(r => r.id === id);
 
@@ -33,65 +32,27 @@ test("the pr role checks open PRs for the same issue or branch and reports inste
 
 test("the merge role stops on two open PRs for one issue and checks review and risky approval first", () => {
   const p = role("merge").prompt;
-  assert.match(p, /원격 PR은 너만 병합한다.*\[원격 PR 병합\] 명령으로만 한다/);
+  assert.match(p, /gh pr merge는 너만 한다/);
   assert.match(p, /프로젝트마다 머지 담당은 한 명이다/);
   assert.match(p, /하나라도 아니면 머지하지 않고 멈춰/);
   assert.match(p, /must-fix 없음/);
   assert.match(p, /둘 이상이면 "같은 이슈 PR 여러 개 · #a #b"로 보고하고 멈춘다/);
   assert.match(p, /risky lane이면 관리자가 사용자의 웹 병합 승인을 전했다/);
-  const order = ["gh pr list --state open", "[원격 PR 병합]에 지정된 명령", 'stage: "done"', "mergeCheck.remoteTip", "병합 후 명령을 실행"];
+  assert.match(p, /PR 대상은 develop이고 끝 커밋은 요청받은 전체 SHA와 같다/);
+  const order = ["gh pr list --state open", "gh pr merge <번호> --merge", 'stage: "done"'];
   const at = order.map(s => p.indexOf(s));
   assert.ok(at.every(i => i >= 0), `all steps named: ${at}`);
-  assert.deepEqual([...at].sort((a, b) => a - b), at, "remote proof and board closure come before local work");
+  assert.deepEqual([...at].sort((a, b) => a - b), at, "checks, merge, then the task closes");
   assert.match(p, /commit에는 develop에 들어간 검토 대상의 전체 SHA를 넣는다/);
-  assert.match(p, /실패하면.*한 문장.*note/);
-  assert.match(p, /서비스 재시작은 사용자가 결정/);
+  assert.match(p, /카드 메모와 머지 보고에 각각 '남은 수동 단계'를 한 번/);
+  assert.match(p, /기본 체크아웃 갱신, 후속 명령\(빌드 등\), 서비스 재시작 필요 여부/);
+  assert.match(p, /이미 최신이거나 해당 없음/);
+  assert.match(p, /수동 단계는 실행하지 않는다.*수동 단계와 관계없이 카드를 닫고 보고한다/);
+  assert.match(p, /수동 단계에 대한 사용자 질문이나 응답을 기다리지 않는다/);
+  assert.doesNotMatch(p, /git (fetch|merge)\b|merge-(checkout|pr)\.js/);
   assert.match(p, /요청 관리자 ID가 현재 parent면 정상 턴 보고로 한 번만/);
   assert.match(p, /parent가 다르거나 없으면 POST \/api\/sessions\/<lead-id>\/message/);
   assert.match(p, /x-drawing: 1/);
-});
-
-const REVIEWED = "a".repeat(40);
-const MERGED = "b".repeat(40);
-const PR = "163";
-const REPO = "test-org/test-repo";
-
-function ghMerge({ base = "develop", headAtPut = REVIEWED } = {}) {
-  const calls = [];
-  const run = async (bin, args) => {
-    assert.equal(bin, "gh");
-    calls.push(args);
-    if (args[1] === `repos/{owner}/{repo}/pulls/${PR}`) {
-      return { stdout: JSON.stringify({ base, repo: REPO, head: REVIEWED, state: "open" }) };
-    }
-    assert.deepEqual(args.slice(0, 6), ["api", "--method", "PUT", `repos/${REPO}/pulls/${PR}/merge`, "-f", "merge_method=merge"]);
-    // With no SHA, GitHub would accept whatever is now at the PR head.
-    const sha = args.find(arg => arg.startsWith("sha="))?.slice(4);
-    if (sha && sha !== headAtPut) throw Object.assign(new Error("merge conflict"), { stderr: "gh: Head branch was modified. (HTTP 409)" });
-    return { stdout: JSON.stringify({ merged: true, sha: MERGED }) };
-  };
-  return { calls, run };
-}
-
-test("the remote merge refuses a PR targeting main without sending a PUT", async () => {
-  const { calls, run } = ghMerge({ base: "main" });
-  const result = await mergeReviewedPr(process.cwd(), PR, REVIEWED, run);
-  assert.equal(result.ok, false);
-  assert.match(result.reason, /대상 브랜치가 develop이 아니에요/);
-  assert.equal(calls.length, 1);
-});
-
-test("the remote merge pins the reviewed SHA and rejects a newer head at PUT time", async () => {
-  const { calls, run } = ghMerge({ headAtPut: "c".repeat(40) });
-  const result = await mergeReviewedPr(process.cwd(), PR, REVIEWED, run);
-  assert.deepEqual(result, { ok: false, reason: "PR의 끝 커밋이 병합 요청 전에 바뀌었어요." });
-  assert.deepEqual(calls[1]?.slice(6, 8), ["-f", `sha=${REVIEWED}`]);
-});
-
-test("the remote merge returns the merge commit for the reviewed develop PR", async () => {
-  const { calls, run } = ghMerge();
-  assert.deepEqual(await mergeReviewedPr(process.cwd(), PR, REVIEWED, run), { ok: true, commit: MERGED });
-  assert.equal(calls.length, 2);
 });
 
 test("the lead hands PRs and merges to the two roles and runs neither command itself", () => {
@@ -116,9 +77,9 @@ test("the lead hands PRs and merges to the two roles and runs neither command it
 test("team rules reserve PRs and integration for the dedicated roles and guard duplicate PRs", async () => {
   const { readFileSync } = await import("node:fs");
   const rules = readFileSync(new URL("../../plugin/skills/dispatch-team/reference/rules.md", import.meta.url), "utf8");
+  assert.match(rules, /Leads and implementers do neither/);
   assert.match(rules, /The `pr` role alone opens PRs/);
   assert.match(rules, /The shared `merge` role alone integrates reviewed work/);
-  assert.match(rules, /Leads and implementers do neither/);
   assert.match(rules, /stops if another open PR covers the issue/);
   assert.doesNotMatch(rules, /The main session merges/);
 });
@@ -126,7 +87,6 @@ test("team rules reserve PRs and integration for the dedicated roles and guard d
 test("runner delivers the local-only branch policy to the lead, implementer, reviewer, PR and merge roles", async () => {
   const { HubRunners } = await import("../../server/dispatch/hub-runners.js");
   const prompt = id => HubRunners.prototype.systemPrompt.call({
-    root: "/project",
     team: () => ({ allowedPushBranches: ["release/stable", "develop"], replyStyle: false }),
   }, { role: id, canSpawn: id === "lead", prompt: role(id).prompt });
   assert.match(prompt("lead"), /allowedPushBranches:.*release\/stable/);
@@ -136,6 +96,4 @@ test("runner delivers the local-only branch policy to the lead, implementer, rev
   assert.match(prompt("pr"), /PR을 열지 않는다/);
   assert.match(prompt("merge"), /integrationTarget/);
   assert.match(prompt("merge"), /risky.*웹 병합 승인/);
-  assert.match(prompt("merge"), /merge-pr\.js".*"<pr>","<reviewedSha>"/);
-  assert.doesNotMatch(prompt("impl"), /merge-pr\.js/);
 });

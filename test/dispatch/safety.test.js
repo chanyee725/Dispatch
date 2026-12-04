@@ -166,9 +166,7 @@ const OTHER_MATRIX = {
 test("permission matrix: Codex and agy get their own strict flag per mode, and the looser modes are refused", async () => {
   const bin = fakeCliBin();
   dirs.push(bin.dir);
-  const { root, hub, store } = await makeHub(bin);
-  await runCli("git", ["init", "-qb", "develop"], { cwd: root });
-  await runCli("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "init"], { cwd: root });
+  const { hub, store } = await makeHub(bin);
   for (const [model, row] of Object.entries(OTHER_MATRIX)) {
     for (const perm of ["manual", "acceptEdits", "auto", "plan"]) {
       const before = bin.calls().length;
@@ -177,9 +175,7 @@ test("permission matrix: Codex and agy get their own strict flag per mode, and t
           e => e.status === 400 && e.message.includes(perm), `${model} ${perm}`);
         continue;
       }
-      const worktree = row.bin === "codex" && perm === "auto";
-      const [s] = await hub.create({ items: [{ role: "impl", model, perm, effort: "low" }], commonPrompt: "hi", worktree });
-      assert.equal(s.worktree, worktree);
+      const [s] = await hub.create({ items: [{ role: "impl", model, perm, effort: "low" }], commonPrompt: "hi", worktree: false });
       const call = await until(() => bin.calls().slice(before).find(c => c.bin === row.bin));
       if (row.bin === "codex") {
         assert.deepEqual(call.args.slice(0, 3), ["app-server", "--listen", "stdio://"]);
