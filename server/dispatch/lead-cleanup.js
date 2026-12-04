@@ -1,10 +1,14 @@
-import { isCommitSha, resolveBranchTip, verifyMerged } from "./git.js";
+import { isCommitSha, isFullCommitSha, resolveBranchTip, verifyMerged } from "./git.js";
 import { taskIssue } from "./task-close.js";
 
 function isFinishedCard(card, explicit) {
   if (card.stage !== "done") return false;
   const proof = card.mergeCheck;
   const candidate = card.commit ?? null;
+  if (card.localIntegration) {
+    return isFullCommitSha(candidate) && proof?.ok === true && proof.commit === candidate.toLowerCase() &&
+      !!card.integrationTarget && proof.base === card.integrationTarget;
+  }
   // Only an explicit finish may rely on setTask's skipped check for work without a candidate.
   if (explicit && candidate === null && proof?.ok === null && proof.commit === null && proof.base === null) return true;
   // A done card with a SHA can be checked directly even when its closure had no merge proof.
@@ -38,7 +42,7 @@ export class LeadCleanup {
 
   candidates(id) {
     return this.cards(id).filter(t => t.commit)
-      .map(card => ({ card, ref: card.commit, sha: card.mergeCheck?.commit }));
+      .map(card => ({ card, ref: card.commit, sha: card.mergeCheck?.commit, target: card.integrationTarget }));
   }
 
   /** Refuse unsafe cleanup even when a lead requests finish explicitly. */
@@ -162,10 +166,13 @@ export class LeadCleanup {
 
   async verifyCandidates(candidates) {
     const { root } = this.hub;
-    const checks = await Promise.all(candidates.map(async ({ ref, sha }) => {
+    const checks = await Promise.all(candidates.map(async ({ card, ref, sha, target }) => {
       const hash = isCommitSha(ref);
-      const check = await verifyMerged(root, hash ? ref : sha);
+      const check = await verifyMerged(root, hash ? ref : sha, {
+        localIntegration: card.localIntegration, integrationTarget: target, allowedPushBranches: this.hub.team().allowedPushBranches,
+      });
       if (!check.ok || (sha && check.commit !== sha.toLowerCase())) return false;
+      if (card.localIntegration && !this.hub.team().allowedPushBranches.includes(target)) return false;
       return hash || await resolveBranchTip(root, ref) === check.commit;
     }));
     return checks.every(Boolean);
@@ -173,8 +180,8 @@ export class LeadCleanup {
 
   sameCandidates(id, candidates) {
     const current = this.candidates(id);
-    return current.length === candidates.length && current.every(({ card, ref, sha }, i) =>
-      card === candidates[i].card && ref === candidates[i].ref && sha === candidates[i].sha);
+    return current.length === candidates.length && current.every(({ card, ref, sha, target }, i) =>
+      card === candidates[i].card && ref === candidates[i].ref && sha === candidates[i].sha && target === candidates[i].target);
   }
 
   checkCandidates(id, job, proceed) {

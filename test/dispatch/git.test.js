@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { branchStatus, diff, integrationBranch, verifyMerged } from "../../server/dispatch/git.js";
+import { branchStatus, diff, integrationBranch, prepareWorkdir, verifyMerged } from "../../server/dispatch/git.js";
 
 function scratchRepo() {
   const dir = mkdtempSync(path.join(tmpdir(), "dispatch-merge-"));
@@ -23,6 +23,16 @@ function scratchRepo() {
 test("integration branch prefers develop", async () => {
   const { dir } = scratchRepo();
   try { assert.equal(await integrationBranch(dir), "develop"); } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a worktree starts from the selected integration target, independently of project HEAD", async t => {
+  const { dir, g } = scratchRepo();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const startPoint = g("rev-parse", "refs/heads/feat/x");
+  const workdir = await prepareWorkdir(dir, "local-target", true, { startPoint, shareDeps: false });
+  assert.equal(workdir.worktree, true);
+  assert.notEqual(g("rev-parse", "HEAD"), startPoint);
+  assert.equal(g("rev-parse", "refs/heads/dispatch/local-target"), startPoint);
 });
 
 test("unmerged commit fails, merged one passes", async () => {

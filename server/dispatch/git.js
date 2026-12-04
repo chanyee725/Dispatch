@@ -47,7 +47,7 @@ export async function ensureExcluded(root, worktrees) {
 
 // Returns { cwd, branch, worktree, warning }. Falls back to the project dir when a worktree can't be made.
 // `worktrees` is the folder the worktree goes in: <project>/.dispatch/worktrees (wt/ for a standalone Dispatch's folder) unless the store still uses .atelier/.
-export async function prepareWorkdir(root, slug, useWorktree, { shareDeps: share = true, worktrees = stateLayout(root).worktrees } = {}) {
+export async function prepareWorkdir(root, slug, useWorktree, { shareDeps: share = true, worktrees = stateLayout(root).worktrees, startPoint } = {}) {
   if (!useWorktree) return { cwd: root, branch: await currentBranch(root), worktree: false };
   if (!(await hasHead(root))) {
     return { cwd: root, branch: await currentBranch(root), worktree: false,
@@ -57,8 +57,9 @@ export async function prepareWorkdir(root, slug, useWorktree, { shareDeps: share
   const dir = path.join(worktrees, slug);
   const branch = `dispatch/${slug}`;
   try {
-    await git(root, "worktree", "add", dir, "-b", branch);
+    await git(root, "worktree", "add", dir, "-b", branch, ...(startPoint ? [startPoint] : []));
   } catch (e) {
+    if (startPoint) throw Object.assign(new Error("지정한 통합 브랜치에서 작업 폴더를 만들지 못했어요"), { status: 409 });
     return { cwd: root, branch: await currentBranch(root), worktree: false,
       warning: `worktree 생성 실패: ${String(e.stderr || e.message).trim().slice(0, 200)}` };
   }
@@ -219,6 +220,10 @@ export function isCommitSha(candidate) {
   return /^[0-9a-f]{7,40}$/i.test(candidate ?? "");
 }
 
+export function isFullCommitSha(candidate) {
+  return /^[0-9a-f]{40}$/i.test(candidate ?? "");
+}
+
 function localBranchRef(branch) {
   return branch.startsWith("refs/heads/") ? branch : `refs/heads/${branch}`;
 }
@@ -323,11 +328,21 @@ async function branchHasOwnCommits(root, ref, tip) {
 }
 
 /**
- * Prove the exact candidate is on live origin/develop. Repositories without a remote use
- * their local integration branch. localSync describes the local branch independently.
+ * Prove the candidate is on live origin/develop, or the local integration branch in a repo
+ * without remotes. Allowlisted work requires the full SHA on its exact local target.
  */
-export async function verifyMerged(root, commit) {
+export async function verifyMerged(root, commit, { localIntegration, integrationTarget, allowedPushBranches = [] } = {}) {
   const ref = String(commit || "").trim();
+  if (localIntegration) {
+    const base = integrationTarget ?? null;
+    if (!base || !allowedPushBranches.includes(base)) {
+      return { ok: false, commit: ref || null, base, reason: "허용 목록에 있는 통합 브랜치를 지정해 주세요" };
+    }
+    if (!isFullCommitSha(ref)) return { ok: false, commit: ref || null, base, reason: "로컬 전용 작업은 검토한 전체 커밋 SHA가 필요해요" };
+    const sha = await resolveCommitSha(root, ref);
+    const tip = await resolveBranchTip(root, base);
+    return checkAncestry(root, ref, sha, base, tip);
+  }
   let base = await integrationBranch(root);
   if (!ref || ref.startsWith("-")) return { ok: false, commit: ref, base, reason: "커밋을 알 수 없어요" };
   // Read an origin candidate in the same advertisement as the integration branch.
@@ -372,15 +387,20 @@ export async function verifyMerged(root, commit) {
     : await resolveBranchRevision(root, ref);
   if (candidateRef && !sha) return { ok: false, commit: ref, base, ...proof,
     reason: `원격 origin/${originBranch} 후보 커밋을 확인하지 못했어요` };
+  const check = await checkAncestry(root, ref, sha, base, baseTip, proof);
+  if (check.ok && proof.remoteTip && !isCommitSha(ref) && ref !== "HEAD") {
+    const localRef = localBranchRef(ref);
+    check.branchHasCommits = !candidateRef && await branchHasOwnCommits(root, localRef, sha) &&
+      await resolveBranchTip(root, localRef) === sha;
+  }
+  return check;
+}
+
+async function checkAncestry(root, ref, sha, base, baseTip, proof = {}) {
   if (!sha) return { ok: false, commit: ref, base, ...proof, reason: `${ref} 커밋을 프로젝트 폴더에서 찾을 수 없어요` };
   if (!baseTip) return { ok: false, commit: sha, base, reason: `${base} 브랜치를 프로젝트 폴더에서 찾을 수 없어요` };
   try {
     await git(root, "merge-base", "--is-ancestor", sha, baseTip);
-    if (proof.remoteTip && !isCommitSha(ref) && ref !== "HEAD") {
-      const localRef = localBranchRef(ref);
-      proof.branchHasCommits = !candidateRef && await branchHasOwnCommits(root, localRef, sha) &&
-        await resolveBranchTip(root, localRef) === sha;
-    }
     return { ok: true, commit: sha, base, ...proof, reason: null };
   } catch (e) {
     const target = proof.remoteTip ? `origin/${base}` : base;

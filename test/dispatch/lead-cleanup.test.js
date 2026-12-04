@@ -607,3 +607,73 @@ process.stdout.write(out);
     }
   });
 }
+
+test("local-only review SHA verifies on its target with origin configured and enables automatic cleanup", async t => {
+  const { root, git } = scratchGit(t);
+  git("remote", "add", "origin", join(root, "missing-origin"));
+  git("switch", "-q", "fix/candidate");
+  git("commit", "--allow-empty", "-qm", "Reviewed work");
+  const sha = git("rev-parse", "HEAD");
+  git("switch", "-q", "develop");
+
+  const { hub, lead, cleanup, sessions, team } = fixture({ root, status: "running", card: false });
+  team.allowedPushBranches = ["release/stable"];
+  git("branch", "release/stable");
+  const card = await hub.setTask(lead.id, { title: "Local candidate", stage: "merge", commit: sha });
+  await hub.setTask(lead.id, { id: card.id, stage: "done" });
+  assert.equal(card.stage, "merge");
+  assert.equal(card.mergeCheck.reason, `${sha.slice(0, 7)} 커밋이 아직 release/stable에 없어요`);
+
+  git("merge", "--no-ff", "-qm", "Unrelated integration", sha);
+  assert.deepEqual(await hub.autoCloseTasks(), []);
+  git("switch", "-q", "release/stable");
+  git("merge", "--no-ff", "-qm", "Integrate reviewed work", sha);
+  assert.deepEqual(await hub.autoCloseTasks({
+    allPrs: async () => assert.fail("Local-only completion must not request PRs"),
+  }), [card.id]);
+  assert.equal(card.stage, "done");
+  assert.equal(card.mergeCheck.commit, sha);
+  assert.equal(card.mergeCheck.via, "commit");
+
+  // Switching the default for future cards does not invalidate this card's local proof.
+  team.allowedPushBranches = ["develop", "release/stable"];
+  hub.touch(lead, { status: "idle" });
+  await cleanup.pending.get(lead.id)?.checking;
+  assert.equal(cleanup.scheduled(lead), true);
+  mock.timers.tick(120_000);
+  await cleanup.pending.get(lead.id)?.checking;
+  assert.equal(sessions.L, undefined);
+});
+
+test("allowlisted cards pin the target and require the recorded full SHA", async t => {
+  const { root, git } = scratchGit(t);
+  const { hub, lead, cleanup, team } = fixture({ root, status: "running", card: false });
+  git("branch", "release/stable");
+  git("branch", "release/next");
+  const sha = git("rev-parse", "develop");
+  team.allowedPushBranches = ["release/stable", "develop"];
+  const preferred = await hub.setTask(lead.id, { title: "Default target" });
+  assert.equal(preferred.integrationTarget, "develop");
+
+  team.allowedPushBranches = ["release/stable", "release/next"];
+  const card = await hub.setTask(lead.id, { title: "#161 Select target", stage: "merge", commit: sha });
+  assert.equal(card.integrationTarget, null);
+  await hub.setTask(lead.id, { id: card.id, stage: "done" });
+  assert.equal(card.stage, "merge");
+  assert.match(card.mergeCheck.reason, /통합 브랜치를 지정/);
+  await assert.rejects(hub.setTask(lead.id, { id: card.id, integrationTarget: "develop" }), { status: 400 });
+  await hub.setTask(lead.id, { id: card.id, integrationTarget: "release/stable" });
+  await assert.rejects(hub.setTask(lead.id, { id: card.id, integrationTarget: "release/next" }), { status: 400 });
+
+  await hub.setTask(lead.id, { id: card.id, stage: "done", commit: sha.slice(0, 8) });
+  assert.equal(card.stage, "merge");
+  assert.match(card.mergeCheck.reason, /전체 SHA/);
+  assert.equal(card.commit, sha);
+  await hub.setTask(lead.id, { id: card.id, stage: "done", commit: sha });
+  assert.equal(card.stage, "done");
+  assert.deepEqual({ sha: card.mergeCheck.commit, base: card.mergeCheck.base }, { sha, base: "release/stable" });
+  team.allowedPushBranches = ["release/next"];
+  assert.equal(await cleanup.verifyCandidates(cleanup.candidates(lead.id)), false);
+  team.allowedPushBranches = ["release/stable"];
+  assert.equal(await cleanup.verifyCandidates(cleanup.candidates(lead.id)), true);
+});

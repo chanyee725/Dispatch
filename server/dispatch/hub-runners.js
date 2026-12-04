@@ -1,6 +1,6 @@
 import { spawnCli } from "./cli.js";
 import { redact } from "./redact.js";
-import { CHILD_PROMPT, SPAWN_PROMPT, WRITING } from "./roles.js";
+import { CHILD_PROMPT, SPAWN_PROMPT, WRITING, pushWorkflowPrompt } from "./roles.js";
 import { replyStyle } from "./style.js";
 import { effectiveRoles } from "./settings.js";
 import { codexTurn } from "./codex-turn.js";
@@ -57,7 +57,15 @@ export class HubRunners {
     const prompt = s.prompt ?? effectiveRoles(this.roles, this.store, this.models).find(r => r.id === s.role)?.prompt;
     // Docs mode (#856): every role writes in the documents style (i-have-adhd rules, #737), not only 문서화.
     const writing = s.mode === "docs" && !prompt?.includes(WRITING) ? WRITING : "";
-    return [prompt, writing, (s.canSpawn ? SPAWN_PROMPT : CHILD_PROMPT) + where, this.team().replyStyle ? replyStyle() : ""].filter(Boolean).join("\n\n");
+    const team = this.team();
+    return [prompt, writing, pushWorkflowPrompt(s.role, team.allowedPushBranches ?? []),
+      (s.canSpawn ? SPAWN_PROMPT : CHILD_PROMPT) + where, team.replyStyle ? replyStyle() : ""].filter(Boolean).join("\n\n");
+  }
+
+  /** @this {import("./hub-util.js").HubThis} */
+  withPushWorkflow(s, prompt) {
+    const workflow = pushWorkflowPrompt(s.role, this.team().allowedPushBranches);
+    return workflow ? `${workflow}\n\n[작업]\n${prompt}` : prompt;
   }
 
   /** @this {import("./hub-util.js").HubThis} */
@@ -331,7 +339,7 @@ export class HubRunners {
       "-c", `mcp_servers.dispatch.env={${env}}`,
       "-c", `mcp_servers.dispatch.default_tools_approval_mode="approve"`);
     const system = this.systemPrompt(s);
-    const text = first && system ? `[역할]\n${system}\n\n[작업]\n${prompt}` : prompt;
+    const text = first && system ? `[역할]\n${system}\n\n[작업]\n${prompt}` : this.withPushWorkflow(s, prompt);
     const proc = this.spawnCli("codex", args, { cwd: s.cwd, env: sessionEnv(s), stdio: ["pipe", "pipe", "pipe"] });
     const settleStart = this.attach(s, proc, "close", onStart);
     this.cancelAutoRemove(s.id);
@@ -414,7 +422,7 @@ export class HubRunners {
     if (!mode) throw badRequest("알 수 없는 권한 모드예요");
     const first = !s.providerSessionId;
     const system = this.systemPrompt(s);
-    const textPrompt = first && system ? `[역할]\n${system}\n\n[작업]\n${prompt}` : prompt;
+    const textPrompt = first && system ? `[역할]\n${system}\n\n[작업]\n${prompt}` : this.withPushWorkflow(s, prompt);
     const args = ["-p", textPrompt, "--output-format", "stream-json", "--model", s.model, "--mode", mode];
     if (s.effort) args.push("--effort", s.effort);
     if (s.providerSessionId) args.push("--conversation", s.providerSessionId);
