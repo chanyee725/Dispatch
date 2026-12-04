@@ -27,6 +27,19 @@ skill_json() {
       try { return JSON.parse(raw); }
       catch { fail(`invalid JSON from ${source}`); }
     }
+    function readResponse(status, source, fallback) {
+      if (/^2[0-9]{2}$/.test(status)) return readJson(0, source);
+      let reason = fallback;
+      if (status === "400") {
+        // Match the hub validation messages, but never print a server-supplied value.
+        let error;
+        try { error = JSON.parse(fs.readFileSync(0, "utf8"))?.error; }
+        catch { /* Keep the generic diagnostic for an unreadable response. */ }
+        if (typeof error === "string" && error.startsWith("알 수 없는 역할: ")) reason = "unknown role";
+        if (error === "이 모델에서 쓸 수 없는 생각 수준이에요") reason = "unsupported effort";
+      }
+      fail(`${reason} (HTTP ${/^[0-9]{3}$/.test(status) ? status : "unknown"})`);
+    }
     try {
   '"$program"'
     } catch {
@@ -41,7 +54,7 @@ skill_create_sessions() {
   response="$(skill_curl "$step" -X POST "$url/api/sessions" -H 'content-type: application/json' -H 'x-dispatch: 1' --data-binary @- -w '\n%{http_code}')" || return "$?"
   skill_json "$step" '
     const [httpStatus, includeId] = process.argv.slice(1);
-    const r = readJson(0, "POST /api/sessions");
+    const r = readResponse(httpStatus, "POST /api/sessions", "server rejected the request");
     if (r.error) fail(`server rejected the request (HTTP ${httpStatus})`);
     const lines = r.sessions.map((s) => {
       const id = includeId ? `\t${s.id}` : "";

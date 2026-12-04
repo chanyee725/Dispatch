@@ -75,10 +75,28 @@ test('auto-all.sh reports a refused permission change without printing the respo
   const responses = { 'POST /api/sessions/L/perm': { status: 400, body: '{"error":"private fixture"}' } };
   await withScript(autoAll, { responses }, (result, stub) => {
     assert.equal(result.status, 0);
-    assert.equal(result.stderr, 'Change permissions for Lead (POST /api/sessions/:id/perm): server did not confirm the change (HTTP 400).\n');
+    assert.equal(result.stderr, 'Change permissions (POST /api/sessions/:id/perm): server did not confirm the change (HTTP 400).\n');
     assert.equal(stub.sessions[0].perm, 'plan');
   });
 });
+
+for (const script of [add, autoAll]) {
+  for (const [error, reason] of [
+    ['알 수 없는 역할: private fixture', 'unknown role'],
+    ['이 모델에서 쓸 수 없는 생각 수준이에요', 'unsupported effort'],
+  ]) {
+    test(`${script.name}.sh reports HTTP 400 as ${reason} without printing the response`, async () => {
+      const endpoint = script === add ? 'POST /api/sessions' : 'POST /api/sessions/L/perm';
+      const body = JSON.stringify({ error, details: 'private fixture', ok: true });
+      await withScript(script, { responses: { [endpoint]: { status: 400, body } } }, (result) => {
+        assert.equal(result.status, script === add ? 1 : 0);
+        assert.equal(result.stdout, '');
+        assert.deepEqual(result.stderr.match(/: ([^:\n]+) \(HTTP 400\)\.\n$/)?.slice(1), [reason]);
+        assert.doesNotMatch(result.stderr, /private fixture|Lead/);
+      });
+    });
+  }
+}
 
 for (const script of scripts) {
   test(`${script.name}.sh handles 2,000 cards and JSON over 300 KiB`, async () => {

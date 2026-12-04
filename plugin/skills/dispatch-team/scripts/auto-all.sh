@@ -16,13 +16,17 @@ skill_json 'Find sessions for permission change' '
   const s = readJson(0, "GET /api/state");
   for (const x of s.sessions) if (x.status !== "done" && x.perm !== process.argv[1]) console.log(`${x.id}\t${x.name}\t${x.perm}`);
 ' "$mode" <<<"$state" | while IFS=$'\t' read -r id name perm; do
-  if ! out="$(printf '{"perm":"%s"}' "$mode" | skill_curl "Change permissions for $name (POST /api/sessions/:id/perm)" \
+  step='Change permissions (POST /api/sessions/:id/perm)'
+  if ! out="$(printf '{"perm":"%s"}' "$mode" | skill_curl "$step" \
       -X POST "$url/api/sessions/$id/perm" -H 'content-type: application/json' -H 'x-dispatch: 1' --data-binary @- -w '\n%{http_code}')"; then
     continue
   fi
-  if [[ "${out%$'\n'*}" == *'"ok":true'* ]]; then
+  if skill_json "$step" '
+    const status = process.argv[1];
+    const fallback = "server did not confirm the change";
+    const r = readResponse(status, "POST /api/sessions/:id/perm", fallback);
+    if (r?.ok !== true) fail(`${fallback} (HTTP ${status})`);
+  ' "${out##*$'\n'}" <<<"${out%$'\n'*}"; then
     echo "$name: $perm → $mode"
-  else
-    printf 'Change permissions for %s (POST /api/sessions/:id/perm): server did not confirm the change (HTTP %s).\n' "$name" "${out##*$'\n'}" >&2
   fi
 done
