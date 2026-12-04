@@ -619,6 +619,7 @@ test("local-only review SHA verifies on its target with origin configured and en
   const { hub, lead, cleanup, sessions, team } = fixture({ root, status: "running", card: false });
   team.allowedPushBranches = ["release/stable"];
   git("branch", "release/stable");
+  git("config", "branch.release/stable.remote", ".");
   const card = await hub.setTask(lead.id, { title: "Local candidate", stage: "merge", commit: sha });
   await hub.setTask(lead.id, { id: card.id, stage: "done" });
   assert.equal(card.stage, "merge");
@@ -640,6 +641,58 @@ test("local-only review SHA verifies on its target with origin configured and en
   hub.touch(lead, { status: "idle" });
   await cleanup.pending.get(lead.id)?.checking;
   assert.equal(cleanup.scheduled(lead), true);
+  mock.timers.tick(120_000);
+  await cleanup.pending.get(lead.id)?.checking;
+  assert.equal(sessions.L, undefined);
+});
+
+test("allowlisted completion and lead cleanup require the exact live push target", async t => {
+  const { root, git } = scratchGit(t);
+  const target = "release/stable";
+  const remote = join(root, "origin.git");
+  const sha = git("rev-parse", "develop");
+  git("branch", target, "develop^");
+  git("clone", "-q", "--bare", root, remote);
+  git("remote", "add", "origin", remote);
+  git("switch", "-q", target);
+  git("merge", "-q", "--ff-only", sha);
+  // Neither a stale tracking ref nor the live origin/develop can prove this target.
+  git("update-ref", `refs/remotes/origin/${target}`, sha);
+
+  const { hub, lead, cleanup, sessions, team } = fixture({ root, automatic: false, card: false });
+  team.allowedPushBranches = [target];
+  const manual = await hub.setTask(lead.id, { title: "Manual completion", stage: "merge", commit: sha });
+  const automatic = await hub.setTask(lead.id, { title: "Automatic completion", stage: "merge", commit: sha });
+  await hub.setTask(lead.id, { id: manual.id, stage: "done" });
+  assert.equal(manual.stage, "merge");
+  assert.match(manual.mergeCheck.reason, /origin\/release\/stable/);
+  assert.deepEqual(await hub.autoCloseTasks(), []);
+  assert.equal(automatic.stage, "merge");
+
+  // Simulate cards persisted with valid-looking local-only proof before this check existed.
+  for (const card of [manual, automatic]) {
+    Object.assign(card, { stage: "done", mergeCheck: { ok: true, commit: sha, base: target } });
+  }
+  assert.deepEqual(await cleanup.request(lead.id), { ok: false, reason: "board" });
+  team.autoRemoveFinishedLeads = true;
+  cleanup.settingsChanged();
+  await cleanup.pending.get(lead.id)?.checking;
+  assert.equal(cleanup.scheduled(lead), false);
+  assert.equal(sessions.L, lead);
+  team.autoRemoveFinishedLeads = false;
+  cleanup.settingsChanged();
+  for (const card of [manual, automatic]) card.stage = "merge";
+
+  git("commit", "--allow-empty", "-qm", "Advance the integration target");
+  const remoteTip = git("rev-parse", "HEAD");
+  git("push", "-q", "origin", `refs/heads/${target}:refs/heads/${target}`);
+  await hub.setTask(lead.id, { id: manual.id, stage: "done" });
+  assert.deepEqual([manual.stage, manual.mergeCheck.commit, manual.mergeCheck.base, manual.mergeCheck.remoteTip],
+    ["done", sha, target, remoteTip]);
+  assert.deepEqual(await hub.autoCloseTasks(), [automatic.id]);
+  assert.match(automatic.mergeCheck.evidence, /origin\/release\/stable/);
+  assert.deepEqual(await cleanup.request(lead.id), { ok: true });
+  await cleanup.pending.get(lead.id)?.checking;
   mock.timers.tick(120_000);
   await cleanup.pending.get(lead.id)?.checking;
   assert.equal(sessions.L, undefined);

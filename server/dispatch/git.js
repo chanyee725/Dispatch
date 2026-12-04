@@ -264,24 +264,23 @@ const remoteGit = (root, ...args) => runCli("git", ["-C", root, ...args], {
   timeout: 10_000, env: { ...ownGitEnv(), GIT_TERMINAL_PROMPT: "0" },
 });
 
-async function remoteIntegrationTip(root, candidateRef) {
-  const ref = "refs/heads/develop";
+async function remoteIntegrationTip(root, remote, ref, candidateRef) {
   const refs = candidateRef && candidateRef !== ref ? [ref, candidateRef] : [ref];
-  const { stdout } = await remoteGit(root, "ls-remote", "--refs", "--exit-code", "origin", ...refs);
+  const { stdout } = await remoteGit(root, "ls-remote", "--refs", "--exit-code", "--", remote, ...refs);
   const tips = new Map(stdout.trim().split("\n").map(line => {
     const [tip, ref] = line.split("\t");
     return [ref, tip];
   }));
-  const tip = await checkedOriginTip(root, ref, tips.get(ref));
-  if (!tip) throw new Error("Missing origin/develop tip");
+  const tip = await checkedRemoteTip(root, remote, ref, tips.get(ref));
+  if (!tip) throw new Error("Missing remote integration tip");
   return { tip, candidateTip: tips.get(candidateRef) };
 }
 
-async function checkedOriginTip(root, ref, tip) {
+async function checkedRemoteTip(root, remote, ref, tip) {
   if (!tip || !/^[0-9a-f]{40}$/.test(tip)) return null;
   // Pin the proof to the advertised object. Fetch missing objects without updating any ref or FETCH_HEAD.
   if (!await resolveCommitSha(root, tip)) {
-    await remoteGit(root, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", "origin", ref);
+    await remoteGit(root, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", "--", remote, ref);
     if (!await resolveCommitSha(root, tip)) return null;
   }
   return tip;
@@ -327,9 +326,34 @@ async function branchHasOwnCommits(root, ref, tip) {
   return false;
 }
 
+async function checkPushTarget(root, sha, base) {
+  const ref = localBranchRef(base);
+  let remote = "origin";
+  try {
+    // Git resolves branch.pushRemote, remote.pushDefault and branch.remote in push order.
+    const { stdout } = await git(root, "for-each-ref", "--format=%(push:remotename)", "--", ref);
+    const configured = stdout.trim();
+    if (configured === "." || (!configured && !(await git(root, "remote")).stdout.trim())) return null;
+    remote = configured || remote;
+
+    // A push URL can differ from the fetch URL. Git pushes to every configured push URL.
+    const { stdout: urls } = await git(root, "remote", "get-url", "--push", "--all", "--", remote);
+    let check;
+    for (const url of urls.replace(/\n$/, "").split("\n")) {
+      const { tip } = await remoteIntegrationTip(root, url, ref);
+      check = await checkAncestry(root, sha, sha, base, tip, { remoteTip: tip, remote });
+      if (!check.ok) return check;
+    }
+    return check;
+  } catch {
+    return { ok: false, commit: sha, base, reason: `원격 ${remote}/${base} 브랜치를 확인하지 못했어요` };
+  }
+}
+
 /**
  * Prove the candidate is on live origin/develop, or the local integration branch in a repo
- * without remotes. Allowlisted work requires the full SHA on its exact local target.
+ * without remotes. Allowlisted work requires the full SHA on its exact local target
+ * and on the live push target when configured.
  */
 export async function verifyMerged(root, commit, { localIntegration, integrationTarget, allowedPushBranches = [] } = {}) {
   const ref = String(commit || "").trim();
@@ -341,7 +365,9 @@ export async function verifyMerged(root, commit, { localIntegration, integration
     if (!isFullCommitSha(ref)) return { ok: false, commit: ref || null, base, reason: "로컬 전용 작업은 검토한 전체 커밋 SHA가 필요해요" };
     const sha = await resolveCommitSha(root, ref);
     const tip = await resolveBranchTip(root, base);
-    return checkAncestry(root, ref, sha, base, tip);
+    const local = await checkAncestry(root, ref, sha, base, tip);
+    if (!local.ok) return local;
+    return await checkPushTarget(root, sha, base) ?? local;
   }
   let base = await integrationBranch(root);
   if (!ref || ref.startsWith("-")) return { ok: false, commit: ref, base, reason: "커밋을 알 수 없어요" };
@@ -371,7 +397,7 @@ export async function verifyMerged(root, commit, { localIntegration, integration
 
     if (needsOrigin) {
       if (!remotes.includes("origin")) throw new Error("Missing origin");
-      const remote = await remoteIntegrationTip(root, candidateRef);
+      const remote = await remoteIntegrationTip(root, "origin", "refs/heads/develop", candidateRef);
       baseTip = remote.tip;
       candidateTip = remote.candidateTip;
       proof = { remoteTip: baseTip, localSync: await localIntegrationState(root, base, baseTip) };
@@ -383,7 +409,7 @@ export async function verifyMerged(root, commit, { localIntegration, integration
       reason: `원격 origin/${base} 브랜치를 확인하지 못했어요` };
   }
   const sha = candidateRef
-    ? await checkedOriginTip(root, candidateRef, candidateTip).catch(() => null)
+    ? await checkedRemoteTip(root, "origin", candidateRef, candidateTip).catch(() => null)
     : await resolveBranchRevision(root, ref);
   if (candidateRef && !sha) return { ok: false, commit: ref, base, ...proof,
     reason: `원격 origin/${originBranch} 후보 커밋을 확인하지 못했어요` };
@@ -403,7 +429,7 @@ async function checkAncestry(root, ref, sha, base, baseTip, proof = {}) {
     await git(root, "merge-base", "--is-ancestor", sha, baseTip);
     return { ok: true, commit: sha, base, ...proof, reason: null };
   } catch (e) {
-    const target = proof.remoteTip ? `origin/${base}` : base;
+    const target = proof.remoteTip ? `${proof.remote ?? "origin"}/${base}` : base;
     const reason = e.code === 1 ? `${sha.slice(0, 7)} 커밋이 아직 ${target}에 없어요` : "커밋의 병합 여부를 확인하지 못했어요";
     return { ok: false, commit: sha, base, ...proof, reason };
   }

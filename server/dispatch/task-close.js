@@ -64,7 +64,7 @@ export async function closeEvidence(t, { verify, branchState = async () => null,
     if (isBranch && (check.branchHasCommits === false || (state === "open" && !check.branchHasCommits))) {
       return open(`${commit} 브랜치에 새 커밋이 없어요`);
     }
-    const target = check.remoteTip ? `origin/${check.base}` : check.base;
+    const target = check.remoteTip ? `${check.remote ?? "origin"}/${check.base}` : check.base;
     const sync = LOCAL_SYNC_EVIDENCE[check.localSync];
     const evidence = `커밋 ${String(check.commit).slice(0, 7)}이 ${target}에 있어요` +
       (sync ? ` · 로컬 ${check.base} ${sync}` : "");

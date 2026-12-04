@@ -220,3 +220,35 @@ test("remote proof separates the local branch being ahead from the candidate bei
   assert.deepEqual([integrated.ok, integrated.localSync], [true, "ahead"]);
   assert.deepEqual([localOnly.ok, localOnly.localSync], [false, "ahead"]);
 });
+
+test("allowlisted proof checks the selected remote's push URLs", async t => {
+  const { dir, g } = scratchRepo();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fetchRepo = path.join(dir, "fetch.git");
+  const pushRepo = path.join(dir, "push.git");
+  const mirror = path.join(dir, "mirror.git");
+  const base = "release/stable";
+  const ref = `refs/heads/${base}`;
+  const sha = g("rev-parse", "feat/x");
+  g("branch", base, "develop");
+  g("clone", "-q", "--bare", dir, pushRepo);
+  g("clone", "-q", "--bare", dir, mirror);
+  g("branch", "-f", base, sha);
+  g("clone", "-q", "--bare", dir, fetchRepo);
+
+  g("remote", "add", "origin", fetchRepo);
+  g("remote", "add", "release", fetchRepo);
+  g("remote", "set-url", "--add", "--push", "release", pushRepo);
+  g("remote", "set-url", "--add", "--push", "release", mirror);
+  g("config", "branch.release/stable.pushRemote", "release");
+
+  const options = { localIntegration: true, integrationTarget: base, allowedPushBranches: [base] };
+  const before = await verifyMerged(dir, sha, options);
+  assert.equal(before.ok, false);
+  assert.match(before.reason, /release\/release\/stable/);
+  g("push", "-q", pushRepo, `${ref}:${ref}`);
+  assert.equal((await verifyMerged(dir, sha, options)).ok, false);
+  g("push", "-q", "release", `${ref}:${ref}`);
+  const after = await verifyMerged(dir, sha, options);
+  assert.deepEqual([after.ok, after.commit, after.base, after.remoteTip], [true, sha, base, sha]);
+});
