@@ -27,6 +27,13 @@ test('project destinations use only integer registry ports and supported shell l
   assert.equal(invalid.identity, null);
 });
 
+test('project summaries preserve valid waiting counts and accept older peers', () => {
+  for (const [reported, expected] of [[0, 0], [3, 3], [undefined, null], [-1, null], [1.5, null], ['3', null]]) {
+    const [project] = serviceProjects({ projects: [{ ...peer, waitingCount: reported }] });
+    assert.equal(project.waitingCount, expected);
+  }
+});
+
 test('unknown, superseded and replaced registrations cannot change the selection', async () => {
   let registry = [local, peer, other];
   const handshakes = new Map<string, (value: boolean) => void>();

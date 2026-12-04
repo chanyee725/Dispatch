@@ -5,6 +5,7 @@ export type ServiceProject = {
   port: number;
   current: boolean;
   sessionCount?: number | null;
+  waitingCount?: number | null;
   identity?: ConnectionIdentity | null;
 };
 
@@ -31,6 +32,7 @@ export function serviceProjects(value: unknown): ServiceProject[] {
       port: p.port,
       current: p.current,
       sessionCount: Number.isSafeInteger(p.sessionCount) && p.sessionCount >= 0 ? p.sessionCount : null,
+      waitingCount: Number.isSafeInteger(p.waitingCount) && p.waitingCount >= 0 ? p.waitingCount : null,
       identity: p.identity === undefined ? undefined : parseIdentity(p.identity),
     });
   }

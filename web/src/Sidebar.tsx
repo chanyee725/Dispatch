@@ -70,6 +70,9 @@ export function Sidebar(p: Props) {
   }, [isMobile]);
   const { projects, feedback, pick } = p.services;
   const activeSessionCount = useDispatch((state) => state.ready ? state.sessions.filter(isOpen).length : null);
+  const activeWaitingCount = useDispatch((state) => state.ready
+    ? state.sessions.filter(s => s.state === 'waiting' || s.pending.length > 0).length
+    : null);
   const projectLabelId = useId();
   const s = p.section;
   const board = (tab: BoardTab, folder?: string | null) => p.onSection({ kind: 'board', tab, folder });
@@ -93,10 +96,11 @@ export function Sidebar(p: Props) {
             {projects?.length ? (
               <SidebarMenu>
                 {projects.map((project) => {
-                  const { name, port, sessionCount } = project;
+                  const { name, port, sessionCount, waitingCount } = project;
                   const current = p.selectedPort === null ? project.current : port === p.selectedPort;
                   const label = SERVICE_LABELS.get(name) ?? name;
                   const count = current ? activeSessionCount ?? sessionCount : sessionCount;
+                  const waiting = (current ? activeWaitingCount ?? waitingCount : waitingCount) ?? 0;
                   const countId = `${projectLabelId}-${port}`;
                   return (
                     <SidebarMenuItem key={port}>
@@ -115,6 +119,12 @@ export function Sidebar(p: Props) {
                         <FolderClosed aria-hidden />
                         <span className={NAME} title={label}>{label}</span>
                         <SidebarMenuBadge aria-hidden className={count ? 'text-sidebar-foreground' : undefined}>{count ?? '—'}</SidebarMenuBadge>
+                        {waiting > 0 && (
+                          <SidebarMenuBadge className="ml-0 rounded-full bg-warn px-1.5 font-medium text-black">
+                            <span className="sr-only">답 기다림 {waiting}</span>
+                            <span aria-hidden>{waiting}</span>
+                          </SidebarMenuBadge>
+                        )}
                       </SidebarMenuButton>
                       <span id={countId} hidden>{count == null ? '열린 세션 수를 확인할 수 없어요.' : `열린 세션 ${count}개`}</span>
                     </SidebarMenuItem>
