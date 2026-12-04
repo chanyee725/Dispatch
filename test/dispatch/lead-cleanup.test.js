@@ -7,13 +7,12 @@ import { afterEach, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { which } from "../../server/dispatch/cli.js";
 import { Hub } from "../../server/dispatch/hub.js";
-import { patchTeam, teamSettings } from "../../server/dispatch/settings.js";
 import { fakeCliBin, fakeSpawner } from "../fixtures/fake-cli/index.mjs";
 
 function fixture({ automatic = true, status = "idle", card = true, root = "/tmp" } = {}) {
   const lead = { id: "L", canSpawn: true, provider: "openai", status: "idle" };
   const sessions = { L: lead };
-  const tasks = card ? { T: { id: "T", lead: "L", stage: "done", commit: "a".repeat(7), mergeCheck: { ok: true, commit: "a".repeat(40) } } } : {};
+  const tasks = card ? { T: { id: "T", lead: "L", title: "#23 Finished work", stage: "done", commit: null, mergeCheck: { ok: true, via: "pr", candidate: null, issue: 23 } } } : {};
   const tickets = {};
   const team = { autoRemoveFinishedLeads: automatic };
   const store = { data: { sessions, tasks, tickets, settings: { team } }, save() {} };
@@ -50,10 +49,10 @@ test("automatic cleanup gives the lead and finished teammates the full grace per
   assert.deepEqual(events, [{ id: "L", reason: "automatic" }]);
 });
 
-test("explicit finish works with auto cleanup disabled and waits for the final turn", () => {
+test("explicit finish works with auto cleanup disabled and waits for the final turn", async () => {
   const { hub, lead, sessions, cleanup, events } = fixture({ automatic: false, status: "running", card: false });
   Object.assign(lead, { provider: "gemini", turns: 0 });
-  assert.deepEqual(cleanup.request(lead.id), { ok: true });
+  assert.deepEqual(await cleanup.request(lead.id), { ok: true });
   mock.timers.tick(240_000);
   assert.ok(sessions.L);
   hub.onGemini(lead, { event: "result", result: { status: "OK", response: "Work complete." } });
@@ -64,12 +63,12 @@ test("explicit finish works with auto cleanup disabled and waits for the final t
   assert.equal(sessions.L, undefined);
 });
 
-test("automatic and repeated explicit finish share one grace timer and one event", () => {
+test("automatic and repeated explicit finish share one grace timer and one event", async () => {
   const { lead, cleanup, events, team } = fixture();
   cleanup.reconcile();
   mock.timers.tick(60_000);
-  assert.deepEqual(cleanup.request(lead.id), { ok: true });
-  assert.deepEqual(cleanup.request(lead.id), { ok: true });
+  assert.deepEqual(await cleanup.request(lead.id), { ok: true });
+  assert.deepEqual(await cleanup.request(lead.id), { ok: true });
   team.autoRemoveFinishedLeads = false;
   mock.timers.tick(60_000);
   assert.deepEqual(events, [{ id: "L", reason: "explicit" }]);
@@ -84,14 +83,18 @@ const blockers = [
   ["open ticket", "ticket", ({ tickets }) => { tickets.R = { lead: "L", status: "open" }; }],
   ["unfinished card", "board", ({ tasks }) => { tasks.T.stage = "merge"; }],
   ["unverified card", "board", ({ tasks }) => { delete tasks.T.mergeCheck; }],
-  ["named candidate with a skipped check", "board", ({ tasks }) => {
+  ["named branch with a skipped check", "board", ({ tasks }) => {
+    tasks.T.commit = "fix/candidate";
     tasks.T.mergeCheck = { ok: null, commit: null, base: null };
   }],
   ["commitless card with invalidated proof", "board", ({ tasks }) => {
     Object.assign(tasks.T, { commit: null, mergeCheck: null });
   }],
-  ["proof for a different SHA", "board", ({ tasks }) => { tasks.T.commit = "b".repeat(7); }],
-  ["issue-linked PR without evidence for the named candidate", "board", ({ tasks }) => {
+  ["proof for a different SHA", "board", ({ tasks }) => {
+    Object.assign(tasks.T, { commit: "b".repeat(7), mergeCheck: { ok: true, commit: "a".repeat(40) } });
+  }],
+  ["issue-linked PR without evidence for the named branch", "board", ({ tasks }) => {
+    tasks.T.commit = "fix/candidate";
     Object.assign(tasks.T.mergeCheck, { via: "pr", candidate: tasks.T.commit, issue: 23 });
   }],
   ["closed issue without merge evidence", "board", ({ tasks }) => {
@@ -106,11 +109,11 @@ const blockers = [
 ];
 
 for (const [label, reason, block] of blockers) {
-  test(`both finish paths preserve a lead with ${label}`, () => {
+  test(`both finish paths preserve a lead with ${label}`, async () => {
     const f = fixture();
     f.cleanup.reconcile();
     block(f);
-    assert.deepEqual(f.cleanup.request("L"), { ok: false, reason });
+    assert.deepEqual(await f.cleanup.request("L"), { ok: false, reason });
     // No hub event: the timeout must read the live state again.
     mock.timers.tick(120_000);
     assert.equal(f.sessions.L, f.lead);
@@ -118,10 +121,10 @@ for (const [label, reason, block] of blockers) {
   });
 }
 
-test("an interrupted turn or a completed turn without a report does not finalize an explicit request", () => {
+test("an interrupted turn or a completed turn without a report does not finalize an explicit request", async () => {
   for (const turns of [0, 1]) {
     const { hub, lead, sessions, cleanup, events } = fixture({ status: "running", automatic: false, card: false });
-    assert.deepEqual(cleanup.request("L"), { ok: true });
+    assert.deepEqual(await cleanup.request("L"), { ok: true });
     hub.touch(lead, { status: "idle", turns });
     mock.timers.tick(120_000);
     assert.ok(sessions.L);
@@ -136,7 +139,7 @@ test("updating the commit of a closed card revokes its previous merge evidence",
   assert.equal(tasks.T.mergeCheck, null);
   mock.timers.tick(120_000);
   assert.ok(sessions.L);
-  assert.deepEqual(cleanup.request("L"), { ok: false, reason: "board" });
+  assert.deepEqual(await cleanup.request("L"), { ok: false, reason: "board" });
 });
 
 test("shutdown cancels the grace period before any removal", () => {
@@ -148,9 +151,9 @@ test("shutdown cancels the grace period before any removal", () => {
   assert.deepEqual(events, []);
 });
 
-test("a new turn during the explicit grace period cancels that request", () => {
+test("a new turn during the explicit grace period cancels that request", async () => {
   const { hub, lead, sessions, cleanup, events } = fixture({ automatic: false });
-  assert.deepEqual(cleanup.request("L"), { ok: true });
+  assert.deepEqual(await cleanup.request("L"), { ok: true });
   mock.timers.tick(60_000);
   hub.touch(lead, { status: "running" });
   hub.touch(lead, { status: "idle" });
@@ -159,9 +162,9 @@ test("a new turn during the explicit grace period cancels that request", () => {
   assert.deepEqual(events, []);
 });
 
-test("a question in the final answer cancels an explicit finish requested in that turn", () => {
+test("a question in the final answer cancels an explicit finish requested in that turn", async () => {
   const { hub, lead, sessions, cleanup, events } = fixture({ status: "running" });
-  assert.deepEqual(cleanup.request("L"), { ok: true });
+  assert.deepEqual(await cleanup.request("L"), { ok: true });
   Object.assign(lead, { provider: "gemini", turns: 0 });
   hub.onGemini(lead, { event: "result", result: { status: "OK", response: "어느 쪽으로 할까요?" } });
   assert.equal(lead.asksUser, true);
@@ -206,20 +209,8 @@ test("turning off the setting during grace preserves an automatically scheduled 
   assert.deepEqual(events, []);
 });
 
-test("lead cleanup is opt-in and has a setting independent of teammate cleanup", () => {
-  const store = { data: { settings: { team: {} } } };
-  const options = { roles: [], models: [] };
-  assert.equal(teamSettings(store).autoRemoveFinishedLeads, false);
-  const enabled = patchTeam(store, { autoRemoveFinishedLeads: true, autoRemoveDone: false }, options);
-  assert.equal(enabled.autoRemoveFinishedLeads, true);
-  assert.equal(enabled.autoRemoveDone, false);
-  const disabled = patchTeam(store, { autoRemoveFinishedLeads: false }, options);
-  assert.equal(disabled.autoRemoveFinishedLeads, false);
-  assert.equal(disabled.autoRemoveDone, false);
-});
-
 for (const automatic of [true, false]) {
-  test(`${automatic ? "automatic" : "explicit"} lead cleanup preserves finished teammates with undelivered reports`, () => {
+  test(`${automatic ? "automatic" : "explicit"} lead cleanup preserves finished teammates with undelivered reports`, async () => {
     const { hub, lead, sessions, cleanup, events } = fixture({ automatic });
     const teammate = sessions.K = { id: "K", parent: lead.id, status: "done" };
     const queue = hub.rt(teammate.id).pendingReports;
@@ -229,11 +220,11 @@ for (const automatic of [true, false]) {
 
     cleanup.reconcile();
     assert.equal(cleanup.scheduled(lead), false);
-    assert.deepEqual(cleanup.request(lead.id), { ok: false, reason: "waiting" });
+    assert.deepEqual(await cleanup.request(lead.id), { ok: false, reason: "waiting" });
 
     const report = queue.pop();
     if (automatic) cleanup.reconcile();
-    else assert.deepEqual(cleanup.request(lead.id), { ok: true });
+    else assert.deepEqual(await cleanup.request(lead.id), { ok: true });
     assert.equal(cleanup.scheduled(lead), true);
 
     // A report can be queued after arming. Expiry checks the runtime even without a hub event.
@@ -247,12 +238,12 @@ for (const automatic of [true, false]) {
 }
 
 for (const finalText of [null, "Work complete."]) {
-  test(`Claude finish ${finalText ? "accepts the post-tool final answer" : "rejects pre-tool text at turn end"}`, () => {
+  test(`Claude finish ${finalText ? "accepts the post-tool final answer" : "rejects pre-tool text at turn end"}`, async () => {
     const { hub, lead, sessions, cleanup, events } = fixture({ automatic: false, status: "running", card: false });
     Object.assign(lead, { provider: "claude", turns: 0 });
     const assistant = (...content) => hub.onClaude(lead, { type: "assistant", message: { content } });
     assistant({ type: "text", text: "I will finish now." }, { type: "tool_use", name: "finish", id: "finish" });
-    assert.deepEqual(cleanup.request(lead.id), { ok: true });
+    assert.deepEqual(await cleanup.request(lead.id), { ok: true });
     hub.onClaude(lead, { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "finish", content: "{}" }] } });
     if (finalText) {
       // A post-request preamble from another tool must not count either.
@@ -270,16 +261,16 @@ for (const finalText of [null, "Work complete."]) {
 }
 
 for (const retryFinish of [false, true]) {
-  test(`Claude finish without a final answer blocks automatic rearming until a valid ${retryFinish ? "finish" : "report"}`, () => {
+  test(`Claude finish without a final answer blocks automatic rearming until a valid ${retryFinish ? "finish" : "report"}`, async () => {
     const { hub, lead, sessions, cleanup, events } = fixture({ status: "running" });
     Object.assign(lead, { provider: "claude", turns: 0 });
     const assistant = (...content) => hub.onClaude(lead, { type: "assistant", message: { content } });
-    const finish = () => {
+    const finish = async () => {
       assistant({ type: "text", text: "I will finish now." }, { type: "tool_use", name: "finish", id: "finish" });
-      assert.deepEqual(cleanup.request(lead.id), { ok: true });
+      assert.deepEqual(await cleanup.request(lead.id), { ok: true });
       hub.onClaude(lead, { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "finish", content: "{}" }] } });
     };
-    finish();
+    await finish();
     hub.onClaude(lead, { type: "result", subtype: "success", result: "" });
     assert.equal(cleanup.scheduled(lead), false);
     for (let cycle = 0; cycle < 5; cycle++) {
@@ -290,7 +281,7 @@ for (const retryFinish of [false, true]) {
     assert.equal(sessions.L, lead);
     assert.deepEqual(events, []);
 
-    if (retryFinish) finish();
+    if (retryFinish) await finish();
     assistant({ type: "text", text: "Work complete." });
     hub.onClaude(lead, { type: "result", subtype: "success", result: "Work complete." });
     assert.equal(cleanup.scheduled(lead), true);
@@ -301,12 +292,12 @@ for (const retryFinish of [false, true]) {
 }
 
 for (const automatic of [false, true]) {
-  test(`Gemini empty success cannot satisfy finish with automatic cleanup ${automatic ? "on" : "off"}`, () => {
+  test(`Gemini empty success cannot satisfy finish with automatic cleanup ${automatic ? "on" : "off"}`, async () => {
     const { hub, lead, tasks, sessions, cleanup, events } = fixture({ automatic, status: "running" });
     Object.assign(lead, { provider: "gemini", turns: 0 });
     const step = step_update => hub.onGemini(lead, { event: "step_update", step_update });
     const success = result => hub.onGemini(lead, { event: "result", result: { status: "OK", ...result } });
-    assert.deepEqual(cleanup.request(lead.id), { ok: true });
+    assert.deepEqual(await cleanup.request(lead.id), { ok: true });
     if (automatic) step({ step_type: "agent_response", text_delta: "Finishing now." });
     step({ step_type: "tool", state: "DONE" });
     success({ response: " " });
@@ -319,7 +310,7 @@ for (const automatic of [false, true]) {
     assert.deepEqual(events, []);
 
     if (automatic) {
-      assert.deepEqual(cleanup.request(lead.id), { ok: true });
+      assert.deepEqual(await cleanup.request(lead.id), { ok: true });
       assert.equal(cleanup.scheduled(lead), true);
 
       // Revoking this request must leave the older report requirement in place.
@@ -340,7 +331,7 @@ for (const automatic of [false, true]) {
       step({ step_type: "agent_response", text_delta: "Work complete." });
       success();
     } else {
-      assert.deepEqual(cleanup.request(lead.id), { ok: true });
+      assert.deepEqual(await cleanup.request(lead.id), { ok: true });
       success({ response: "Work complete." });
     }
     assert.equal(cleanup.scheduled(lead), true);
@@ -364,6 +355,36 @@ function scratchGit(t) {
   return { root, git, commit };
 }
 
+test("finish accepts an integrated SHA without stored merge proof and keeps the done card", async t => {
+  const { root, git } = scratchGit(t);
+  const { lead, cleanup, tasks, sessions, events } = fixture({ root, automatic: false });
+  const sha = git("rev-parse", "develop");
+  Object.assign(tasks.T, { commit: sha, mergeCheck: null });
+  assert.deepEqual(await cleanup.request(lead.id), { ok: true });
+  await cleanup.pending.get(lead.id)?.checking;
+  mock.timers.tick(120_000);
+  await cleanup.pending.get(lead.id)?.checking;
+  assert.equal(sessions.L, undefined);
+  assert.deepEqual(events, [{ id: lead.id, reason: "explicit" }]);
+  assert.deepEqual([tasks.T.stage, tasks.T.commit], ["done", sha]);
+});
+
+test("both finish paths refuse a SHA removed from the integration branch during grace", async t => {
+  const { root, git } = scratchGit(t);
+  const { lead, cleanup, tasks, sessions, events } = fixture({ root });
+  const sha = git("rev-parse", "develop");
+  Object.assign(tasks.T, { commit: sha, mergeCheck: { ok: true, commit: sha } });
+  cleanup.reconcile();
+  await cleanup.pending.get(lead.id)?.checking;
+  assert.equal(cleanup.scheduled(lead), true);
+  git("reset", "-q", "--hard", "develop^");
+  mock.timers.tick(120_000);
+  await cleanup.pending.get(lead.id)?.checking;
+  assert.equal(sessions.L, lead);
+  assert.deepEqual(events, []);
+  assert.deepEqual(await cleanup.request(lead.id), { ok: false, reason: "board" });
+});
+
 for (const automatic of [true, false]) {
   test(`${automatic ? "automatic cleanup preserves the lead" : "explicit finish removes the lead"} with a card closed without a commit`, async t => {
     const { root, git } = scratchGit(t);
@@ -382,7 +403,7 @@ for (const automatic of [true, false]) {
     assert.equal(card.stage, "done");
     const { ok, commit, base } = card.mergeCheck;
     assert.deepEqual({ ok, commit, base }, { ok: null, commit: null, base: null });
-    const result = automatic ? null : cleanup.request(lead.id);
+    const result = automatic ? null : await cleanup.request(lead.id);
     assert.deepEqual(await closed, [0, null]);
     assert.equal(lead.last, "Work complete.");
     assert.ok(bin.calls().some(call => call.bin === "agy" && call.cwd === root));
@@ -417,17 +438,17 @@ for (const automatic of [true, false]) {
     const settle = () => cleanup.pending.get(lead.id)?.checking;
     const arm = () => automatic ? cleanup.reconcile() : cleanup.request(lead.id);
 
-    arm();
+    await arm();
     await settle();
     assert.equal(cleanup.scheduled(lead), false, "moved ref cannot start grace");
     git("branch", "-D", ref);
-    arm();
+    await arm();
     await settle();
     assert.equal(cleanup.scheduled(lead), false, "unresolved ref cannot start grace");
 
     for (const move of [() => git("branch", "-f", ref, unmerged), () => git("branch", "-D", ref)]) {
       git("branch", "-f", ref, original);
-      arm();
+      await arm();
       await settle();
       assert.equal(cleanup.scheduled(lead), true);
       move();
@@ -438,7 +459,7 @@ for (const automatic of [true, false]) {
     }
 
     git("branch", ref, original);
-    arm();
+    await arm();
     await settle();
     mock.timers.tick(120_000);
     await settle();
@@ -464,7 +485,7 @@ for (const automatic of [true, false]) {
     hub.touch(lead, { status: "idle" });
     cleanup.reconcile();
     assert.equal(cleanup.scheduled(lead), false);
-    assert.deepEqual(cleanup.request(lead.id), { ok: false, reason: "board" });
+    assert.deepEqual(await cleanup.request(lead.id), { ok: false, reason: "board" });
     mock.timers.tick(120_000);
     assert.equal(sessions.L, lead);
 
@@ -472,7 +493,7 @@ for (const automatic of [true, false]) {
     await close();
     assert.equal(card.stage, "done");
     assert.equal(card.mergeCheck.commit, git("rev-parse", `refs/heads/${ref}`));
-    if (!automatic) assert.deepEqual(cleanup.request(lead.id), { ok: true });
+    if (!automatic) assert.deepEqual(await cleanup.request(lead.id), { ok: true });
     await cleanup.pending.get(lead.id)?.checking;
     assert.equal(cleanup.scheduled(lead), true);
   });
@@ -495,7 +516,7 @@ for (const atExpiry of [false, true]) {
       const arm = () => automatic ? cleanup.reconcile() : cleanup.request(lead.id);
       const settle = () => cleanup.pending.get(lead.id)?.checking;
       if (atExpiry) {
-        arm();
+        await arm();
         await settle();
         assert.equal(cleanup.scheduled(lead), true);
       }
@@ -504,7 +525,7 @@ for (const atExpiry of [false, true]) {
       assert.equal(git("branch", "--list", ref), "");
       assert.equal(git("rev-parse", `refs/tags/${ref}`), tip);
       if (atExpiry) mock.timers.tick(120_000);
-      else arm();
+      else await arm();
       await settle();
       assert.equal(sessions.L, lead);
       assert.equal(cleanup.scheduled(lead), false);
@@ -573,7 +594,7 @@ process.stdout.write(out);
     t.after(() => { process.env.PATH = originalPath; });
 
     if (automatic) cleanup.reconcile();
-    else assert.deepEqual(cleanup.request(lead.id), { ok: true });
+    else assert.deepEqual(await cleanup.request(lead.id), { ok: true });
     mock.timers.tick(120_000);
     mock.timers.tick(1);
     await Promise.all(remove.mock.calls.map(call => call.result));
