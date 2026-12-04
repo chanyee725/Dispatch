@@ -116,6 +116,38 @@ test("Codex can omit the implicit cwd from the writable roots of a merger in the
   assert.equal(proc.requests[3]?.method, "turn/start");
 });
 
+for (const worktree of [false, true]) {
+  test(`a Codex auto implementer cannot use the main checkout when worktree creation is ${worktree ? "unsuccessful" : "disabled"}`, async t => {
+    const { hub, processes } = await setup(t);
+    initRepo(hub.root);
+    if (worktree) {
+      // A conflicting branch makes Git reject the first worktree creation.
+      execFileSync("git", ["-C", hub.root, "branch", "dispatch/impl-1"]);
+    }
+    const [session] = await hub.create({ items: [{ role: "impl", perm: "auto" }], commonPrompt: "test", worktree });
+    assert.equal(hub.get(session.id).cwd, hub.root);
+    assert.equal(hub.get(session.id).worktree, false);
+    assert.equal(processes.length, 0);
+    assert.equal(hub.get(session.id).status, "error");
+    assert.match(hub.get(session.id).error, /별도 worktree/);
+  });
+}
+
+test("a saved Codex plan session in the main checkout cannot start a writable turn", async t => {
+  const { hub, processes } = await setup(t);
+  initRepo(hub.root);
+  const [session] = await hub.create({ items: [{ role: "impl", perm: "plan", effort: "low" }], commonPrompt: "test", worktree: false });
+  const [proc] = processes;
+  handshake(proc);
+  proc.send(finished());
+  proc.emit("close", 0);
+  hub.setPerm(session.id, "auto");
+  hub.send(session.id, "next");
+  assert.equal(processes.length, 1);
+  assert.equal(hub.get(session.id).status, "error");
+  assert.match(hub.get(session.id).error, /별도 worktree/);
+});
+
 test("an auto merger stops before turn/start when Codex reports missing or foreign write roots", async t => {
   const { hub, processes } = await setup(t);
   initRepo(hub.root);

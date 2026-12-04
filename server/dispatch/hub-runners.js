@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnCli } from "./cli.js";
@@ -352,6 +352,11 @@ export class HubRunners {
     const gitDir = path.join(this.root, ".git");
     const mergeRoots = s.role === "merge" && sandbox === "workspace-write" &&
       lstatSync(gitDir, { throwIfNoEntry: false })?.isDirectory() ? [this.root, gitDir] : null;
+    // A workspace-write sandbox implicitly grants its cwd. Refuse the project
+    // checkout before spawning, including saved sessions and worktree fallbacks.
+    if (sandbox === "workspace-write" && !mergeRoots && realpathSync(s.cwd) === realpathSync(this.root)) {
+      throw badRequest("Codex 자동 세션에 쓸 수 있는 별도 worktree가 필요해요");
+    }
     if (mergeRoots) args.push("-c", `sandbox_workspace_write.writable_roots=${JSON.stringify(mergeRoots)}`);
     const env = Object.entries(this.mcpEnv(s)).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(",");
     args.push("-c", `mcp_servers.dispatch.command=${JSON.stringify(process.execPath)}`,
