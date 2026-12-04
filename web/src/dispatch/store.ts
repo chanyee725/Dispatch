@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from 'react';
 import { projectTransport } from '../lib/projectTransport.ts';
 import { events } from '../lib/events.ts';
-import type { DispatchState, BoardTask, Ticket } from './types';
+import type { DispatchState, BoardSnapshot, BoardTask, Ticket } from './types';
 import type { Entry, Limits, Provider, ProviderStatus, Session, Settings, Snapshot } from '../../../shared/dispatch/types.ts';
 
 const initial = (): DispatchState => ({
@@ -28,8 +28,8 @@ export function useDispatch<T>(select: (s: DispatchState) => T): T {
   return useSyncExternalStore(subscribe, () => select(state));
 }
 export const getState = () => state;
-export function resetState() {
-  state = initial();
+export function resetState(snapshot?: BoardSnapshot) {
+  state = snapshot ? { ...initial(), ...snapshot, ready: true, online: true } : initial();
   gone.clear();
   loading.clear();
   pending = null;
@@ -171,10 +171,8 @@ function applyFetched(snap: Snapshot, p: Pending) {
 
 /** Opens the event stream; returns a close function. A server without Dispatch marks the screen unavailable. */
 export function connect(): () => void {
-  // The shared stream may already be open (another listener holds it), and the server only sends a snapshot to a
-  // new connection, so every subscribe, and every reconnect after a drop, fetches /api/state. Only the latest fetch
-  // of a still-open connect counts, and a stream snapshot that arrives first makes it moot.
-  // If Dispatch is off the state route 404s and nothing ever arrives.
+  // A selected peer already has a verified snapshot. Its fresh stream supplies changes since that read.
+  // Other mounts and reconnects still fetch state since the shared stream may already be open.
   let closed = false;
   let mine: Pending | null = null;
   const refresh = () => {
@@ -200,7 +198,7 @@ export function connect(): () => void {
     if (online && dropped) refresh();
     dropped = !online;
   }));
-  refresh();
+  if (!projectTransport.scope().remote || !state.ready) refresh();
   return () => {
     closed = true;
     if (pending === mine) pending = null;

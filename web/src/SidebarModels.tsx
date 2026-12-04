@@ -16,6 +16,7 @@ import { MODELS_CHANGED } from './settings/context';
 import { SettingsModal, closeTo } from './settings/SettingsEntry';
 import { pollLogins } from './settings/model';
 import { createModelsStore } from './settings/modelsStore';
+import { useDispatch } from './dispatch/store';
 import { useProjectScope } from './root/ProjectScope';
 import type { ProjectScope } from './lib/projectTransport';
 import { SidebarUsageCard, useUsageCard } from './SidebarUsageCard';
@@ -38,11 +39,17 @@ function createScopedModels(scope: ProjectScope) {
     scope.signal.throwIfAborted();
     return load();
   };
+  const remoteLimits = async () => {
+    // Let the verified project board paint before starting account usage work.
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    scope.signal.throwIfAborted();
+    return api.limits();
+  };
   return createModelsStore({
-    dispatch: scoped(api.dispatch),
-    providers: scoped(api.providers),
-    limits: scoped(api.limits),
-    onProviders: (fn) => events.subscribeJson<Record<string, ProviderState>>('providers', fn),
+    dispatch: scope.remote ? async () => ({ enabled: true }) : scoped(api.dispatch),
+    providers: scope.remote ? async () => ({}) : scoped(api.providers),
+    limits: scope.remote ? remoteLimits : scoped(api.limits),
+    onProviders: (fn) => scope.remote ? () => {} : events.subscribeJson<Record<string, ProviderState>>('providers', fn),
     onLimits: (fn) => events.subscribe('limits', fn),
     onConnection: (fn) => events.onConnection(fn),
     onChanged: (fn) => {
@@ -65,7 +72,8 @@ export function useModels(): Models {
   if (!store) stores.set(scope, store = createScopedModels(scope));
   const { subscribe, get, reload } = store;
   const snap = useSyncExternalStore(subscribe, get);
-  return useMemo(() => ({ ...snap, reload }), [snap, reload]);
+  const providers = useDispatch(s => scope.remote ? s.providers : null);
+  return useMemo(() => ({ ...snap, providers: providers ?? snap.providers, reload }), [snap, providers, reload]);
 }
 
 export function SidebarModels() {

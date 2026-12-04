@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { api, projectsApi } from '../../web/src/api.ts';
 import { api as boardApi } from '../../web/src/dispatch/store.ts';
+import type { BoardSnapshot } from '../../web/src/dispatch/types.ts';
 import { clearChats } from '../../web/src/shell/chatHistory.ts';
 import { createProjectPicker, createProjectTransport, projectTransport, serviceAddress, serviceProjects, verifyProject } from '../../web/src/lib/projectTransport.ts';
 
@@ -10,6 +11,10 @@ const identity = (n: number) => ({ version: '1.2.3', protocol: 1, instanceId: `1
 const local = { name: 'shell', port: 4101, current: true, identity: identity(1) };
 const peer = { name: 'peer', port: 4102, current: false, identity: identity(2) };
 const other = { name: 'other', port: 4103, current: false, identity: identity(3) };
+const snapshot = {
+  project: { name: 'peer' }, sessions: [], tasks: [], tickets: [],
+  roles: [], perms: [], models: [], providers: {}, limits: {}, settings: { guard: {} },
+} as BoardSnapshot;
 const remote = { origin: 'http://localhost:4102', target: peer.identity, source: local.identity };
 
 test('project destinations use only integer registry ports and supported shell loopback hostnames', () => {
@@ -36,15 +41,15 @@ test('project summaries preserve valid waiting counts and accept older peers', (
 
 test('unknown, superseded and replaced registrations cannot change the selection', async () => {
   let registry = [local, peer, other];
-  const handshakes = new Map<string, (value: boolean) => void>();
+  const handshakes = new Map<string, (value: BoardSnapshot | null) => void>();
   const picker = createProjectPicker(shell, () => registry, ({ target }) => new Promise(resolve => handshakes.set(target.instanceId, resolve)));
   assert.deepEqual(await picker.pick(9999), { kind: 'ignored' });
   const first = picker.pick(peer.port);
   const second = picker.pick(other.port);
-  handshakes.get(peer.identity.instanceId)?.(true);
+  handshakes.get(peer.identity.instanceId)?.(snapshot);
   assert.deepEqual(await first, { kind: 'ignored' });
   registry = [local, peer, { ...other, identity: identity(4) }];
-  handshakes.get(other.identity.instanceId)?.(true);
+  handshakes.get(other.identity.instanceId)?.(snapshot);
   assert.deepEqual(await second, { kind: 'unavailable', href: 'http://localhost:4103/#board' });
   assert.deepEqual(await picker.pick(local.port), { kind: 'selected', remote: null });
 });
@@ -91,7 +96,7 @@ test('only the active scope can send project requests and remote routing keeps o
 
 test('the protected state read must accept both instances and return board data before selection', async (t) => {
   let requested = 0;
-  let response = () => Response.json({ sessions: [] });
+  let response = () => Response.json(snapshot);
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     assert.equal(url, 'http://localhost:4102/api/state');
     assert.equal(init?.method, 'GET');
@@ -102,10 +107,10 @@ test('the protected state read must accept both instances and return board data 
     return response();
   });
   const pick = (destination = peer) => createProjectPicker(shell, () => [local, destination], verifyProject).pick(peer.port);
-  assert.equal((await pick()).kind, 'selected');
+  assert.deepEqual(await pick(), { kind: 'selected', remote, snapshot });
   response = () => Response.json({ sessions: [] }, { status: 403 });
   assert.equal((await pick()).kind, 'unavailable');
-  response = () => Response.json({ status: 'unexpected' });
+  response = () => Response.json({ sessions: [] });
   assert.equal((await pick()).kind, 'unavailable');
   assert.equal((await pick({ ...peer, identity: { ...peer.identity, version: '1.0.0' } })).kind, 'incompatible');
   assert.equal(requested, 3);

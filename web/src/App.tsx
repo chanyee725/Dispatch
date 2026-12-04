@@ -1,7 +1,7 @@
 // The app shell: the sidebar (project folders, models, settings, theme) and the 세션 보드 beside it, with
 // the agent live panel, dialogs and toasts over them. The address picks the board's tab and scope
 // (`#board…`, projectNav.ts).
-import { lazy, Suspense, useCallback, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { toast } from 'sonner';
 import { projectTransport, type Selection } from './lib/projectTransport';
@@ -9,7 +9,7 @@ import { ProjectScopeContext } from './root/ProjectScope';
 import { useServiceProjects } from './root/useServiceProjects';
 import { cancelDialogs } from './appDialog';
 import { useProjectList } from './dispatch/useProjectList';
-import { resetState } from './dispatch/store';
+import { connect, resetState } from './dispatch/store';
 import { clearIssueTarget } from './live/issueStore';
 import { Sidebar } from './Sidebar';
 import { SidebarInset, SidebarProvider } from './components/ui/sidebar';
@@ -47,10 +47,11 @@ export function App() {
   const [boardOpen, setBoardOpen] = useState<{ id: string; n: number } | null>(null);
 
   const [scope, setScope] = useState(projectTransport.scope);
+  useEffect(() => connect(), [scope]);
   const projectList = useProjectList(scope);
   const owner = historyOwner(scope);
   const selectedPort = scope.remote ? Number(new URL(scope.remote.origin).port) : null;
-  const selectProject = useCallback(({ remote }: Selection) => {
+  const selectProject = useCallback(({ remote, snapshot }: Selection) => {
     const active = projectTransport.scope().remote;
     if (active?.origin === remote?.origin && active?.target.instanceId === remote?.target.instanceId &&
         active?.source.instanceId === remote?.source.instanceId) return;
@@ -58,7 +59,7 @@ export function App() {
       const next = projectTransport.activate(remote);
       setScope(next);
       replaceProjectHash(withoutProjectScope(window.location.hash, { folder: true, agent: true }), historyOwner(next));
-      resetState();
+      resetState(snapshot);
       cancelDialogs();
       clearLiveTarget();
       clearIssueTarget();

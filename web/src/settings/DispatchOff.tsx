@@ -9,9 +9,10 @@ import { ThemeSwitch } from '../ThemeSwitch';
 import { offReason, type SettingsLoad } from './model';
 
 /** GET /api/dispatch once; null while loading. A failed request reads as off with no reason. */
-export function useDispatchStatus(): DispatchStatus | null {
+export function useDispatchStatus(load = true): DispatchStatus | null {
   const [status, setStatus] = useState<DispatchStatus | null>(null);
   useEffect(() => {
+    if (!load) return;
     let alive = true;
     api.dispatch().then(
       (s) => alive && setStatus(s),
@@ -20,7 +21,7 @@ export function useDispatchStatus(): DispatchStatus | null {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [load]);
   return status;
 }
 
