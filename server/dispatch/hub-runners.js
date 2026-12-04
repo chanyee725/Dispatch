@@ -3,9 +3,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnCli } from "./cli.js";
 import { redact } from "./redact.js";
-import { CHILD_PROMPT, SPAWN_PROMPT, WRITING } from "./roles.js";
+import { CHILD_PROMPT, SPAWN_PROMPT, WRITING, pushWorkflowPrompt } from "./roles.js";
 import { replyStyle } from "./style.js";
 import { effectiveRoles } from "./settings.js";
+import { pushGuardEnv } from "./push-guard.js";
 import { codexTurn } from "./codex-turn.js";
 import { isQuotaError } from "./limits.js";
 import { checkKey, ctxOver } from "./state.js";
@@ -53,6 +54,11 @@ export class HubRunners {
   }
 
   /** @this {import("./hub-util.js").HubThis} */
+  sessionEnv(s) {
+    return pushGuardEnv(sessionEnv(s), this.root, this.store.file);
+  }
+
+  /** @this {import("./hub-util.js").HubThis} */
   systemPrompt(s) {
     // The merge role integrates in the project folder, which is separate from the lead's worktree.
     const where = s.canSpawn && s.worktree
@@ -65,7 +71,15 @@ export class HubRunners {
     const prompt = s.prompt ?? effectiveRoles(this.roles, this.store, this.models).find(r => r.id === s.role)?.prompt;
     // Docs mode (#856): every role writes in the documents style (i-have-adhd rules, #737), not only 문서화.
     const writing = s.mode === "docs" && !prompt?.includes(WRITING) ? WRITING : "";
-    return [prompt, writing, (s.canSpawn ? SPAWN_PROMPT : CHILD_PROMPT) + where + checkout, this.team().replyStyle ? replyStyle() : ""].filter(Boolean).join("\n\n");
+    const team = this.team();
+    return [prompt, writing, pushWorkflowPrompt(s.role, team.allowedPushBranches ?? []),
+      (s.canSpawn ? SPAWN_PROMPT : CHILD_PROMPT) + where + checkout, team.replyStyle ? replyStyle() : ""].filter(Boolean).join("\n\n");
+  }
+
+  /** @this {import("./hub-util.js").HubThis} */
+  withPushWorkflow(s, prompt) {
+    const workflow = pushWorkflowPrompt(s.role, this.team().allowedPushBranches);
+    return workflow ? `${workflow}\n\n[작업]\n${prompt}` : prompt;
   }
 
   /** @this {import("./hub-util.js").HubThis} */
@@ -198,7 +212,7 @@ export class HubRunners {
     const gh = ghPrDenied(s.role);
     if (gh.length) args.push("--disallowedTools", ...gh);
     // DISPATCH_URL / DISPATCH_SESSION let the plugin's length hook (hooks/long-session.mjs) find this session.
-    const proc = this.spawnCli("claude", args, { cwd: s.cwd, env: { ...sessionEnv(s), DISPATCH_URL: `http://127.0.0.1:${this.port}`, DISPATCH_SESSION: s.id }, stdio: ["pipe", "pipe", "pipe"] });
+    const proc = this.spawnCli("claude", args, { cwd: s.cwd, env: { ...this.sessionEnv(s), DISPATCH_URL: `http://127.0.0.1:${this.port}`, DISPATCH_SESSION: s.id }, stdio: ["pipe", "pipe", "pipe"] });
     s._costBase = s.cost;
     const settleStart = this.attach(s, proc, "close", onStart);
     const r = this.rt(s.id);
@@ -345,8 +359,8 @@ export class HubRunners {
       "-c", `mcp_servers.dispatch.env={${env}}`,
       "-c", `mcp_servers.dispatch.default_tools_approval_mode="approve"`);
     const system = this.systemPrompt(s);
-    const text = (first || s.role === "merge") && system ? `[역할]\n${system}\n\n[작업]\n${prompt}` : prompt;
-    const proc = this.spawnCli("codex", args, { cwd: s.cwd, env: sessionEnv(s), stdio: ["pipe", "pipe", "pipe"] });
+    const text = (first || s.role === "merge") && system ? `[역할]\n${system}\n\n[작업]\n${prompt}` : this.withPushWorkflow(s, prompt);
+    const proc = this.spawnCli("codex", args, { cwd: s.cwd, env: this.sessionEnv(s), stdio: ["pipe", "pipe", "pipe"] });
     const settleStart = this.attach(s, proc, "close", onStart);
     this.cancelAutoRemove(s.id);
     runtime.lastText = "";
@@ -428,12 +442,12 @@ export class HubRunners {
     if (!mode) throw badRequest("알 수 없는 권한 모드예요");
     const first = !s.providerSessionId;
     const system = this.systemPrompt(s);
-    const textPrompt = (first || s.role === "merge") && system ? `[역할]\n${system}\n\n[작업]\n${prompt}` : prompt;
+    const textPrompt = (first || s.role === "merge") && system ? `[역할]\n${system}\n\n[작업]\n${prompt}` : this.withPushWorkflow(s, prompt);
     const args = ["-p", textPrompt, "--output-format", "stream-json", "--model", s.model, "--mode", mode];
     if (s.effort) args.push("--effort", s.effort);
     if (s.providerSessionId) args.push("--conversation", s.providerSessionId);
     // Same environment as Claude/Codex (headless Playwright, own git env), plus the MCP variables.
-    const env = { ...sessionEnv(s), ...this.mcpEnv(s) };
+    const env = { ...this.sessionEnv(s), ...this.mcpEnv(s) };
     const proc = this.spawnCli("agy", args, { cwd: s.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     const settleStart = this.attach(s, proc, "close", onStart);
     // One agy process is one turn. Its answer arrives as text_delta chunks; they add up in `turn.text`.

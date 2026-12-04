@@ -69,12 +69,26 @@ test("the lead hands PRs and merges to the two roles and runs neither command it
   assert.doesNotMatch(role("impl").prompt + CHILD_PROMPT, /gh pr (create|merge)/);
 });
 
-test("team rules: leads and implementers open no PR and merge nothing; the two roles check open PRs", async () => {
+test("team rules reserve PRs and integration for the dedicated roles and guard duplicate PRs", async () => {
   const { readFileSync } = await import("node:fs");
   const rules = readFileSync(new URL("../../plugin/skills/dispatch-team/reference/rules.md", import.meta.url), "utf8");
-  assert.match(rules, /Leads and implementers open no PR and merge nothing/);
-  assert.match(rules, /PR role \(`pr`\): changes no code/);
-  assert.match(rules, /Merge role \(`merge`, one per project\): the only one who runs `gh pr merge --merge`/);
-  assert.match(rules, /two or more: stop and report/);
+  assert.match(rules, /The `pr` role alone opens PRs/);
+  assert.match(rules, /The shared `merge` role alone integrates reviewed work/);
+  assert.match(rules, /Leads and implementers do neither/);
+  assert.match(rules, /stops if another open PR covers the issue/);
   assert.doesNotMatch(rules, /The main session merges/);
+});
+
+test("runner delivers the local-only branch policy to the lead, implementer, reviewer, PR and merge roles", async () => {
+  const { HubRunners } = await import("../../server/dispatch/hub-runners.js");
+  const prompt = id => HubRunners.prototype.systemPrompt.call({
+    team: () => ({ allowedPushBranches: ["release/stable", "develop"], replyStyle: false }),
+  }, { role: id, canSpawn: id === "lead", prompt: role(id).prompt });
+  assert.match(prompt("lead"), /allowedPushBranches:.*release\/stable/);
+  assert.match(prompt("lead"), /PR 담당에게 맡기지 않는다/);
+  assert.match(prompt("impl"), /작업 브랜치를 푸시하지 않는다/);
+  assert.match(prompt("review"), /전체 SHA.*must-fix 없음/);
+  assert.match(prompt("pr"), /PR을 열지 않는다/);
+  assert.match(prompt("merge"), /integrationTarget/);
+  assert.match(prompt("merge"), /risky.*웹 병합 승인/);
 });

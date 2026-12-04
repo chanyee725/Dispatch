@@ -212,7 +212,13 @@ export const TEAM_TOGGLES: { id: TeamToggleId; label: string; def: boolean; hint
   { id: 'autoRotateLong', label: '오래 쓴 세션 자동 교체', def: true, hint: '누적 토큰이 한도를 넘으면 턴이 끝난 뒤 같은 설정의 새 세션으로 바꿔요. 인계 내용과 팀원, 작업 보드도 옮겨요.' },
 ];
 
-export type TeamValues = Record<TeamNumberId, number> & Record<TeamToggleId, boolean> & { roleModels: Record<string, string> };
+export type TeamValues = Record<TeamNumberId, number> & Record<TeamToggleId, boolean> & {
+  allowedPushBranches: string[];
+  roleModels: Record<string, string>;
+};
+
+export const parsePushBranches = (text: string) => [...new Set(text.split(/\r?\n/).map((name) => name.trim()).filter(Boolean))];
+export const samePushBranches = (a: string[] = [], b: string[] = []) => a.length === b.length && a.every((name, index) => name === b[index]);
 
 /**
  * The form's values from saved team settings and the roles. A role's model is the saved override when there is one,
@@ -222,7 +228,8 @@ export type TeamValues = Record<TeamNumberId, number> & Record<TeamToggleId, boo
 export function teamValues(team: Record<string, unknown> | undefined, roles: readonly { id: string; model: string }[]): TeamValues {
   const t = team ?? {};
   const rm = t.roleModels && typeof t.roleModels === 'object' ? (t.roleModels as Record<string, unknown>) : {};
-  const out = { roleModels: Object.fromEntries(roles.map((r) => [r.id, typeof rm[r.id] === 'string' && rm[r.id] ? (rm[r.id] as string) : r.model])) } as TeamValues;
+  const allowedPushBranches = Array.isArray(t.allowedPushBranches) ? t.allowedPushBranches.filter((name): name is string => typeof name === 'string') : [];
+  const out = { allowedPushBranches, roleModels: Object.fromEntries(roles.map((r) => [r.id, typeof rm[r.id] === 'string' && rm[r.id] ? (rm[r.id] as string) : r.model])) } as TeamValues;
   for (const f of TEAM_NUMBERS) out[f.id] = typeof t[f.id] === 'number' ? (t[f.id] as number) : f.def;
   for (const f of TEAM_TOGGLES) out[f.id] = typeof t[f.id] === 'boolean' ? (t[f.id] as boolean) : f.def;
   return out;
@@ -233,6 +240,7 @@ export function teamPatch(saved: TeamValues, next: TeamValues): Record<string, u
   const out: Record<string, unknown> = {};
   for (const f of TEAM_NUMBERS) if (next[f.id] !== saved[f.id]) out[f.id] = next[f.id];
   for (const f of TEAM_TOGGLES) if (next[f.id] !== saved[f.id]) out[f.id] = next[f.id];
+  if (next.allowedPushBranches && !samePushBranches(saved.allowedPushBranches, next.allowedPushBranches)) out.allowedPushBranches = next.allowedPushBranches;
   const rm: Record<string, string> = {};
   for (const [role, model] of Object.entries(next.roleModels)) if (model && model !== saved.roleModels[role]) rm[role] = model;
   if (Object.keys(rm).length) out.roleModels = rm;
@@ -275,13 +283,19 @@ export function teamNumberErrors(texts: Partial<Record<TeamNumberId, string>>): 
 }
 
 /** What the team form shows: number fields as typed text, the switches and each role's chosen model. */
-export type TeamFormState = { texts: Record<TeamNumberId, string>; toggles: Record<TeamToggleId, boolean>; roleModels: Record<string, string> };
+export type TeamFormState = {
+  texts: Record<TeamNumberId, string>;
+  toggles: Record<TeamToggleId, boolean>;
+  pushBranchesText: string;
+  roleModels: Record<string, string>;
+};
 
 /** The form for saved values, nothing edited. */
 export function teamForm(v: TeamValues): TeamFormState {
   return {
     texts: Object.fromEntries(TEAM_NUMBERS.map((f) => [f.id, String(v[f.id])])) as Record<TeamNumberId, string>,
     toggles: Object.fromEntries(TEAM_TOGGLES.map((f) => [f.id, v[f.id]])) as Record<TeamToggleId, boolean>,
+    pushBranchesText: v.allowedPushBranches.join('\n'),
     roleModels: { ...v.roleModels },
   };
 }
@@ -301,7 +315,10 @@ export function resyncTeamForm(prev: TeamValues, next: TeamValues, form: TeamFor
     const shown = form.roleModels[role];
     roleModels[role] = shown === undefined || shown === prev.roleModels[role] ? model : shown;
   }
-  return { texts, toggles, roleModels };
+  const pushBranchesText = samePushBranches(parsePushBranches(form.pushBranchesText), prev.allowedPushBranches)
+    ? next.allowedPushBranches.join('\n')
+    : form.pushBranchesText;
+  return { texts, toggles, roleModels, pushBranchesText };
 }
 
 /**
@@ -378,10 +395,10 @@ export const isSection = (v: unknown): v is SectionId => SECTIONS.some((s) => s.
 /** The section to open: the one asked for, else the remembered one, else 일반. */
 export const firstSection = (asked: unknown, remembered: unknown): SectionId => (isSection(asked) ? asked : isSection(remembered) ? remembered : 'general');
 /** The team fields each team-backed section edits and saves (only these are validated and sent from that section). */
-export const SECTION_FIELDS: Partial<Record<SectionId, { numbers: TeamNumberId[]; toggles: TeamToggleId[]; roleModels?: true }>> = {
+export const SECTION_FIELDS: Partial<Record<SectionId, { numbers: TeamNumberId[]; toggles: TeamToggleId[]; roleModels?: true; pushBranches?: true }>> = {
   general: { numbers: [], toggles: ['replyStyle'] },
   roles: { numbers: [], toggles: [], roleModels: true },
-  team: { numbers: ['rotateLead', 'rotateOthers', 'maxChildren', 'maxLeadInbox', 'autoRemoveGraceSec'], toggles: ['autoRemoveDone', 'autoRemoveFinishedLeads', 'autoRotateLong'] },
+  team: { numbers: ['rotateLead', 'rotateOthers', 'maxChildren', 'maxLeadInbox', 'autoRemoveGraceSec'], toggles: ['autoRemoveDone', 'autoRemoveFinishedLeads', 'autoRotateLong'], pushBranches: true },
   folders: { numbers: [], toggles: ['shareDeps', 'dropWorktrees'] },
   stuck: { numbers: ['stuckFails', 'stuckSilentMinutes', 'stuckMismatchMinutes', 'stuckEtaRatio'], toggles: [] },
 };
@@ -433,8 +450,9 @@ export function settingsLoad(status: { enabled: boolean; reason?: string; messag
  * The values one section saves: the saved values with only that section's fields taken from the form, so another
  * section's unsaved edits are never sent with it (#624). Number texts must already be read (`nums`).
  */
-export function sectionNext(saved: TeamValues, form: TeamFormState, nums: Partial<Record<TeamNumberId, number>>, fields: { numbers: readonly TeamNumberId[]; toggles: readonly TeamToggleId[]; roleModels?: true }): TeamValues {
+export function sectionNext(saved: TeamValues, form: TeamFormState, nums: Partial<Record<TeamNumberId, number>>, fields: { numbers: readonly TeamNumberId[]; toggles: readonly TeamToggleId[]; roleModels?: true; pushBranches?: true }): TeamValues {
   const next: TeamValues = { ...saved, roleModels: fields.roleModels ? { ...form.roleModels } : { ...saved.roleModels } };
+  if (fields.pushBranches) next.allowedPushBranches = parsePushBranches(form.pushBranchesText);
   for (const id of fields.numbers) if (typeof nums[id] === 'number') next[id] = nums[id]!;
   for (const id of fields.toggles) next[id] = form.toggles[id];
   return next;

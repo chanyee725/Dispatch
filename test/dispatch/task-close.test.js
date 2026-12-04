@@ -384,7 +384,9 @@ for (const prefix of ["", "refs/remotes/"]) {
     g("push", "-q", origin, "feat/905-done:refs/heads/team/feat/x");
     g("push", "-q", team, "feat/903-open:refs/heads/feat/x");
     g("remote", "add", "origin", origin);
-    g("remote", "add", "origin/team", team);
+    // New Git rejects adding overlapping names, but repositories can still have this older configuration.
+    g("config", "remote.origin/team.url", team);
+    g("config", "remote.origin/team.fetch", "+refs/heads/*:refs/remotes/origin/team/*");
     g("fetch", "-q", "origin/team");
     const { hub, store } = await makeHub(dir);
     store.data.tasks = { a: task("a", { commit: candidate, stage: "blocked" }) };
@@ -448,6 +450,7 @@ test("a blocked merger closes from the reviewed remote SHA without a lead report
   assert.equal(card.mergeCheck.remoteTip, remoteTip);
   assert.equal(card.blockedReason, undefined);
   assert.match(card.note, /기본 체크아웃.*서비스 재시작/);
+  assert.match(card.note, /기본 체크아웃 갱신에 실패했어요/);
   for (const id of ["open", "impl", "abbreviated"]) assert.equal(store.data.tasks[id].stage, "blocked");
   assert.equal(g("rev-parse", "HEAD"), head);
   assert.equal(readFileSync(path.join(dir, "a.txt"), "utf8"), "uncommitted edit\n");

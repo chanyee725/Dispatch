@@ -2,8 +2,8 @@
 // only its own team fields (SECTION_FIELDS), sending only the changed ones through POST /api/settings `team`; the server
 // checks every range again. Saved values that change elsewhere follow in fields not edited (#615). With Dispatch off the
 // fields show read-only with the reason (#620).
-// Numbers and switches only: no account, email or token is read here.
 import { useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Textarea } from '../../components/ui/textarea';
 import { api, useDispatch } from '../../dispatch/store';
 import { cn } from '../../lib/utils';
 import { useDirtyMark, useSettingsLoad } from '../context';
@@ -108,6 +108,27 @@ export function TeamFieldsForm({ section, title, hint, testId }: { section: Team
       {shown && (
         <form ref={formRef} noValidate onSubmit={(e) => void submit(e)} aria-label={title} className="flex flex-col gap-4">
           <fieldset disabled={off} aria-describedby={off ? offId : undefined} className="flex min-w-0 flex-col gap-3 disabled:opacity-60 [&>.settings-row+.settings-row]:-mt-3">
+            {section === 'team' && (
+              <div className="flex flex-col gap-1">
+                <label htmlFor="team-push-branches" className="text-sm font-medium">원격 푸시 허용 브랜치</label>
+                <span id="team-push-branches-hint" className="text-xs text-muted-foreground">
+                  이 프로젝트에만 적용돼요. 정확한 브랜치 이름을 한 줄에 하나씩 입력해요. 비워 두면 기존 GitHub PR 흐름을 사용해요.
+                </span>
+                <Textarea
+                  id="team-push-branches"
+                  aria-describedby="team-push-branches-hint"
+                  rows={2}
+                  spellCheck={false}
+                  autoCapitalize="none"
+                  value={form.pushBranchesText}
+                  onChange={(e) => {
+                    setForm((s) => ({ ...s, pushBranchesText: e.target.value }));
+                    setNote({ text: '' });
+                  }}
+                  className="field-sizing-fixed rounded-control border-(--line-strong) bg-card font-mono shadow-none dark:bg-card"
+                />
+              </div>
+            )}
             {numbers.map((f) => {
               const id = `${section}-${f.id}`;
               const err = errors[f.id];

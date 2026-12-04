@@ -5,7 +5,7 @@ import { spawnCli } from "./cli.js";
 import { conflictingTaskOwner, resolveTaskLead, resolveTaskOwner, survivingTaskOwner, taskSessionByReference } from "../../shared/dispatch/task-assignment.ts";
 import { redact } from "./redact.js";
 import { permissionResponse } from "./permission-response.js";
-import { branchStatus, dropWorktree, integrationBranch, prepareWorkdir, verifyMerged } from "./git.js";
+import { branchStatus, dropWorktree, integrationBranch, isFullCommitSha, prepareWorkdir, resolveBranchTip, verifyMerged } from "./git.js";
 import { clearTaskEta, defaultEta, enterStage, invalidateTaskEta, taskUsesEta } from "./tasks.js";
 import { CHECKOUT_PENDING_NOTE, closeEvidence, reviewedMerge, shouldAutoClose, taskIssue } from "./task-close.js";
 import { NAMES } from "./roles.js";
@@ -34,7 +34,7 @@ export { AGY_MODES, CODEX_SANDBOX, PROVIDERS, PROVIDER_NAMES, UNSUPPORTED_MODEL,
 // Compare the fields that identify what was checked and who owns the card.
 function sameTaskCandidate(tasks, task, snapshot) {
   return tasks[snapshot.id] === task &&
-    ["id", "lead", "folder", "owner", "ownerId", "title", "commit", "stage"].every(key => task[key] === snapshot[key]);
+    ["id", "lead", "folder", "owner", "ownerId", "title", "commit", "stage", "integrationTarget"].every(key => task[key] === snapshot[key]);
 }
 
 const workingStatus = status => status === "starting" || status === "running";
@@ -506,6 +506,25 @@ export class Hub extends EventEmitter {
     }
     const blockedReason = input.stage === "blocked" || input.blocked_reason !== undefined
       ? waitingReason(input.blocked_reason ?? input.note ?? t?.blockedReason, "대기 사유") : undefined;
+    const { allowedPushBranches } = this.team();
+    const localIntegration = t ? t.localIntegration === true : allowedPushBranches.length > 0;
+    let target = t?.integrationTarget ?? null;
+    if (input.integrationTarget !== undefined) {
+      if (!localIntegration || !allowedPushBranches.includes(input.integrationTarget)) {
+        throw badRequest("허용 목록에 있는 통합 브랜치를 지정해 주세요");
+      }
+      if (target && target !== input.integrationTarget) throw badRequest("카드에 지정한 통합 브랜치는 바꿀 수 없어요");
+      target = input.integrationTarget;
+    } else if (!t && localIntegration) {
+      const base = await integrationBranch(this.root);
+      target = allowedPushBranches.includes(base) ? base : allowedPushBranches.length === 1 ? allowedPushBranches[0] : null;
+      // Resolve the default before publishing the card, then recheck any concurrent create or settings change.
+      if (this.team().allowedPushBranches.join("\n") !== allowedPushBranches.join("\n") ||
+          (owner && this.get(lead) !== owner) ||
+          Object.values(all).some(card => card.lead === lead && card.title === title && card.stage !== "done")) {
+        throw Object.assign(new Error("작업이나 푸시 설정이 바뀌었어요. 다시 시도하세요"), { status: 409 });
+      }
+    }
     if (!t) {
       if (!title) throw new Error("title이 필요해요");
       // Closing work by creating a fresh "done" task left the real one open with a stale eta.
@@ -515,7 +534,7 @@ export class Hub extends EventEmitter {
       }
       const now = Date.now();
       const folder = lead == null ? undefined : this.get(lead)?.folder;
-      t = { id: randomUUID(), lead, ...(folder !== undefined && { folder }), title, stage: "plan", createdAt: now,
+      t = { id: randomUUID(), lead, ...(folder !== undefined && { folder }), ...(localIntegration && { localIntegration, integrationTarget: target }), title, stage: "plan", createdAt: now,
         stageAt: now, stages: [{ stage: "plan", at: now }], owner: null, etaAt: null, note: "" };
       all[t.id] = t;
       created = true;
@@ -523,9 +542,12 @@ export class Hub extends EventEmitter {
     const commit = input.commit === undefined ? t.commit : String(input.commit || "").trim().slice(0, 80) || null;
     let stage = input.stage && STAGES.includes(input.stage) && input.stage !== t.stage ? input.stage : null;
     if (stage === "done") {
-      if (commit) {
+      if (commit || localIntegration) {
         const snapshot = { ...t };
-        const check = await verifyMerged(this.root, commit);
+        const check = localIntegration && target && allowedPushBranches.includes(target) &&
+          (snapshot.stage !== "merge" || !isFullCommitSha(snapshot.commit) || snapshot.commit.toLowerCase() !== commit?.toLowerCase())
+          ? { ok: false, commit, base: target, reason: "병합 단계에 기록한 검토 커밋의 전체 SHA를 넣어 주세요" }
+          : await verifyMerged(this.root, commit, { localIntegration, integrationTarget: target, allowedPushBranches });
         if (all[t.id] !== t || t.lead !== snapshot.lead) {
           throw Object.assign(new Error("병합을 확인하는 동안 작업 관리자가 바뀌었어요"), { status: 409 });
         }
@@ -533,6 +555,9 @@ export class Hub extends EventEmitter {
           throw Object.assign(new Error("병합을 확인하는 동안 작업이 바뀌었어요. 현재 카드로 다시 시도하세요"), { status: 409 });
         }
         this.assertTaskNotParking(t.id);
+        if (localIntegration && check.ok && !this.team().allowedPushBranches.includes(target)) {
+          throw Object.assign(new Error("통합 브랜치가 허용 목록에서 빠졌어요"), { status: 409 });
+        }
         if (assignedOwner) assignedOwner = resolveTaskOwner({ ...assignment, ownerId: assignedOwner.id }, this.sessions);
         t.mergeCheck = { ...check, candidate: commit, at: Date.now() };
         if (!check.ok) stage = null; // stays open; the attention strip shows mergeCheck
@@ -541,7 +566,8 @@ export class Hub extends EventEmitter {
       }
     }
     if (title) t.title = title;
-    if (input.commit !== undefined) {
+    if (localIntegration) t.integrationTarget = target;
+    if (input.commit !== undefined && !(localIntegration && input.stage === "done" && stage !== "done")) {
       // A review can finish after a newer candidate is already on the board.
       if (COMMIT_SHA.test(t.commit ?? "") && t.commit !== commit) {
         const previous = this.previousTaskCommits.get(t) ?? new Set();
@@ -663,12 +689,11 @@ export class Hub extends EventEmitter {
         .map(task => ({ task, snapshot: { ...task } }));
       if (!open.length) return [];
       let prs = null;
-      if (issues?.allPrs) {
+      if (issues?.allPrs && open.some(({ snapshot }) => !snapshot.localIntegration)) {
         const r = await issues.allPrs().catch(() => null);
         prs = r?.ok ? r.prs : null;
       }
       const issueState = issues?.issueState ? n => issues.issueState(n).catch(() => null) : async () => null;
-      const verify = c => verifyMerged(this.root, c);
       let base = null;
       const branchState = async b => {
         // A leading "-" would read as an option to git.
@@ -679,14 +704,17 @@ export class Hub extends EventEmitter {
       const closed = [];
       let changed = false;
       for (const { task: t, snapshot } of open) {
+        const verify = c => verifyMerged(this.root, c, { ...snapshot, allowedPushBranches: this.team().allowedPushBranches });
         const ev = await closeEvidence(snapshot, { verify, branchState, prs, issueState });
         if (this.parkWrites?.has(t.id) || !sameTaskCandidate(this.store.data.tasks, t, snapshot)) continue;
+        if (snapshot.localIntegration && ev.ok && !this.team().allowedPushBranches.includes(snapshot.integrationTarget)) continue;
         const now = Date.now();
         if (ev.ok) {
           t.mergeCheck = { ok: true, commit: ev.commit ?? null, base: ev.base ?? null, reason: null, auto: true, via: ev.via, evidence: ev.evidence, candidate: snapshot.commit ?? null, issue: taskIssue(snapshot), at: now,
-            ...(ev.remoteTip && { remoteTip: ev.remoteTip, localSync: ev.localSync }) };
+            ...(ev.remoteTip && { remoteTip: ev.remoteTip, localSync: ev.localSync }),
+            ...(ev.remote && { remote: ev.remote }) };
           if (ev.remoteTip && reviewedMerge(snapshot)) {
-            t.note = [CHECKOUT_PENDING_NOTE, t.note].filter(Boolean).join(" ").slice(0, 200);
+            t.note = [CHECKOUT_PENDING_NOTE, t.note || t.blockedReason].filter(Boolean).join(" ").slice(0, 200);
           }
           enterStage(t, "done", now);
           delete t.blockedReason;
@@ -894,6 +922,19 @@ export class Hub extends EventEmitter {
       if (active + total > max) throw new Error(`관리자 한 명이 동시에 둘 수 있는 세션은 ${max}개까지예요 (현재 ${active}개)`);
     }
 
+    const startPoints = new Map();
+    for (const it of items) {
+      if (it.taskId === undefined) continue;
+      const tasks = this.store.data.tasks ?? {};
+      const task = typeof it.taskId === "string" && Object.hasOwn(tasks, it.taskId) ? tasks[it.taskId] : null;
+      if (!task || !parent || task.lead !== parent || task.stage === "done") throw badRequest("이 관리자의 열린 작업 카드를 지정해 주세요");
+      if (!task.localIntegration) continue;
+      const target = task.integrationTarget;
+      if (!target || !this.team().allowedPushBranches.includes(target)) throw badRequest("허용 목록에 있는 통합 브랜치를 지정해 주세요");
+      const sha = await resolveBranchTip(this.root, target);
+      if (!sha) throw badRequest("지정한 통합 브랜치를 프로젝트에서 찾을 수 없어요");
+      startPoints.set(it, sha);
+    }
     const made = [];
     for (const it of items) {
       const role = roles.find(r => r.id === it.role);
@@ -901,7 +942,8 @@ export class Hub extends EventEmitter {
       for (let k = 0; k < (it.n || 1); k++) {
         const n = ++this.store.data.seq;
         const slug = `${role.id}-${n}`;
-        const wd = await prepareWorkdir(this.root, slug, worktree, { shareDeps: this.team().shareDeps, ...(this.store.layout && { worktrees: this.store.layout.worktrees }) });
+        const wd = await prepareWorkdir(this.root, slug, worktree, { shareDeps: this.team().shareDeps,
+          startPoint: startPoints.get(it), ...(this.store.layout && { worktrees: this.store.layout.worktrees }) });
         const s = this.newSession({ n, role, model, it, wd, parent, folder: top });
         if (originalParent && originalParent !== this.get(parent)) {
           if (wd.worktree) await dropWorktree(this.root, wd.cwd);
@@ -1055,7 +1097,7 @@ export class Hub extends EventEmitter {
       const queued = s.parent && !s.canSpawn && (s.status === "running" || s.status === "waiting" || r.pendingClaudeInputs?.size);
       const uuid = queued ? randomUUID() : undefined;
       const pending = uuid ? (r.pendingClaudeInputs ??= new Set()) : null;
-      const line = JSON.stringify({ type: "user", uuid, message: { role: "user", content: userContent(text, images) } }) + "\n";
+      const line = JSON.stringify({ type: "user", uuid, message: { role: "user", content: userContent(this.withPushWorkflow(s, text), images) } }) + "\n";
       let writeFailed = false;
       const written = error => {
         writeFailed = Boolean(error);
