@@ -38,11 +38,18 @@ test("the merge role stops on two open PRs for one issue and checks review and r
   assert.match(p, /must-fix 없음/);
   assert.match(p, /둘 이상이면 "같은 이슈 PR 여러 개 · #a #b"로 보고하고 멈춘다/);
   assert.match(p, /risky lane이면 관리자가 사용자의 웹 병합 승인을 전했다/);
-  const order = ["gh pr list --state open", "gh pr merge <번호> --merge", "git merge --ff-only origin/develop", 'stage: "done"'];
+  assert.match(p, /PR 대상은 develop이고 끝 커밋은 요청받은 전체 SHA와 같다/);
+  const order = ["gh pr list --state open", "gh pr merge <번호> --merge", 'stage: "done"'];
   const at = order.map(s => p.indexOf(s));
   assert.ok(at.every(i => i >= 0), `all steps named: ${at}`);
-  assert.deepEqual([...at].sort((a, b) => a - b), at, "checks, merge, fast-forward, then the task closes");
+  assert.deepEqual([...at].sort((a, b) => a - b), at, "checks, merge, then the task closes");
   assert.match(p, /commit에는 develop에 들어간 검토 대상의 전체 SHA를 넣는다/);
+  assert.match(p, /카드 메모와 머지 보고에 각각 '남은 수동 단계'를 한 번/);
+  assert.match(p, /기본 체크아웃 갱신, 후속 명령\(빌드 등\), 서비스 재시작 필요 여부/);
+  assert.match(p, /이미 최신이거나 해당 없음/);
+  assert.match(p, /수동 단계는 실행하지 않는다.*수동 단계와 관계없이 카드를 닫고 보고한다/);
+  assert.match(p, /수동 단계에 대한 사용자 질문이나 응답을 기다리지 않는다/);
+  assert.doesNotMatch(p, /git (fetch|merge)\b|merge-(checkout|pr)\.js/);
   assert.match(p, /요청 관리자 ID가 현재 parent면 정상 턴 보고로 한 번만/);
   assert.match(p, /parent가 다르거나 없으면 POST \/api\/sessions\/<lead-id>\/message/);
   assert.match(p, /x-drawing: 1/);
@@ -67,13 +74,13 @@ test("the lead hands PRs and merges to the two roles and runs neither command it
   assert.doesNotMatch(role("impl").prompt + CHILD_PROMPT, /gh pr (create|merge)/);
 });
 
-test("team rules: leads and implementers open no PR and merge nothing; the two roles check open PRs", async () => {
+test("team rules reserve PRs and integration for the dedicated roles and guard duplicate PRs", async () => {
   const { readFileSync } = await import("node:fs");
   const rules = readFileSync(new URL("../../plugin/skills/dispatch-team/reference/rules.md", import.meta.url), "utf8");
-  assert.match(rules, /Leads and implementers open no PR and merge nothing/);
-  assert.match(rules, /PR role \(`pr`\): changes no code/);
-  assert.match(rules, /Merge role \(`merge`, one per project\): the only one who runs `gh pr merge --merge`/);
-  assert.match(rules, /two or more: stop and report/);
+  assert.match(rules, /Leads and implementers do neither/);
+  assert.match(rules, /The `pr` role alone opens PRs/);
+  assert.match(rules, /The shared `merge` role alone integrates reviewed work/);
+  assert.match(rules, /stops if another open PR covers the issue/);
   assert.doesNotMatch(rules, /The main session merges/);
 });
 

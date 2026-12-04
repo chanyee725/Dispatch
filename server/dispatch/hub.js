@@ -5,9 +5,9 @@ import { spawnCli } from "./cli.js";
 import { conflictingTaskOwner, resolveTaskLead, resolveTaskOwner, survivingTaskOwner, taskSessionByReference } from "../../shared/dispatch/task-assignment.ts";
 import { redact } from "./redact.js";
 import { permissionResponse } from "./permission-response.js";
-import { branchStatus, dropWorktree, integrationBranch, isFullCommitSha, prepareWorkdir, resolveBranchTip, verifyMerged } from "./git.js";
+import { branchStatus, currentBranch, dropWorktree, integrationBranch, isFullCommitSha, prepareWorkdir, resolveBranchTip, verifyMerged } from "./git.js";
 import { clearTaskEta, defaultEta, enterStage, invalidateTaskEta, taskUsesEta } from "./tasks.js";
-import { AUTO_CLOSE_STAGES, closeEvidence, taskIssue } from "./task-close.js";
+import { closeEvidence, reviewedMerge, shouldAutoClose, taskIssue } from "./task-close.js";
 import { NAMES } from "./roles.js";
 import { MODE_IDS } from "./mode-profiles.js";
 import { checkLane, etaHint, laneItems, recordRunTime } from "./lanes.js";
@@ -685,7 +685,7 @@ export class Hub extends EventEmitter {
     this.autoClosing = true;
     try {
       // Tasks of a removed lead are included: no one is left to close them, and they still pile up in the store.
-      const open = Object.values(this.store.data.tasks || {}).filter(t => AUTO_CLOSE_STAGES.has(t.stage))
+      const open = Object.values(this.store.data.tasks || {}).filter(shouldAutoClose)
         .map(task => ({ task, snapshot: { ...task } }));
       if (!open.length) return [];
       let prs = null;
@@ -706,12 +706,23 @@ export class Hub extends EventEmitter {
       for (const { task: t, snapshot } of open) {
         const verify = c => verifyMerged(this.root, c, { ...snapshot, allowedPushBranches: this.team().allowedPushBranches });
         const ev = await closeEvidence(snapshot, { verify, branchState, prs, issueState });
-        if (this.parkWrites?.has(t.id) || !sameTaskCandidate(this.store.data.tasks, t, snapshot)) continue;
+        const verifiedPrMerge = ev.ok && ev.remoteTip && reviewedMerge(snapshot);
+        const checkoutCurrent = verifiedPrMerge && ev.localSync === "current" &&
+          await currentBranch(this.root) === ev.base;
+        if ((snapshot.stage === "blocked" && this.holdTeam?.(snapshot.lead)) ||
+            this.parkWrites?.has(t.id) || !sameTaskCandidate(this.store.data.tasks, t, snapshot)) continue;
         if (snapshot.localIntegration && ev.ok && !this.team().allowedPushBranches.includes(snapshot.integrationTarget)) continue;
         const now = Date.now();
         if (ev.ok) {
-          t.mergeCheck = { ok: true, commit: ev.commit ?? null, base: ev.base ?? null, reason: null, auto: true, via: ev.via, evidence: ev.evidence, candidate: snapshot.commit ?? null, issue: taskIssue(snapshot), at: now };
+          t.mergeCheck = { ok: true, commit: ev.commit ?? null, base: ev.base ?? null, reason: null, auto: true, via: ev.via, evidence: ev.evidence, candidate: snapshot.commit ?? null, issue: taskIssue(snapshot), at: now,
+            ...(ev.remoteTip && { remoteTip: ev.remoteTip, localSync: ev.localSync }),
+            ...(ev.remote && { remote: ev.remote }) };
+          if (verifiedPrMerge) {
+            const checkout = checkoutCurrent ? "기본 체크아웃은 이미 최신이에요." : "기본 체크아웃 갱신이 필요한지 확인해요.";
+            t.note = `남은 수동 단계 · ${checkout} 후속 명령(빌드 등)과 서비스 재시작이 필요한지 확인해요.`;
+          }
           enterStage(t, "done", now);
+          delete t.blockedReason;
           this.forgetParkLead(t.lead);
           clearTaskEta(t);
           t.stuck = null;

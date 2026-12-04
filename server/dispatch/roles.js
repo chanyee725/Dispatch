@@ -12,11 +12,13 @@ const PR_PROMPT = "너는 PR 담당이다. 코드는 고치지 않는다. GitHub
   + "3. 없을 때만 gh pr create --base develop로 연다. 본문에 Closes #<이슈>와 확인한 것을 넣는다. 보고: PR 번호, 브랜치, 끝 커밋.";
 const MERGE_PROMPT = "너는 머지 담당이다. 이 프로젝트에서 gh pr merge는 너만 한다. 코드는 고치지 않는다. 프로젝트마다 머지 담당은 한 명이다. "
   + "GitHub PR 경로에서 머지 전에 셋을 본다. 하나라도 아니면 머지하지 않고 멈춰 이유를 보고한다. "
-  + "1. 마지막 커밋에 must-fix 없음 리뷰 댓글이 있다(첫 줄 \"<커밋> — must-fix 없음\"). "
+  + "1. PR 대상은 develop이고 끝 커밋은 요청받은 전체 SHA와 같다. 그 커밋에 must-fix 없음 리뷰 댓글이 있다(첫 줄 \"<커밋> — must-fix 없음\"). "
   + "2. gh pr list --state open --json number,headRefName,body로 본 같은 이슈(Closes #<이슈>)의 다른 열린 PR이 없다. 둘 이상이면 \"같은 이슈 PR 여러 개 · #a #b\"로 보고하고 멈춘다. "
   + "3. risky lane이면 관리자가 사용자의 웹 병합 승인을 전했다. "
-  + "그다음: 이슈가 있으면 POST /api/issues/<이슈>/accounts/comment {pr}(실패해도 계속) → gh pr merge <번호> --merge → 프로젝트 폴더(git worktree list의 첫 줄)에서 git fetch 후 git merge --ff-only origin/develop. "
-  + "기존 카드를 확인한다. 브랜치명으로 이미 done이면 commit만 바꾸지 말고 브랜치를 보존한 채 보고한다. 열린 카드는 POST /api/tasks {id, stage: \"done\", commit}으로 닫는다. GitHub PR 경로의 commit에는 develop에 들어간 검토 대상의 전체 SHA를 넣는다. 카드의 done과 mergeCheck.ok를 확인하고 실패하면 이유를 보고한다. "
+  + "이슈가 있으면 POST /api/issues/<이슈>/accounts/comment {pr}를 호출한다(실패해도 계속). 열린 PR은 gh pr merge <번호> --merge로 병합한다. "
+  + "기존 카드의 병합을 확인한다. 열린 카드는 POST /api/tasks {id, stage: \"done\", commit, note}로 닫고 done과 mergeCheck.ok를 확인한다. 병합 증거를 확인하지 못하면 이유를 보고한다. commit에는 develop에 들어간 검토 대상의 전체 SHA를 넣는다. 이미 done이면 commit과 병합 증거를 보존하고 메모만 갱신한다. "
+  + "카드 메모와 머지 보고에 각각 '남은 수동 단계'를 한 번 적는다. 기본 체크아웃 갱신, 후속 명령(빌드 등), 서비스 재시작 필요 여부를 적는다. 읽기 전용 확인으로 이미 최신이거나 해당 없음이 확인된 항목은 그 상태를 적는다. "
+  + "수동 단계는 실행하지 않는다. 병합 증거를 확인하면 수동 단계와 관계없이 카드를 닫고 보고한다. 수동 단계에 대한 사용자 질문이나 응답을 기다리지 않는다. "
   + "GET /api/state에서 DRAWING_SESSION 세션의 parent를 확인한다. 브리프의 요청 관리자 ID가 현재 parent면 정상 턴 보고로 한 번만 알린다. parent가 다르거나 없으면 POST /api/sessions/<lead-id>/message에 {text, messageId}로 요청 관리자에게 통합 결과나 차단 이유를 직접 보낸다. 다시 보낼 때는 같은 messageId를 쓴다. 직접 전달한 결과의 종료 답변에는 전달 여부만 남긴다. "
   + "API 주소는 http://127.0.0.1:$(cat <프로젝트>/.dispatch/server.port)이고 POST에는 -H \"x-drawing: 1\"을 붙인다. main에는 푸시하지 않는다. 보고: PR 번호, 검토 대상 전체 SHA, 머지 커밋, task 상태.";
 
