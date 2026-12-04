@@ -3,7 +3,6 @@ import { clip, sameCommitSha, uniqueCommitSha } from "./hub-util.js";
 import { redact } from "./redact.js";
 
 const MAX_BATCH_TEXT = 32_000;
-const MAX_BOARD_TEXT = 4_000;
 
 function leadMessageId(id = randomUUID()) {
   if (typeof id !== "string" || !/^[\w.-]{1,128}$/.test(id)) {
@@ -207,7 +206,8 @@ export class HubLeadInbox {
       || a.item.order - b.item.order);
 
     const entries = [], parts = [];
-    let length = 0, board;
+    let length = 0, board = "";
+    let boardReports = [];
     let images;
     for (const { item, entries: group } of groups) {
       if (group.some(({ item }) => item.dispatching)) break;
@@ -216,16 +216,15 @@ export class HubLeadInbox {
       if (parts.length && item.images?.length) break;
       const part = item.resolvedReview ?? item.text;
       const nextLength = length + (parts.length ? 2 : 0) + part.length;
-      let nextBoard = board;
-      if (nextBoard === undefined && item.board && !item.resolvedReview) {
-        const note = this.boardNote(lead.id);
-        nextBoard = note.length > MAX_BOARD_TEXT ? clip(note, MAX_BOARD_TEXT - 1) : note;
-      }
+      const carriesBoard = item.board && !item.resolvedReview;
+      const nextBoardReports = carriesBoard ? [...boardReports, item] : boardReports;
+      const nextBoard = carriesBoard ? this.boardNote(lead.id, nextBoardReports) : board;
       // A single oversized input keeps its existing delivery contract. Never add another
       // entry to it, and leave whole overflow entries queued for the next available turn.
-      if (parts.length && nextLength + (nextBoard?.length ?? 0) > MAX_BATCH_TEXT) break;
+      if (parts.length && nextLength + nextBoard.length > MAX_BATCH_TEXT) break;
       length = nextLength;
       board = nextBoard;
+      boardReports = nextBoardReports;
       parts.push(part);
       for (const entry of group) entries.push(entry);
       if (item.images?.length) {
@@ -234,7 +233,7 @@ export class HubLeadInbox {
       }
     }
     if (!entries.length) return;
-    return { entries, text: parts.join("\n\n") + (board ?? ""), images };
+    return { entries, text: parts.join("\n\n") + board, images };
   }
 
   /** @this {import("./hub-util.js").HubThis} */

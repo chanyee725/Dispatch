@@ -191,9 +191,61 @@ for (const state of ["busy", "idle", "waiting for a web answer"]) {
   });
 }
 
+for (const scope of ["mixed", "all related", "unmatched"]) {
+  test(`a report batch sends a bounded board note with 121 cards (${scope})`, async t => {
+    const { hub, store, lead, a, b, add, report, work, done } = fixture();
+    hub.boardNote = Hub.prototype.boardNote;
+    t.after(() => { for (const sender of [a, b]) hub.cancelAutoRemove(sender.id); });
+    lead.issue = 158;
+    b.branch = "fix/current-candidate";
+    const other = add("other-lead");
+    for (let i = 0; i < 118; i++) {
+      const cardLead = scope === "mixed" && i % 2 === 0 ? other : lead;
+      const issue = scope === "all related" ? 158 : 300 + i;
+      await hub.setTask(cardLead.id, { title: `#${issue} Background card ${i}`, stage: "impl" });
+    }
+    const current = await hub.setTask(lead.id, {
+      title: scope === "all related" ? "#158 Current work" : "Current work",
+      stage: "impl", owner: scope === "unmatched" ? undefined : a.name, eta_minutes: 12,
+    });
+    const candidate = await hub.setTask(lead.id, {
+      title: scope === "all related" ? "#158 Current candidate" : "Current candidate",
+      stage: "review", commit: scope === "unmatched" ? "fix/unrelated" : b.branch,
+    });
+    const issueCard = await hub.setTask(lead.id, { title: scope === "unmatched" ? "#600 Issue card" : "#158 Issue card" });
+    // Direct matches outrank recently edited cards with only a matching issue.
+    current.updatedAt = candidate.updatedAt = 1;
+    assert.equal(Object.keys(store.data.tasks).length, 121);
+
+    report(a, "Implementation checked.");
+    report(b, "Candidate checked.");
+    done();
+    assert.equal(work.length, 1);
+    const [body, note] = work[0].split("\n\n[작업 보드]");
+    assert.match(body, /Implementation checked\.[\s\S]*Candidate checked\./);
+    assert.ok(note && note.length <= 4_000);
+    const rows = note.split("\n").filter(line => line.startsWith("- "));
+    if (scope === "unmatched") {
+      assert.equal(rows.length, 0);
+      assert.match(note, /열린 작업 121장/);
+    } else {
+      assert.match(note, new RegExp(`id ${current.id}, impl, a, 12분 남음`));
+      assert.match(note, new RegExp(`id ${candidate.id}, review`));
+      const expectedRows = scope === "all related" ? 5 : 3;
+      assert.equal(rows.length, expectedRows);
+      assert.match(note, new RegExp(`외 ${hub.openTasks(lead.id).length - expectedRows}장`));
+      if (scope === "mixed") {
+        assert.match(note, new RegExp(`id ${issueCard.id}, plan`));
+        assert.doesNotMatch(note, /Background card/);
+      }
+    }
+  });
+}
+
 test("batch bounds aggregate text and leaves whole overflow entries queued", () => {
   const { hub, lead, a, work, done, inboxCount } = fixture({ limit: 20 });
-  hub.boardNote = () => "\n\n[작업 보드] " + "b".repeat(40_000);
+  const board = "\n\n[작업 보드] ".padEnd(4_000, "b");
+  hub.boardNote = () => board;
   for (let i = 0; i < 3; i++) {
     hub.messageSession(lead.id, ("instruction-" + i + "-").padEnd(12_000, "x"), { messageId: "instruction-" + i });
   }
@@ -207,7 +259,7 @@ test("batch bounds aggregate text and leaves whole overflow entries queued", () 
   done();
   assert.match(work[1], /^instruction-2-[x]+\n\n\[a\(팀원\) 보고\]\nreport body\n\n\[작업 보드\]/);
   assert.ok(work[1].length <= 32_000);
-  assert.match(work[1], /…$/);
+  assert.ok(work[1].endsWith(board));
   assert.equal(inboxCount(), 0);
 });
 
