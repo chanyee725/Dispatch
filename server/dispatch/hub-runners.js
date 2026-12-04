@@ -3,6 +3,7 @@ import { redact } from "./redact.js";
 import { CHILD_PROMPT, SPAWN_PROMPT, WRITING, pushWorkflowPrompt } from "./roles.js";
 import { replyStyle } from "./style.js";
 import { effectiveRoles } from "./settings.js";
+import { pushGuardEnv } from "./push-guard.js";
 import { codexTurn } from "./codex-turn.js";
 import { isQuotaError } from "./limits.js";
 import { checkKey, ctxOver } from "./state.js";
@@ -45,6 +46,11 @@ export class HubRunners {
     return s.canSpawn
       ? { DISPATCH_URL: `http://127.0.0.1:${this.port}`, DISPATCH_PARENT: s.id }
       : { DISPATCH_URL: `http://127.0.0.1:${this.port}`, DISPATCH_SELF: s.id, DISPATCH_MODE: "child" };
+  }
+
+  /** @this {import("./hub-util.js").HubThis} */
+  sessionEnv(s) {
+    return pushGuardEnv(sessionEnv(s), this.root, this.store.file);
   }
 
   /** @this {import("./hub-util.js").HubThis} */
@@ -198,7 +204,7 @@ export class HubRunners {
     const gh = ghPrDenied(s.role);
     if (gh.length) args.push("--disallowedTools", ...gh);
     // DISPATCH_URL / DISPATCH_SESSION let the plugin's length hook (hooks/long-session.mjs) find this session.
-    const proc = this.spawnCli("claude", args, { cwd: s.cwd, env: { ...sessionEnv(s), DISPATCH_URL: `http://127.0.0.1:${this.port}`, DISPATCH_SESSION: s.id }, stdio: ["pipe", "pipe", "pipe"] });
+    const proc = this.spawnCli("claude", args, { cwd: s.cwd, env: { ...this.sessionEnv(s), DISPATCH_URL: `http://127.0.0.1:${this.port}`, DISPATCH_SESSION: s.id }, stdio: ["pipe", "pipe", "pipe"] });
     s._costBase = s.cost;
     const settleStart = this.attach(s, proc, "close", onStart);
     const r = this.rt(s.id);
@@ -340,7 +346,7 @@ export class HubRunners {
       "-c", `mcp_servers.dispatch.default_tools_approval_mode="approve"`);
     const system = this.systemPrompt(s);
     const text = first && system ? `[역할]\n${system}\n\n[작업]\n${prompt}` : this.withPushWorkflow(s, prompt);
-    const proc = this.spawnCli("codex", args, { cwd: s.cwd, env: sessionEnv(s), stdio: ["pipe", "pipe", "pipe"] });
+    const proc = this.spawnCli("codex", args, { cwd: s.cwd, env: this.sessionEnv(s), stdio: ["pipe", "pipe", "pipe"] });
     const settleStart = this.attach(s, proc, "close", onStart);
     this.cancelAutoRemove(s.id);
     runtime.lastText = "";
@@ -427,7 +433,7 @@ export class HubRunners {
     if (s.effort) args.push("--effort", s.effort);
     if (s.providerSessionId) args.push("--conversation", s.providerSessionId);
     // Same environment as Claude/Codex (headless Playwright, own git env), plus the MCP variables.
-    const env = { ...sessionEnv(s), ...this.mcpEnv(s) };
+    const env = { ...this.sessionEnv(s), ...this.mcpEnv(s) };
     const proc = this.spawnCli("agy", args, { cwd: s.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     const settleStart = this.attach(s, proc, "close", onStart);
     // One agy process is one turn. Its answer arrives as text_delta chunks; they add up in `turn.text`.
