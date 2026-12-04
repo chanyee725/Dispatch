@@ -3,6 +3,11 @@ import { clip, sameCommitSha, uniqueCommitSha } from "./hub-util.js";
 import { redact } from "./redact.js";
 
 const MAX_BATCH_TEXT = 32_000;
+const IDLE_REPORT_WINDOW_MS = 500;
+
+function waitsForIdleBatch(item, sender) {
+  return item.source === "report" && !item.review && !item.resolvedReview && !item.tellsLong && sender?.role !== "review";
+}
 
 function leadMessageId(id = randomUUID()) {
   if (typeof id !== "string" || !/^[\w.-]{1,128}$/.test(id)) {
@@ -102,13 +107,14 @@ export class HubLeadInbox {
     // Interruption handoffs and lifecycle notices carry instructions of their own.
     const notice = !board || text.startsWith(`[${sender.name}(${sender.roleName}) 중단`);
     const source = receipt ? "teammate" : question ? "question" : notice ? "notice" : "report";
-    this.rt(sender.id).pendingReports.push({
+    const item = {
       sender: sender.id, source, text: redact(text), board, tellsLong, receipt, review, order: ++this.leadReportSeq,
-    });
+    };
+    this.rt(sender.id).pendingReports.push(item);
     const lead = sender.parent && this.get(sender.parent);
     if (!lead || lead.status === "done") return;
     this.emit("session", this.publicSession(lead));
-    this.drainLeadInbox(lead);
+    this.drainLeadInbox(lead, { reportSender: waitsForIdleBatch(item, sender) ? sender.id : undefined });
   }
 
   /** @this {import("./hub-util.js").HubThis} */
@@ -175,7 +181,7 @@ export class HubLeadInbox {
   }
 
   /** @this {import("./hub-util.js").HubThis} */
-  collectLeadBatch(lead, answer, own) {
+  collectLeadBatch(lead, answer, own, deferIdleReports) {
     if (answer) {
       if (answer.dispatching) return;
       return { entries: [{ item: answer, queue: own }], text: answer.text, images: answer.images };
@@ -185,6 +191,7 @@ export class HubLeadInbox {
     const reports = new Map();
     for (const queue of this.leadInboxQueues(lead)) {
       for (const item of queue) {
+        if (deferIdleReports && waitsForIdleBatch(item, this.get(item.sender))) continue;
         const entry = { item, queue };
         // Keep scoped findings, their resolutions, and length warnings even if a later
         // progress report arrived from the same teammate.
@@ -237,7 +244,7 @@ export class HubLeadInbox {
   }
 
   /** @this {import("./hub-util.js").HubThis} */
-  drainLeadInbox(lead, { resume = false } = {}) {
+  drainLeadInbox(lead, { resume = false, reportSender } = {}) {
     let r = this.live.get(lead.id);
     resume ||= r?.leadInboxResume;
     if (this.stopping || this.get(lead.id) !== lead || lead._killed ||
@@ -249,7 +256,26 @@ export class HubLeadInbox {
     // Resuming a held inbox cannot use a report or instruction as the user's answer.
     if (lead.asksUser && !answer) return;
     if (this.pausedFor(lead) || this.holdTeam?.(lead.id) || this.runBlock(lead)) return;
-    const batch = this.collectLeadBatch(lead, answer, own);
+    if (!answer && reportSender) {
+      const queued = this.leadInboxSize(lead);
+      const full = queued >= this.team().maxLeadInbox;
+      if (full && r?.idleReportTimer) {
+        // Give a full inbox its turn immediately so the window doesn't extend backpressure.
+        clearTimeout(r.idleReportTimer);
+        r.idleReportTimer = null;
+      } else if (!full && queued === 1 && !r?.idleReportTimer && this.sessions.some(s =>
+        s.parent === lead.id && s.id !== reportSender && (s.status === "running" || s.status === "starting"))) {
+        const runtime = this.rt(lead.id);
+        // The first idle report starts one fixed window. Busy and held inboxes drain as before.
+        runtime.idleReportTimer = setTimeout(() => {
+          runtime.idleReportTimer = null;
+          this.drainLeadInbox(lead);
+        }, IDLE_REPORT_WINDOW_MS);
+        runtime.idleReportTimer.unref();
+        return;
+      }
+    }
+    const batch = this.collectLeadBatch(lead, answer, own, !!r?.idleReportTimer);
     if (!batch) return;
     // The replacement's handoff runs first. Keep the item in the queue that moves to the successor.
     if (this.replaceDue(lead) && this.replaceSession(lead)) return;

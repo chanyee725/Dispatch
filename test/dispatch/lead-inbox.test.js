@@ -134,6 +134,7 @@ for (const state of ["busy", "idle", "waiting for a web answer"]) {
     git("init", "-qb", "develop");
     git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
     const gate = join(root, "finish-first-turn");
+    const workersGate = join(root, "finish-worker-turns");
     const waiting = state === "waiting for a web answer";
     const question = "질문 1/1: 어디에서 확인할까요?\n1. 격리 환경\n2. 개발 환경";
     const bin = fakeCliBin({ scenarios: {
@@ -142,7 +143,7 @@ for (const state of ["busy", "idle", "waiting for a web answer"]) {
         ...(!waiting ? [{ $waitFor: gate }] : []),
         { type: "result", subtype: "success" },
       ],
-      agy: [{ event: "result", result: { status: "OK", response: "Worker finished." } }],
+      agy: [{ $waitFor: workersGate }, { event: "result", result: { status: "OK", response: "Worker finished." } }],
     } });
     const models = [
       { id: "claude-haiku-5-5", provider: "claude", contextWindow: 200_000 },
@@ -165,29 +166,31 @@ for (const state of ["busy", "idle", "waiting for a web answer"]) {
     if (state !== "idle") hub.send(lead.id, "Start the first turn");
     if (waiting) await until(() => hub.publicSession(lead).state === "waiting");
 
-    for (let i = 1; i <= 5; i++) {
-      const worker = add(`worker-${i}`, lead.id);
-      hub.send(worker.id, "Finish the assigned check");
-      await until(() => worker.turns === 1 && !hub.rt(worker.id).proc);
-      if (state === "idle" && i === 1) await until(() => reports().length === 1);
+    const workers = Array.from({ length: 5 }, (_, i) => add(`worker-${i + 1}`, lead.id));
+    for (const worker of workers) hub.send(worker.id, "Finish the assigned check");
+    await until(() => bin.calls().filter(call => call.bin === "agy" && call.cwd === root).length === 5);
+    writeFileSync(workersGate, "");
+    await until(() => workers.every(worker => worker.turns === 1 && !hub.rt(worker.id).proc));
+    if (state !== "idle") {
+      assert.equal(reports().length, 0);
+      assert.equal(hub.leadInboxSize(lead), 5);
     }
-    assert.equal(bin.calls().filter(call => call.bin === "agy" && call.cwd === root).length, 5);
-    assert.equal(reports().length, state === "idle" ? 1 : 0);
-    assert.equal(hub.leadInboxSize(lead), state === "idle" ? 4 : 5);
     if (waiting) hub.messageSession(lead.id, "격리 환경", { messageId: "fixture-answer" });
     else writeFileSync(gate, "");
 
-    const totalTurns = waiting ? 3 : 2;
-    await until(() => lead.status === "idle" && lead.turns === totalTurns && !hub.leadInboxSize(lead));
+    const totalTurns = waiting ? 3 : state === "idle" ? 1 : 2;
+    await until(() => lead.status === "idle" && lead.turns > 0 && !hub.leadInboxSize(lead));
     const sizes = reports().map(({ text }) => (text.match(/Worker finished\./g) ?? []).length);
-    assert.deepEqual(sizes, state === "idle" ? [1, 4] : [5]);
-    assert.deepEqual(reports().flatMap(({ text }) => [...text.matchAll(/\[worker-(\d)\(팀원\) 보고\]/g)].map(match => Number(match[1]))), [1, 2, 3, 4, 5]);
+    t.diagnostic(`report turns: ${sizes.length}, reports per turn: ${sizes.join("+")}, total completed lead turns: ${lead.turns}`);
+    assert.equal(sizes.length, 1);
+    assert.deepEqual(sizes, [5]);
+    assert.equal(lead.turns, totalTurns);
+    assert.deepEqual(reports().flatMap(({ text }) => [...text.matchAll(/\[worker-(\d)\(팀원\) 보고\]/g)].map(match => Number(match[1]))).sort(), [1, 2, 3, 4, 5]);
     if (waiting) {
       const inputs = hub.transcript(lead.id).filter(e => e.kind === "user");
       assert.deepEqual(inputs.slice(0, 2).map(e => e.text), ["Start the first turn", "격리 환경"]);
       assert.equal(inputs[2], reports()[0]);
     }
-    t.diagnostic(`report turns: ${sizes.length}, reports per turn: ${sizes.join("+")}, total completed lead turns: ${lead.turns}`);
   });
 }
 
@@ -241,6 +244,54 @@ for (const scope of ["mixed", "all related", "unmatched"]) {
     }
   });
 }
+
+for (const kind of ["operator", "session question", "review", "explicit teammate message"]) {
+  test(`an idle report window delivers a ${kind} immediately`, t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { hub, lead, a, b, report, done, work, inboxCount } = fixture();
+    lead.status = "idle";
+    b.status = "running";
+    report(a, "Ordinary report");
+    assert.deepEqual(work, []);
+    assert.equal(inboxCount(), 1);
+    if (kind === "operator") hub.messageSession(lead.id, "Priority input");
+    if (kind === "session question") hub.queueSessionQuestion(b, lead, "Priority input?");
+    if (kind === "review") {
+      b.role = "review";
+      report(b, "Priority input");
+    }
+    if (kind === "explicit teammate message") assert.equal(hub.messageLead(b.id, "Priority input").delivered, true);
+    assert.equal(work.length, 1);
+    assert.match(work[0], /Priority input/);
+    assert.doesNotMatch(work[0], /Ordinary report/);
+    done();
+    t.mock.timers.tick(499);
+    assert.equal(work.length, 1);
+    t.mock.timers.tick(1);
+    assert.equal(work.length, 2);
+    assert.match(work[1], /Ordinary report/);
+    assert.equal(inboxCount(), 0);
+  });
+}
+
+test("an idle report window keeps its first deadline and releases a full inbox immediately", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const limit of [2, 3]) {
+    const { lead, a, b, add, report, work, inboxCount } = fixture({ limit });
+    lead.status = "idle";
+    b.status = add("still-working", lead.id).status = "running";
+    report(a, "First report");
+    t.mock.timers.tick(499);
+    assert.deepEqual(work, []);
+    b.status = "idle";
+    report(b, "Second report");
+    assert.equal(work.length, limit === 2 ? 1 : 0);
+    t.mock.timers.tick(1);
+    assert.equal(work.length, 1);
+    assert.match(work[0], /First report[\s\S]*Second report/);
+    assert.equal(inboxCount(), 0);
+  }
+});
 
 test("batch bounds aggregate text and leaves whole overflow entries queued", () => {
   const { hub, lead, a, work, done, inboxCount } = fixture({ limit: 20 });
