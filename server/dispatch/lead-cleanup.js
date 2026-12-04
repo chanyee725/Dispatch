@@ -1,4 +1,4 @@
-import { isCommitSha, resolveBranchTip } from "./git.js";
+import { isCommitSha, resolveBranchTip, verifyMerged } from "./git.js";
 import { taskIssue } from "./task-close.js";
 
 function isFinishedCard(card, explicit) {
@@ -7,16 +7,18 @@ function isFinishedCard(card, explicit) {
   const candidate = card.commit ?? null;
   // Only an explicit finish may rely on setTask's skipped check for work without a candidate.
   if (explicit && candidate === null && proof?.ok === null && proof.commit === null && proof.base === null) return true;
+  // A done card with a SHA can be checked directly even when its closure had no merge proof.
+  // Keep rejecting failed checks and proof that pins a different commit.
+  if (isCommitSha(candidate)) {
+    return proof?.ok !== false && (!proof?.commit ||
+      (isCommitSha(proof.commit) && proof.commit.toLowerCase().startsWith(candidate.toLowerCase())));
+  }
   if (proof?.ok !== true || proof.via === "issue") return false;
   if (proof.via === "pr") {
     // An issue-linked PR can close the card, but cannot prove a named commit or branch merged.
     return candidate === null && proof.candidate === null && proof.issue != null && proof.issue === taskIssue(card);
   }
-  if (isCommitSha(candidate)) {
-    // Older successful checks stored the resolved SHA without the original candidate.
-    return proof.commit?.toLowerCase().startsWith(candidate.toLowerCase()) === true;
-  }
-  return candidate !== null && proof.candidate === candidate && !!proof.commit;
+  return candidate !== null && proof.candidate === candidate && isCommitSha(proof.commit);
 }
 
 // Lead lifecycle is separate from the teammate cleanup that follows report delivery.
@@ -34,8 +36,8 @@ export class LeadCleanup {
     return Object.values(this.hub.store.data.tasks || {}).filter(t => t.lead === id);
   }
 
-  branchCandidates(id) {
-    return this.cards(id).filter(t => t.commit && !isCommitSha(t.commit))
+  candidates(id) {
+    return this.cards(id).filter(t => t.commit)
       .map(card => ({ card, ref: card.commit, sha: card.mergeCheck?.commit }));
   }
 
@@ -61,10 +63,22 @@ export class LeadCleanup {
     return null;
   }
 
-  request(id) {
+  async request(id) {
     const lead = this.hub.get(id);
-    const blocked = this.blocked(lead, { explicit: true, endingTurn: true });
+    const options = { explicit: true, endingTurn: true };
+    const blocked = this.blocked(lead, options);
     if (blocked) return { ok: false, reason: blocked };
+
+    const candidates = this.candidates(id);
+    if (candidates.length) {
+      const { turns, status } = lead;
+      const verified = await this.verifyCandidates(candidates);
+      if (this.hub.get(id) !== lead) return { ok: false, reason: "not-lead" };
+      const blocked = this.blocked(lead, options);
+      if (blocked) return { ok: false, reason: blocked };
+      if (lead.turns !== turns || lead.status !== status) return { ok: false, reason: "status" };
+      if (!verified || !this.sameCandidates(id, candidates)) return { ok: false, reason: "board" };
+    }
 
     let job = this.pending.get(id);
     if (!job) this.pending.set(id, job = { lead, timer: null });
@@ -146,17 +160,31 @@ export class LeadCleanup {
     });
   }
 
+  async verifyCandidates(candidates) {
+    const { root } = this.hub;
+    const checks = await Promise.all(candidates.map(async ({ ref, sha }) => {
+      const hash = isCommitSha(ref);
+      const check = await verifyMerged(root, hash ? ref : sha);
+      if (!check.ok || (sha && check.commit !== sha.toLowerCase())) return false;
+      return hash || await resolveBranchTip(root, ref) === check.commit;
+    }));
+    return checks.every(Boolean);
+  }
+
+  sameCandidates(id, candidates) {
+    const current = this.candidates(id);
+    return current.length === candidates.length && current.every(({ card, ref, sha }, i) =>
+      card === candidates[i].card && ref === candidates[i].ref && sha === candidates[i].sha);
+  }
+
   checkCandidates(id, job, proceed) {
-    const candidates = this.branchCandidates(id);
+    const candidates = this.candidates(id);
     if (!candidates.length) return proceed();
 
-    job.checking = Promise.all(candidates.map(({ ref }) => resolveBranchTip(this.hub.root, ref))).then(tips => {
+    job.checking = this.verifyCandidates(candidates).then(verified => {
       if (this.pending.get(id) !== job) return;
       job.checking = null;
-      const current = this.branchCandidates(id);
-      if (!this.eligible(id, job) || current.length !== candidates.length ||
-          candidates.some(({ card, ref, sha }, i) => !tips[i] || tips[i] !== sha ||
-            !current.some(c => c.card === card && c.ref === ref && c.sha === sha))) {
+      if (!verified || !this.eligible(id, job) || !this.sameCandidates(id, candidates)) {
         this.cancel(id);
         return;
       }

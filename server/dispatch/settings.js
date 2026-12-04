@@ -35,8 +35,8 @@ export const TEAM_DEFAULTS = () => ({
    * forgot stop_session(remove: true) and finished teammates piled up (Dispatch issue #39, Drawing #632).
    */
   autoRemoveDone: true,
-  /** Opt in to removing idle leads after their board work is verified. */
-  autoRemoveFinishedLeads: false,
+  /** Remove idle leads after their board work is verified. */
+  autoRemoveFinishedLeads: true,
   /** Grace period before session cleanup, in seconds. */
   autoRemoveGraceSec: 120,
   /** Default model per role id, overriding the built-in preset. */

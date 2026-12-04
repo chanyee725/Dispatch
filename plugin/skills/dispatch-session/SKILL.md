@@ -16,6 +16,8 @@ Read the project’s `GET /api/state` before every managed request. Use the lead
 3. Expect operator instructions to reach the next available turn in FIFO order ahead of queued teammate traffic. A batch keeps the latest ordinary automatic report per teammate and retains explicit messages, session questions, review findings and notices. Image requests get a separate turn. The user’s final text answer gets a reserved slot and a turn of its own first. See the [lead inbox contract](../dispatch/reference/api.md#lead-inbox) for batch limits and recovery.
 4. Use the lead’s acknowledgment for the applied state and its report for the outcome. The lead keeps paused work paused until the user authorizes resuming. A parked task resumes with a new lead after manual resume.
 
+Let the lead finish its own session. After it marks its cards done and stops its teammates, it calls `finish` as its last tool and sends its final report. Keep the lead available for pending questions, permission requests, inbox items, or open tickets. Automatic cleanup defaults to on for new projects and existing projects without a saved value and honors an explicit off setting. See the [cleanup rules](../dispatch-team/reference/rules.md#hand-off-and-clean-up).
+
 ## Direct the user to a web question
 
 When `questionPending` is true, tell the user which session is waiting. Give the board link `<server-url>/dispatch#agent=<encoded-session-id>` and point them to **대화** (Chat). Clicking a browser question notification opens **대화** directly. The user submits the answer in the card. For a final text question, the answer gets the next available turn on its own.

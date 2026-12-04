@@ -60,6 +60,7 @@ test("the lead hands PRs and merges to the two roles and runs neither command it
   assert.match(cleanup, /전체 SHA의 mergeCheck\.ok가 true인지 확인한다.*git branch -d/);
   assert.match(cleanup, /POST \/api\/sessions\/<merge-id>\/parent/);
   assert.match(cleanup, /이번 팀에서만 썼고 idle인 머지 담당은 종료한다/);
+  assert.match(cleanup, /모든 카드가 done.*마지막 도구로 finish를 호출.*턴을 끝낸다.*idle로 남지 않는다/);
   assert.doesNotMatch(SPAWN_PROMPT, /^1\. gh pr merge/m, "the lead's own merge step is gone");
   assert.doesNotMatch(SPAWN_PROMPT, /네가 병합/);
   assert.doesNotMatch(role("lead").prompt, /PR을 병합한다/);

@@ -117,10 +117,10 @@ test("with 오래 쓴 세션 자동 교체 off, a long lead stays", () => {
   assert.equal(fresh(store, "L"), undefined);
 });
 
-test("lead finish defers automatic rotation until a new message needs the session", () => {
+test("lead finish defers automatic rotation until a new message needs the session", async () => {
   const { hub, store, lead, kid } = makeHub();
   hub.touch(kid, { status: "done" });
-  assert.deepEqual(hub.leadCleanup.request(lead.id), { ok: true });
+  assert.deepEqual(await hub.leadCleanup.request(lead.id), { ok: true });
   hub.endTurn(lead);
   assert.equal(store.data.sessions.L, lead);
   assert.equal(fresh(store, "L"), undefined);
@@ -138,7 +138,7 @@ test("a lead does not rotate while finish is resolving a branch candidate", asyn
   hub.touch(kid, { status: "done" });
   const task = await hub.setTask(lead.id, { title: "Merged work", stage: "merge", commit: "fix/candidate" });
   await hub.setTask(lead.id, { id: task.id, stage: "done" });
-  assert.deepEqual(hub.leadCleanup.request(lead.id), { ok: true });
+  assert.deepEqual(await hub.leadCleanup.request(lead.id), { ok: true });
 
   const checking = hub.leadCleanup.pending.get(lead.id).checking;
   hub.endTurn(lead);

@@ -146,21 +146,21 @@ test('관리자와 팀 saves the lead cleanup toggle', options, async (t) => {
 
   await page.goto(BASE);
   let team = await openTeam();
-  assert.equal(await toggle(team).isChecked(), false);
-  const hint = await toggle(team).getAttribute('aria-describedby');
-  assert.match(await team.locator(`#${hint}`).innerText(), /기본값 꺼짐/);
-  assert.equal((await state()).settings.team.autoRemoveFinishedLeads, false);
-  await toggle(team).press('Space');
   assert.equal(await toggle(team).isChecked(), true);
-  await save(team, true);
+  const hint = await toggle(team).getAttribute('aria-describedby');
+  assert.match(await team.locator(`#${hint}`).innerText(), /보드의 작업이 모두 완료되고.*기본값 켜짐/s);
+  assert.equal((await state()).settings.team.autoRemoveFinishedLeads, true);
+  await toggle(team).press('Space');
+  assert.equal(await toggle(team).isChecked(), false);
+  await save(team, false);
   if (SHOTS) await page.screenshot({ path: join(SHOTS, 'settings-lead-cleanup-1440.png') });
 
   await page.reload();
   team = await openTeam();
-  assert.equal(await toggle(team).isChecked(), true);
-  await team.getByText('끝난 관리자 자동 정리', { exact: true }).click();
   assert.equal(await toggle(team).isChecked(), false);
-  await save(team, false);
+  await team.getByText('끝난 관리자 자동 정리', { exact: true }).click();
+  assert.equal(await toggle(team).isChecked(), true);
+  await save(team, true);
 });
 
 test('설정 modal: sections, save team settings, a role model and limits, remembered section, 390px', options, async (t) => {

@@ -203,13 +203,13 @@ for (const [automatic, idleRetry] of [[false, false], [true, false], [false, tru
     hub.startCodex(lead, "test");
     handshake(processes[0]);
     store.data.tasks ??= {};
-    store.data.tasks.T = { id: "T", lead: lead.id, stage: "done", commit: "a".repeat(7), mergeCheck: { ok: true, commit: "a".repeat(40) } };
+    store.data.tasks.T = { id: "T", lead: lead.id, title: "#23 Finished work", stage: "done", mergeCheck: { ok: true, via: "pr", candidate: null, issue: 23 } };
     store.data.settings.team.autoRemoveFinishedLeads = automatic;
     cleanup.settingsChanged();
 
     const item = (proc, turnId, item) => proc.send({ method: "item/completed", params: { threadId: THREAD, turnId, item } });
     item(processes[0], TURN, { type: "agentMessage", id: "progress", phase: "commentary", text: "Finishing now." });
-    assert.deepEqual(cleanup.request(lead.id), { ok: true });
+    assert.deepEqual(await cleanup.request(lead.id), { ok: true });
     item(processes[0], TURN, { type: "mcpToolCall", id: "tool", server: "dispatch", tool: "finish", status: "completed" });
     item(processes[0], TURN, { type: "agentMessage", id: "post-tool", phase: "commentary", text: "The finish tool returned." });
     processes[0].send(finished());
@@ -222,7 +222,7 @@ for (const [automatic, idleRetry] of [[false, false], [true, false], [false, tru
     assert.equal(hub.get(lead.id), lead);
 
     if (idleRetry) {
-      assert.deepEqual(cleanup.request(lead.id), { ok: true });
+      assert.deepEqual(await cleanup.request(lead.id), { ok: true });
       assert.equal(cleanup.scheduled(lead), true);
       t.mock.timers.tick(119_999);
       assert.equal(hub.get(lead.id), lead);
@@ -234,7 +234,7 @@ for (const [automatic, idleRetry] of [[false, false], [true, false], [false, tru
     hub.startCodex(lead, "test");
     const nextTurn = "turn-2";
     handshake(processes[1], { resume: true, turnId: nextTurn });
-    if (!automatic) assert.deepEqual(cleanup.request(lead.id), { ok: true });
+    if (!automatic) assert.deepEqual(await cleanup.request(lead.id), { ok: true });
     item(processes[1], nextTurn, { type: "agentMessage", id: "report", phase: "final_answer", text: "Work complete." });
     processes[1].send(finished(nextTurn));
     assert.equal(cleanup.scheduled(lead), true);
