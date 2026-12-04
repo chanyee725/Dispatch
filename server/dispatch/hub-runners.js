@@ -1,3 +1,5 @@
+import { lstatSync } from "node:fs";
+import path from "node:path";
 import { spawnCli } from "./cli.js";
 import { redact } from "./redact.js";
 import { CHILD_PROMPT, SPAWN_PROMPT, WRITING } from "./roles.js";
@@ -325,6 +327,12 @@ export class HubRunners {
     if (handoff) prompt = handoff + prompt;
     const first = !s.providerSessionId || !!handoff;
     const args = ["app-server", "--listen", "stdio://", "-c", `sandbox_mode="${sandbox}"`];
+    // The server's own project root is canonical. Codex protects .git by default, so
+    // allow its in-project directory explicitly. A linked or redirected Git dir stays protected.
+    const gitDir = path.join(this.root, ".git");
+    const mergeRoots = s.role === "merge" && sandbox === "workspace-write" &&
+      lstatSync(gitDir, { throwIfNoEntry: false })?.isDirectory() ? [this.root, gitDir] : null;
+    if (mergeRoots) args.push("-c", `sandbox_workspace_write.writable_roots=${JSON.stringify(mergeRoots)}`);
     const env = Object.entries(this.mcpEnv(s)).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(",");
     args.push("-c", `mcp_servers.dispatch.command=${JSON.stringify(process.execPath)}`,
       "-c", `mcp_servers.dispatch.args=[${JSON.stringify(MCP_SCRIPT)}]`,
@@ -339,7 +347,7 @@ export class HubRunners {
     let finalSeq = 0;
     this.touch(s, { status: "running", error: null, ctx: null, ctxWindow: 0, ctxHigh: null });
     codexTurn(proc, {
-      threadId: s.providerSessionId, cwd: s.cwd, model: s.model, sandbox, text,
+      threadId: s.providerSessionId, cwd: s.cwd, model: s.model, sandbox, mergeRoots, text,
       effort: s.effort ? checkEffort({ efforts: EFFORT_WORDS }, s.effort) : null,
       active: () => runtime.proc === proc && !s._killed && s.status !== "done",
       started: providerSessionId => this.touch(s, { providerSessionId }),

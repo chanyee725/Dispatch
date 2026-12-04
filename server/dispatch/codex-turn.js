@@ -16,7 +16,7 @@ function processed(total) {
 
 // One stdio app-server process per Dispatch turn, as with exec. Its token notifications
 // carry both the cumulative processing counters and the latest context snapshot.
-export function codexTurn(proc, { threadId: resumeId, cwd, model, sandbox, text, effort, active, started, accepted, usage, item, question, resolved, finish }) {
+export function codexTurn(proc, { threadId: resumeId, cwd, model, sandbox, mergeRoots, text, effort, active, started, accepted, usage, item, question, resolved, finish }) {
   let threadId;
   let turnId;
   const accept = id => {
@@ -86,12 +86,21 @@ export function codexTurn(proc, { threadId: resumeId, cwd, model, sandbox, text,
       } else if (id === 2) {
         threadId = result?.thread?.id;
         if (!threadId || (resumeId && threadId !== resumeId)) return end("failed");
-        const policy = result.sandbox?.type;
+        const sandboxPolicy = result.sandbox;
+        const policy = sandboxPolicy?.type;
         if (result.approvalPolicy !== "never" || (policy !== "readOnly" && !(sandbox === "workspace-write" && policy === "workspaceWrite"))) {
           return end("failed", "Codex 권한 모드를 확인하지 못했어요");
         }
+        if (mergeRoots) {
+          const roots = sandboxPolicy.writableRoots;
+          if (!Array.isArray(roots) || !mergeRoots.every(root => roots.includes(root)) ||
+              !roots.every(root => root === cwd || mergeRoots.includes(root))) {
+            return end("failed", "Codex 머지 담당의 프로젝트 쓰기 범위를 확인하지 못했어요");
+          }
+        }
         started(threadId);
-        request(3, "turn/start", { threadId, effort, input: [{ type: "text", text, text_elements: [] }] });
+        request(3, "turn/start", { threadId, effort, input: [{ type: "text", text, text_elements: [] }],
+          ...(mergeRoots && { sandboxPolicy, approvalPolicy: "never" }) });
       } else if (id === 3) {
         accept(result?.turn?.id);
       }
