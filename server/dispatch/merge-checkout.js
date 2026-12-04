@@ -1,6 +1,6 @@
 import { once } from "node:events";
-import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, open, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { access, copyFile, mkdtemp, open, realpath, rename, rm, unlink } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { ownGitEnv, runCli, spawnCli } from "./cli.js";
@@ -8,25 +8,9 @@ import { ownGitEnv, runCli, spawnCli } from "./cli.js";
 const DEVELOP = "refs/heads/develop";
 const WRONG_BRANCH = "기본 체크아웃이 develop 브랜치에 있지 않아요.";
 
-// Git's fast-forward protects ignored files and uses the alternate index.
-// A detached, private HEAD keeps the real ref update in the prepared transaction.
-async function fastForwardFiles(cwd, gitDir, env, indexLock, base, tip) {
-  const detached = await mkdtemp(path.join(gitDir, "dispatch-fast-forward-"));
-  try {
-    await writeFile(path.join(detached, "HEAD"), base + "\n");
-    const config = path.join(gitDir, "config.worktree");
-    if (existsSync(config)) await copyFile(config, path.join(detached, "config.worktree"));
-    const sparse = path.join(gitDir, "info", "sparse-checkout");
-    if (existsSync(sparse)) {
-      await mkdir(path.join(detached, "info"));
-      await copyFile(sparse, path.join(detached, "info", "sparse-checkout"));
-    }
-    await runCli("git", ["-c", "submodule.recurse=false", "-c", `core.hooksPath=${path.join(detached, "hooks")}`,
-      "merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", tip],
-    { cwd, env: { ...env, GIT_COMMON_DIR: gitDir, GIT_DIR: detached, GIT_WORK_TREE: cwd, GIT_INDEX_FILE: indexLock } });
-  } finally {
-    await rm(detached, { recursive: true, force: true });
-  }
+// A file/directory replacement can overlap an ignored path in either direction.
+function pathsOverlap(a, b) {
+  return a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
 }
 
 // Run inside the merge session's sandbox. The board supplies the pinned live
@@ -44,17 +28,33 @@ async function syncCheckout(root, remoteTip) {
     const [top, common] = (await git("rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir")).trimEnd().split(/\r?\n/);
     if (!top || !common || path.resolve(top) !== cwd || await realpath(common) !== gitDir) return fail(reason);
 
+    const branch = async () => (await git("symbolic-ref", "-q", "HEAD")).trim();
+    const head = async () => (await git("rev-parse", "--verify", "HEAD")).trim();
     reason = "기본 체크아웃에서 develop 브랜치를 사용 중인지 확인하지 못했어요.";
-    if ((await git("rev-parse", "--symbolic-full-name", "HEAD")).trim() !== DEVELOP) return fail(WRONG_BRANCH);
+    if (await branch() !== DEVELOP) return fail(WRONG_BRANCH);
     const base = (await git("rev-parse", "--verify", DEVELOP)).trim();
     reason = "기본 체크아웃을 검증된 원격 커밋으로 fast-forward할 수 없어요.";
     await git("merge-base", "--is-ancestor", base, remoteTip);
 
     reason = "기본 체크아웃의 fast-forward가 실패했어요.";
+    // read-tree does not evaluate merge policy. Leave custom policy to a
+    // native merge on develop, except --squash which this helper already overrides.
+    const options = (await git("config", "--default", "", "--get", "branch.develop.mergeOptions")).trim();
+    const verify = (await git("config", "--default", "false", "--type=bool", "--get", "merge.verifySignatures")).trim();
+    if ((options && options !== "--squash") || verify !== "false") {
+      return fail("기본 체크아웃의 병합 옵션을 적용하려면 수동 갱신이 필요해요.");
+    }
+
+    // A committed ref hook can write HEAD once the ref locks are released,
+    // while the index is still locked. Defer without bypassing the hook.
+    const hook = (await git("rev-parse", "--git-path", "hooks/reference-transaction")).trimEnd();
+    if (existsSync(path.resolve(cwd, hook))) {
+      return fail("기본 체크아웃에 reference-transaction 훅이 있어 수동 갱신이 필요해요.");
+    }
+
     const index = path.join(gitDir, "index");
     const indexLock = index + ".lock";
     const lock = await open(indexLock, "wx");
-    let indexLocked = true;
     try {
       await lock.close();
       // Preparing an update through HEAD locks both the symref and its referent.
@@ -68,19 +68,58 @@ async function syncCheckout(root, remoteTip) {
       try {
         refs.stdin.write(`start\nupdate HEAD ${remoteTip} ${base}\nprepare\n`);
         if ((await lines.next()).value !== "start: ok" || (await lines.next()).value !== "prepare: ok") return fail(reason);
-        if ((await git("rev-parse", "--symbolic-full-name", "HEAD")).trim() !== DEVELOP) return fail(WRONG_BRANCH);
+        if (await branch() !== DEVELOP) return fail(WRONG_BRANCH);
         if (["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].some(name => existsSync(path.join(gitDir, name)))) return fail(reason);
         if (await git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")) {
           return fail("기본 체크아웃에 커밋되지 않은 변경이 있어요.");
         }
         if (base !== remoteTip) {
-          // Keep the real index locked through the ref commit.
-          await copyFile(index, indexLock);
-          await fastForwardFiles(cwd, gitDir, env, indexLock, base, remoteTip);
-          refs.stdin.end("commit\n");
-          if ((await done)[0] !== 0) return fail(reason);
-          await rename(indexLock, index);
-          indexLocked = false;
+          // Check existing files reflogs before Git can append to one and
+          // then fail on the other. A late failure still needs recovery.
+          for (const ref of ["HEAD", DEVELOP]) {
+            const reflog = path.join(gitDir, "logs", ref);
+            if (existsSync(reflog)) await access(reflog, constants.W_OK);
+          }
+
+          // read-tree can overwrite ignored files. Check both names and their
+          // directory prefixes before asking Git to update the worktree.
+          const ignored = await git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z");
+          if (ignored) {
+            const changed = await git("diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-z", base, remoteTip);
+            const paths = names => names.split("\0").filter(Boolean).map(name => name.replace(/\/$/, "").normalize().toLowerCase());
+            const changedPaths = paths(changed);
+            if (paths(ignored).some(name => changedPaths.some(changed => pathsOverlap(name, changed)))) return fail(reason);
+          }
+          const staging = await mkdtemp(path.join(gitDir, "dispatch-index-"));
+          try {
+            // Keep the real gitdir for split-index and reftable support. An
+            // independent index.lock still blocks Git checkouts after publication.
+            const stagedIndex = path.join(staging, "index");
+            const readTree = (from, to) => runCli("git", ["-c", "submodule.recurse=false", "read-tree", "-m", "-u", from, to],
+              { cwd, env: { ...env, GIT_INDEX_FILE: stagedIndex } });
+            await copyFile(index, stagedIndex);
+            await readTree(base, remoteTip);
+            try {
+              await rename(stagedIndex, index);
+            } catch (error) {
+              await readTree(remoteTip, base);
+              throw error;
+            }
+
+            refs.stdin.end("commit\n");
+            const committed = (await done)[0] === 0;
+            const current = await head().catch(() => null);
+            if (current !== remoteTip) {
+              // Undo our worktree update if the ref transaction failed late
+              // or HEAD moved independently once the ref locks were released.
+              await copyFile(index, stagedIndex);
+              await readTree(remoteTip, base);
+              await rename(stagedIndex, index);
+            }
+            if (!committed || current !== remoteTip || await branch() !== DEVELOP) return fail(reason);
+          } finally {
+            await rm(staging, { recursive: true, force: true });
+          }
         }
         return { ok: true, commit: remoteTip };
       } finally {
@@ -90,7 +129,7 @@ async function syncCheckout(root, remoteTip) {
         await done;
       }
     } finally {
-      if (indexLocked) await unlink(indexLock);
+      await unlink(indexLock);
     }
   } catch {
     return fail(reason);
