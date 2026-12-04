@@ -13,7 +13,7 @@ Claude Code · Codex · Gemini 세션과 팀을 띄우고 세션 보드에서 �
 
 [English](README.md) · **한국어**
 
-[![version](https://img.shields.io/badge/version-1.2.3-6366f1)](CHANGELOG.md#123)
+[![version](https://img.shields.io/badge/version-1.2.4-6366f1)](CHANGELOG.md#124)
 [![node](https://img.shields.io/badge/node-%E2%89%A522.18-339933?logo=nodedotjs&logoColor=white)](#-빠른-시작)
 [![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin-d97757)](#-스킬-설치)
 [![Codex plugin](https://img.shields.io/badge/Codex-plugin-111111)](#-스킬-설치)
