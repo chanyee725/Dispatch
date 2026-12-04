@@ -45,6 +45,7 @@ function setup(t) {
 test("the merger fast-forwards to the verified SHA even with a stale tracking ref, and can retry", t => {
   const { git, head, base, tip, read, sync } = setup(t);
   git("update-ref", "refs/remotes/origin/develop", base);
+  git("config", "branch.develop.mergeOptions", "--squash");
   assert.deepEqual(sync(), { ok: true, commit: tip });
   assert.equal(head(), tip);
   assert.equal(read("tracked"), "merged\n");

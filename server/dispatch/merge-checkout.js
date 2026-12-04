@@ -28,7 +28,8 @@ async function syncCheckout(root, remoteTip) {
     await git("merge-base", "--is-ancestor", "HEAD", remoteTip);
 
     reason = "기본 체크아웃의 fast-forward가 실패했어요.";
-    await git("-c", "submodule.recurse=false", "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", remoteTip);
+    await git("-c", "submodule.recurse=false", "merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", remoteTip);
+    if ((await git("rev-parse", "HEAD")).trim() !== remoteTip) return fail(reason);
     return { ok: true, commit: remoteTip };
   } catch {
     return fail(reason);
