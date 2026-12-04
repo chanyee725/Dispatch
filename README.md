@@ -13,7 +13,7 @@ A browser question notification opens the asking session’s chat directly. If y
 
 **English** · [한국어](README.ko.md)
 
-[![version](https://img.shields.io/badge/version-1.2.3-6366f1)](CHANGELOG.md#123)
+[![version](https://img.shields.io/badge/version-1.2.4-6366f1)](CHANGELOG.md#124)
 [![node](https://img.shields.io/badge/node-%E2%89%A522.18-339933?logo=nodedotjs&logoColor=white)](#-quick-start)
 [![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin-d97757)](#-install-the-skills)
 [![Codex plugin](https://img.shields.io/badge/Codex-plugin-111111)](#-install-the-skills)
