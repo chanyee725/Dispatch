@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { inScope, projectOf, sessionsOf, tasksInScope } from '../../web/src/dispatch/lib/folder.ts';
 
-const s = (id: string, folder: string | null | undefined, status = 'running') => ({ id, folder, status }) as never;
+const s = (id: string, folder: string | null | undefined, status = 'running') => ({ id, folder, status, name: `Name ${id}`, role: 'lead' }) as never;
 const known = new Set(['a', 'b c']);
 
 test('scoping: unknown or missing folders count as 미분류', () => {
@@ -19,14 +19,15 @@ test('project board keeps active and recent done cards when their lead is remove
   const active = { lead: 'removed', folder: 'a', stage: 'impl' };
   const done = { lead: 'removed', folder: 'a', stage: 'done' };
   const peer = { lead: 'peer' }; // Legacy card can still follow its lead.
+  const named = { lead: 'Name peer' };
   const other = { lead: 'other', folder: 'b c' };
   const unknown = { lead: 'missing' };
   const unfiled = { lead: 'removed-unfiled', folder: null };
   const unassigned = { lead: null };
-  const tasks = [active, done, peer, other, unknown, unfiled, unassigned];
+  const tasks = [active, done, peer, named, other, unknown, unfiled, unassigned];
   const forProject = (all: typeof sessions, scope?: string | null) => tasksInScope(tasks, all, scope, known);
-  assert.deepEqual(forProject([lead, ...sessions], 'a'), [active, done, peer]);
-  assert.deepEqual(forProject(sessions, 'a'), [active, done, peer]);
+  assert.deepEqual(forProject([lead, ...sessions], 'a'), [active, done, peer, named]);
+  assert.deepEqual(forProject(sessions, 'a'), [active, done, peer, named]);
   assert.deepEqual(forProject(sessions, 'b c'), [other]);
   assert.deepEqual(forProject(sessions, null), [unfiled]);
   assert.deepEqual(forProject(sessions), tasks);

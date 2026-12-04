@@ -1,7 +1,7 @@
 // 작업 보드: the 세션 보드 card shows each task's ETA and owner.
 // It opens the full board in a side sheet.
 // Reads the live `tasks` slice of the store; shows metadata only (titles, stages, times), never transcripts.
-import { useMemo, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ChevronRight, TriangleAlert } from 'lucide-react';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
@@ -10,7 +10,7 @@ import { Card, CardList, EmptyState } from '../home/dash';
 import { cn } from '../lib/utils';
 import { AttentionGroup, useAttention } from './AttentionStrip';
 import { StageProgress } from './StageProgress';
-import { DONE_LIMIT, STAGES, STAGE_BG, etaLine, groupByStage, span, stageLabel, stageProgress, stageSpans, taskLeadName, taskWarn, visibleTasks } from './lib/board.ts';
+import { DONE_LIMIT, STAGES, STAGE_BG, etaLine, groupByStage, span, stageLabel, stageProgress, stageSpans, taskAssignees, taskWarn, visibleTasks } from './lib/board.ts';
 import { useScoped, useScope } from './scope';
 import { BoardTickets, ParkTaskDialog } from './BoardTickets';
 import { tasksInScope } from './lib/folder';
@@ -22,7 +22,7 @@ import type { BoardTask, Session } from './types';
 const CARD_ROWS = 5;
 
 const BAR = STAGE_BG;
-const UNASSIGNED_OWNER = '맡은 사람 없음';
+type Assignment = ReturnType<typeof taskAssignees>;
 
 type TaskProps = { t: BoardTask; now: number };
 
@@ -38,10 +38,10 @@ function TaskMeta({ t, now, children }: TaskProps & { children: ReactNode }) {
   );
 }
 
-function TaskCard({ t, now, leadName }: TaskProps & { leadName: string }) {
+function TaskCard({ t, now, assignment }: TaskProps & { assignment: Assignment }) {
   const spans = stageSpans(t, now);
   const total = spans.reduce((a, s) => a + s.ms, 0) || 1;
-  const owner = t.owner || UNASSIGNED_OWNER;
+  const { ownerLabel, leadLabel } = assignment;
   const reason = t.stage === 'blocked' ? t.blockedReason || t.note : null;
   return (
     <li data-task={t.title} data-task-id={t.id} className={cn('card-surface flex min-w-0 flex-col gap-2 px-3 py-2.5', t.stuck && 'shadow-[0_0_0_1px_var(--warn)]')}>
@@ -54,13 +54,13 @@ function TaskCard({ t, now, leadName }: TaskProps & { leadName: string }) {
       )}
       {reason && <p data-blocked-reason className="line-clamp-2 text-xs text-destructive" title={reason}>{reason}</p>}
       <div className="flex min-w-0 items-center gap-2 text-2xs text-muted-foreground tabular-nums">
-        <span className="min-w-0 truncate" title={owner}>{owner}</span>
+        <span className="min-w-0 truncate" title={`담당자: ${ownerLabel}`}>{ownerLabel}</span>
         <StageProgress stage={t.stage} className="ml-auto text-2xs" />
       </div>
       <TaskMeta t={t} now={now}>
-        <span data-task-lead title={`관리자: ${leadName}`} className="ml-auto min-w-0 truncate text-right">{leadName}</span>
+        <TaskLeadLabel label={leadLabel} />
       </TaskMeta>
-      {t.stage !== 'done' && <ParkTaskDialog task={t} />}
+      {t.stage !== 'done' && <ParkTaskDialog task={t} ownerLabel={ownerLabel} leadLabel={leadLabel} />}
       <div role="img" aria-label={`단계별 시간: ${spans.map(s => `${stageLabel(s.stage)} ${span(s.ms)}`).join(', ')}`} className="flex h-1.5 gap-px overflow-clip rounded-full bg-sunken">
         {spans.map((s, i) => <span key={i} data-bar={s.stage} style={{ flexGrow: s.ms / total }} className={cn('min-w-px basis-0', BAR[s.stage])} />)}
       </div>
@@ -68,9 +68,9 @@ function TaskCard({ t, now, leadName }: TaskProps & { leadName: string }) {
   );
 }
 
-type BoardProps = { tasks: BoardTask[]; now: number; sessionsById: ReadonlyMap<string, Session> };
+type BoardProps = { tasks: BoardTask[]; now: number; sessions: readonly Session[] };
 
-function Board({ tasks, now, sessionsById }: BoardProps) {
+function Board({ tasks, now, sessions }: BoardProps) {
   const [doneExpanded, setDoneExpanded] = useState(false);
   const groups = groupByStage(tasks);
   return (
@@ -84,7 +84,7 @@ function Board({ tasks, now, sessionsById }: BoardProps) {
             <Badge variant="secondary" className="rounded-md px-1.5 tabular-nums">{groups[s.id].length}</Badge>
           </header>
           <ul className="flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain">
-            {shown.map(t => <TaskCard key={t.id} t={t} now={now} leadName={taskLeadName(t.lead, sessionsById)} />)}
+            {shown.map(t => <TaskCard key={t.id} t={t} now={now} assignment={taskAssignees(t, sessions)} />)}
           </ul>
           {s.id === 'done' && groups.done.length > DONE_LIMIT && (
             <Button variant="ghost" size="sm" aria-expanded={doneExpanded} onClick={() => setDoneExpanded(v => !v)}>
@@ -100,7 +100,7 @@ function Board({ tasks, now, sessionsById }: BoardProps) {
 }
 
 /** The full board in a wide side sheet; `tasks` are the scoped ones. */
-function BoardSheet({ open, onOpenChange, tasks, now, sessionsById }: BoardProps & { open: boolean; onOpenChange: (v: boolean) => void }) {
+function BoardSheet({ open, onOpenChange, tasks, now, sessions }: BoardProps & { open: boolean; onOpenChange: (v: boolean) => void }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="right" showCloseButton className="w-[min(1280px,100vw)] bg-background sm:max-w-none">
@@ -109,7 +109,7 @@ function BoardSheet({ open, onOpenChange, tasks, now, sessionsById }: BoardProps
           <SheetDescription>관리자가 적어 둔 작업을 단계별로 보여줘요.</SheetDescription>
         </SheetHeader>
         {tasks.length === 0 && <p className="px-(--overlay-x) pb-2 text-sm text-muted-foreground">아직 작업이 없어요. 관리자가 작업을 적으면 여기에 나타나요.</p>}
-        <Board tasks={tasks} now={now} sessionsById={sessionsById} />
+        <Board tasks={tasks} now={now} sessions={sessions} />
       </SheetContent>
     </Sheet>
   );
@@ -128,7 +128,6 @@ export function TaskBoardCard({ fill = false, onOpen, onUsage }: { fill?: boolea
   const { known } = useScope();
   const allTickets = useDispatch(s => s.tickets);
   const tickets = pending ? [] : tasksInScope(allTickets, sessions, scope, known).filter(t => t.status === 'open');
-  const sessionsById = useMemo(() => new Map(sessions.map(s => [s.id, s])), [sessions]);
   const attn = useAttention();
   const now = attn.now;
   const groups = groupByStage(tasks);
@@ -171,7 +170,7 @@ export function TaskBoardCard({ fill = false, onOpen, onUsage }: { fill?: boolea
             tickets.length === 0 && <EmptyState>진행 중인 작업이 없어요.</EmptyState>
           ) : (
             <CardList label="진행 중인 작업">
-              {shown.map(t => <TaskRow key={t.id} t={t} now={now} showWarning={!attn.taskIds.has(t.id)} />)}
+              {shown.map(t => <TaskRow key={t.id} t={t} now={now} assignment={taskAssignees(t, sessions)} showWarning={!attn.taskIds.has(t.id)} />)}
             </CardList>
           )}
           {groups.done.length > 0 && (
@@ -187,20 +186,24 @@ export function TaskBoardCard({ fill = false, onOpen, onUsage }: { fill?: boolea
               </button>
               {showDone && (
                 <CardList label="완료한 작업">
-                  {groups.done.slice(0, DONE_LIMIT).map(t => <TaskRow key={t.id} t={t} now={now} />)}
+                  {groups.done.slice(0, DONE_LIMIT).map(t => <TaskRow key={t.id} t={t} now={now} assignment={taskAssignees(t, sessions)} />)}
                 </CardList>
               )}
             </div>
           )}
         </>
       )}
-      <BoardSheet open={open} onOpenChange={setOpen} tasks={tasks} now={now} sessionsById={sessionsById} />
+      <BoardSheet open={open} onOpenChange={setOpen} tasks={tasks} now={now} sessions={sessions} />
     </Card>
   );
 }
 
+function TaskLeadLabel({ label }: { label: string }) {
+  return <span data-task-lead title={`관리자: ${label}`} className="ml-auto min-w-0 truncate text-right">{label}</span>;
+}
+
 /** A task row with a separate warning when blocked or stuck. */
-function TaskRow({ t, now, showWarning = false }: TaskProps & { showWarning?: boolean }) {
+function TaskRow({ t, now, assignment, showWarning = false }: TaskProps & { assignment: Assignment; showWarning?: boolean }) {
   const warn = showWarning || t.stage === 'blocked' ? taskWarn(t) : null;
   return (
     <li data-row={t.id} className="flex min-w-0 flex-col gap-0.5 px-4 py-2">
@@ -211,7 +214,8 @@ function TaskRow({ t, now, showWarning = false }: TaskProps & { showWarning?: bo
         <StageProgress stage={t.stage} />
       </div>
       <TaskMeta t={t} now={now}>
-        <span className="min-w-0 wrap-anywhere">{t.owner || UNASSIGNED_OWNER}</span>
+        <span className="min-w-0 truncate" title={`담당자: ${assignment.ownerLabel}`}>{assignment.ownerLabel}</span>
+        <TaskLeadLabel label={assignment.leadLabel} />
       </TaskMeta>
       {warn && (
         <p data-warn className={cn('m-0 flex min-w-0 items-center gap-1 text-xs', warn.tone === 'bad' ? 'text-destructive' : 'text-muted-foreground')}>

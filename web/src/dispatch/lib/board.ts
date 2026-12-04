@@ -1,6 +1,7 @@
 // Task board numbers (E19b): tasks grouped by stage, time per stage from the stage history, the ETA line.
 // Pure: node --test loads it directly. Inputs are the metadata the server keeps on a task; no transcript text.
 import type { BoardTask, Session, TaskStage } from '../types.ts';
+import { taskSessionByReference } from '../../../../shared/dispatch/task-assignment.ts';
 
 /**
  * One colour per stage everywhere (2026-11-20): 구현 blue and 리뷰 amber are the role colours (--role-impl,
@@ -84,11 +85,21 @@ export function etaLine(t: Pick<BoardTask, 'stage' | 'etaAt' | 'etaEstimated' | 
   return { text: `${span(-left)} 지남${marker}`, late: true, estimated };
 }
 
-/** Resolve the lead that owns the task by session ID. */
-export function taskLeadName(lead: BoardTask['lead'], sessions: ReadonlyMap<string, Pick<Session, 'name' | 'role'>>): string {
-  if (!lead) return '관리자 미배정';
-  const session = sessions.get(lead);
-  return session?.role === 'lead' && session.name ? session.name : '관리자 확인 불가';
+/** Resolve IDs and older name-based assignments within the card's project. */
+export function taskAssignees(task: BoardTask, sessions: readonly Session[]) {
+  const project = task.folder === undefined ? sessions : sessions.filter(session => session.folder === task.folder);
+  const lead = taskSessionByReference(task.lead, project.filter(session => session.role === 'lead'));
+  const team = lead ? project.filter(session => session.id === lead.id || session.parent === lead.id) : project;
+  const owner = task.ownerId
+    ? team.find(session => session.id === task.ownerId)
+    : taskSessionByReference(task.owner, team);
+  const ended = '종료된 세션';
+  const label = (session: Session) => `${session.name} · ${session.roleName}`;
+  return {
+    owner, lead,
+    ownerLabel: owner ? label(owner) : task.owner || task.ownerId || task.ownerEnded ? ended : '맡은 사람 없음',
+    leadLabel: lead ? label(lead) : task.lead ? ended : '관리자 미배정',
+  };
 }
 
 /** The stages a task walks through in order (#1028); 완료 and 막힘 are not steps. */

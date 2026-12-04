@@ -8,6 +8,9 @@ export type TaskStage = 'plan' | 'impl' | 'review' | 'test' | 'merge' | 'done' |
 /** A lead's task board row (set_task). Stage history is time and stage only. */
 export interface BoardTask {
   id: string; lead: string | null; title: string; stage: TaskStage; owner: string | null;
+  ownerId?: string | null;
+  /** The saved assignment lost its session; the server withholds the old reference. */
+  ownerEnded?: boolean;
   /** Assigned project path, null for an unfiled lead, absent when the assignment is unknown. */
   folder?: string | null;
   createdAt: number; stageAt: number; updatedAt: number; etaAt: number | null; note: string;

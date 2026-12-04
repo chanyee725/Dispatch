@@ -90,9 +90,16 @@ test('right task card shows live ETA beside the owner', options, (t) =>
   withBoard(t, async ({ at, call, page, BASE }) => {
     at('seed right-card tasks');
     const add = (body) => call('POST', '/api/tasks', body);
-    const active = await add({ title: '진행 작업', stage: 'impl', owner: '구현자', eta_minutes: 4 });
+    await call('POST', '/api/providers/claude/login');
+    const create = async (role, parent) => (await call('POST', '/api/sessions', {
+      items: [{ role, task: 'fixture' }], parent, worktree: false,
+    })).sessions[0];
+    const lead = await create('lead');
+    const implementer = await create('impl', lead.id);
+    const reviewer = await create('review', lead.id);
+    const active = await add({ title: '진행 작업', stage: 'impl', lead: lead.id, owner: implementer.id, eta_minutes: 4 });
     const missing = await add({ title: '미등록 작업', stage: 'review' });
-    const finished = await add({ title: '완료 작업', stage: 'impl', owner: '검토자', eta_minutes: 4 });
+    const finished = await add({ title: '완료 작업', stage: 'impl', lead: lead.id, owner: reviewer.id, eta_minutes: 4 });
     await add({ id: finished.id, stage: 'done' });
     await page.clock.install({ time: active.etaAt - 4 * 60_000 + 5_000 });
     await page.goto(`${BASE}/dispatch`);
@@ -103,7 +110,7 @@ test('right task card shows live ETA beside the owner', options, (t) =>
     const row = rowFor(active);
     const eta = row.locator('[data-eta]');
     await eta.filter({ hasText: /^3분 남음$/ }).waitFor();
-    const owner = row.getByText('구현자', { exact: true });
+    const owner = row.getByText(`${implementer.name} · ${implementer.roleName}`, { exact: true });
     assert.equal(await owner.count(), 1, 'the assigned owner is visible');
     const [etaBox, ownerBox] = await Promise.all([eta.boundingBox(), owner.boundingBox()]);
     assert.ok(etaBox && ownerBox, 'ETA and owner are visible');
@@ -116,7 +123,7 @@ test('right task card shows live ETA beside the owner', options, (t) =>
     at('completed task row');
     await card.getByRole('button', { name: '완료 1개' }).click();
     assert.equal(await rowFor(finished).locator('[data-eta]').innerText(), '완료');
-    assert.equal(await rowFor(finished).getByText('검토자', { exact: true }).count(), 1);
+    assert.equal(await rowFor(finished).getByText(`${reviewer.name} · ${reviewer.roleName}`, { exact: true }).count(), 1);
 
     at('deadline crosses without a server update');
     await page.clock.fastForward(5 * 60_000);
@@ -128,12 +135,20 @@ test('right task card shows live ETA beside the owner', options, (t) =>
 test('작업 보드 shows tasks by stage and follows live changes', options, (t) =>
   withBoard(t, async ({ at, call, page, BASE }) => {
     at('seed tasks');
+    page.setDefaultTimeout(5000);
     const makeLead = async (folder) => (await call('POST', '/api/sessions', {
       items: [{ role: 'lead', provider: 'claude', task: 'check the board' }], worktree: false, folder,
     })).sessions[0];
+    await call('POST', '/api/providers/claude/login');
     const lead = await makeLead('alpha');
-    const task = await call('POST', '/api/tasks', { lead: lead.id, title: '로그인 화면 만들기', stage: 'impl', owner: 'Ivy', eta_minutes: 4 });
-    await call('POST', '/api/tasks', { title: '결제 검토', stage: 'review', owner: 'Rae' });
+    const { sessions: [worker] } = await call('POST', '/api/sessions', {
+      items: [{ role: 'impl', task: 'fixture' }], parent: lead.id, worktree: false,
+    });
+    const { sessions: [reviewer] } = await call('POST', '/api/sessions', {
+      items: [{ role: 'review', task: 'fixture' }], parent: lead.id, worktree: false,
+    });
+    const task = await call('POST', '/api/tasks', { lead: lead.id, title: '로그인 화면 만들기', stage: 'impl', owner: worker.id, eta_minutes: 4 });
+    await call('POST', '/api/tasks', { lead: lead.id, title: '결제 검토', stage: 'review', owner: reviewer.id });
     await call('POST', '/api/tasks', { title: '배포 막힘', stage: 'blocked', note: '키가 없어요' });
 
     await page.clock.install({ time: task.etaAt - 4 * 60_000 + 5_000 });
@@ -158,15 +173,15 @@ test('작업 보드 shows tasks by stage and follows live changes', options, (t)
 
     at('owner, lead and ETA');
     const impl = card('로그인 화면 만들기');
-    await impl.getByText('Ivy', { exact: true }).waitFor();
+    await impl.getByText(`${worker.name} · ${worker.roleName}`, { exact: true }).waitFor();
     assert.equal(await impl.locator('[data-eta]').innerText(), '2분 남음');
-    assert.equal(await impl.locator('[data-task-lead]').innerText(), lead.name);
-    const etaBox = await impl.locator('[data-eta]').boundingBox();
-    const leadBox = await impl.locator('[data-task-lead]').boundingBox();
-    assert.ok(leadBox.x >= etaBox.x + etaBox.width, 'lead is to the right of the ETA');
+    assert.equal(await impl.locator('[data-task-lead]').innerText(), `${lead.name} · ${lead.roleName}`);
+    assert.ok(await impl.evaluate(el =>
+      el.querySelector('[data-task-lead]').getBoundingClientRect().left >= el.querySelector('[data-eta]').getBoundingClientRect().right
+    ), 'lead is to the right of the ETA');
     assert.ok(await impl.locator('[data-bar]').count() >= 1, 'a stage-time bar');
     await card('배포 막힘').getByText('맡은 사람 없음').waitFor();
-    await card('결제 검토').getByText('Rae', { exact: true }).waitFor();
+    await card('결제 검토').getByText(`${reviewer.name} · ${reviewer.roleName}`, { exact: true }).waitFor();
     // The sheet slides in; shoot (and check the width) once it has stopped.
     await page.waitForFunction(() => document.querySelector('[data-slot=sheet-content]').getAnimations().length === 0);
     if (SHOTS) await page.screenshot({ path: join(SHOTS, 'e19b-board.png') });
@@ -194,7 +209,7 @@ test('작업 보드 shows tasks by stage and follows live changes', options, (t)
     assert.equal(await done.locator('[data-task]').count(), 12);
 
     at('live stage change');
-    await call('POST', '/api/tasks', { id: task.id, stage: 'test' });
+    const testing = await call('POST', '/api/tasks', { id: task.id, stage: 'test', eta_minutes: 4 });
     await board.locator('[data-stage="test"]').locator('[data-task="로그인 화면 만들기"]').waitFor();
     assert.equal(await board.locator('[data-stage="impl"] [data-task]').count(), 0);
     const spans = await card('로그인 화면 만들기').locator('[data-bar]').evaluateAll((els) => els.map((e) => e.getAttribute('data-bar')));
@@ -217,7 +232,7 @@ test('작업 보드 shows tasks by stage and follows live changes', options, (t)
     await page.clock.fastForward(180_000);
     await rowEta.filter({ hasText: /^기한 초과$/ }).waitFor();
     const current = (await call('GET', '/api/tasks')).tasks.find((item) => item.id === task.id);
-    assert.equal(current.etaAt, task.etaAt);
+    assert.equal(current.etaAt, testing.etaAt);
 
     at('pick the project with two leads');
     const peer = await makeLead('alpha');
@@ -225,7 +240,7 @@ test('작업 보드 shows tasks by stage and follows live changes', options, (t)
     const peerTask = await call('POST', '/api/tasks', { lead: peer.id, title: '같은 프로젝트 작업', stage: 'impl' });
     const otherTask = await call('POST', '/api/tasks', { lead: otherLead.id, title: '다른 프로젝트 작업', stage: 'impl' });
     // An assignment with no remaining session and no known project is only visible under 전체.
-    const unknown = await call('POST', '/api/tasks', { lead: 'missing', title: '프로젝트 미상 작업', stage: 'impl' });
+    const unknown = await call('POST', '/api/tasks', { title: '프로젝트 미상 작업', stage: 'impl' });
     const finished = await call('POST', '/api/tasks', { lead: lead.id, title: '완료한 프로젝트 작업' });
     await call('POST', '/api/tasks', { id: finished.id, stage: 'done' });
     const rowFor = ({ id }) => page.locator(`[data-row="${id}"]`);
@@ -243,11 +258,11 @@ test('작업 보드 shows tasks by stage and follows live changes', options, (t)
     await rowEta.filter({ hasText: /^기한 초과$/ }).waitFor();
     await page.getByRole('button', { name: '전체 보기', exact: true }).click();
     const retained = board.locator('[data-stage="test"]').locator('[data-task="로그인 화면 만들기"]');
-    await retained.locator('[data-task-lead]').filter({ hasText: /^관리자 확인 불가$/ }).waitFor();
+    await retained.locator('[data-task-lead]').filter({ hasText: /^종료된 세션$/ }).waitFor();
     await board.locator('[data-stage="done"]').locator('[data-task="완료한 프로젝트 작업"]').waitFor();
     await card('같은 프로젝트 작업').waitFor();
     assert.deepEqual(await retained.locator('[data-bar]').evaluateAll((els) => els.map((el) => el.getAttribute('data-bar'))), spans);
-    assert.deepEqual((await call('GET', '/api/tasks')).tasks.find((item) => item.id === task.id), current);
+    assert.deepEqual((await call('GET', '/api/tasks')).tasks.find((item) => item.id === task.id), { ...current, owner: null, ownerId: null });
     await page.keyboard.press('Escape');
     await board.waitFor({ state: 'detached' });
 
@@ -498,4 +513,90 @@ test('named session questions show the recipient and keep only human questions a
     assert.equal(await card(human).getAttribute('data-look'), 'true');
     const humanPanel = await openChat(human);
     await humanPanel.getByRole('region', { name: '답할 것' }).getByText(humanQuestion, { exact: true }).waitFor();
+  }));
+
+async function assignmentFixture({ call, page, BASE }) {
+  await call('POST', '/api/providers/claude/login');
+  const create = async (role, parent) => (await call('POST', '/api/sessions', {
+    items: [{ role, task: 'fixture' }], parent, folder: 'alpha', worktree: false,
+  })).sessions[0];
+  const lead = await create('lead');
+  const owner = await create('impl', lead.id);
+  const departed = await create('impl', lead.id);
+  const add = (title, assigned) => call('POST', '/api/tasks', { title, lead: lead.id, owner: assigned, stage: 'impl' });
+  const named = await add('이름으로 배정', owner.name);
+  const byId = await add('ID로 배정', owner.id);
+  const missing = await add('담당자 종료', departed.id);
+  await call('POST', `/api/sessions/${departed.id}/remove`);
+  const state = await call('GET', '/api/state');
+  const tasks = state.tasks.map(task => {
+    if (task.id === named.id) return { ...task, lead: lead.name, ownerId: undefined };
+    if (task.id === byId.id) return { ...task, owner: owner.id, ownerId: undefined };
+    return task;
+  });
+  const ended = { ...missing, id: 'ended-fixture', title: '모두 종료', owner: departed.id, ownerId: undefined, lead: departed.id };
+  const snapshot = { ...state, tasks: [...tasks, ended] };
+  await page.route(/\/api\/state(?:\?|$)/, route => route.fulfill({ json: snapshot }));
+  await page.addInitScript(snapshot => {
+    const fetchApp = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (new URL(input instanceof Request ? input.url : input, location.href).pathname !== '/api/events') {
+        return fetchApp(input, init);
+      }
+      const body = new ReadableStream({
+        start(stream) {
+          stream.enqueue(new TextEncoder().encode(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`));
+          init?.signal?.addEventListener('abort', () => stream.close(), { once: true });
+        },
+      });
+      return Promise.resolve(new Response(body, { headers: { 'content-type': 'text/event-stream' } }));
+    };
+  }, snapshot);
+  return { BASE, lead, owner, departed, named, byId, missing, ended };
+}
+
+test('#155 task assignments render names, roles and ended sessions without UUIDs', options, (t) =>
+  withBoard(t, async context => {
+    const { at, page } = context;
+    page.setDefaultTimeout(5000);
+    const { BASE, lead, owner, departed, named, byId, missing, ended } = await assignmentFixture(context);
+    const dashboard = page.locator('[data-card="tasks"]');
+    const assertAssignments = async (root, selector) => {
+      const row = task => root.locator(`[${selector}="${task.id}"]`);
+      for (const task of [named, byId]) {
+        await row(task).getByText(`${owner.name} · ${owner.roleName}`, { exact: true }).waitFor({ timeout: 3000 });
+        await row(task).getByText(`${lead.name} · ${lead.roleName}`, { exact: true }).waitFor({ timeout: 3000 });
+      }
+      for (const task of [missing, ended]) {
+        assert.ok(await row(task).getByText('종료된 세션', { exact: true }).count());
+      }
+      const rendered = await root.innerText();
+      for (const { id } of [lead, owner, departed]) assert.ok(!rendered.includes(id));
+    };
+    await page.goto(`${BASE}/#board`);
+    for (const theme of ['light', 'dark']) {
+      at(`#155 ${theme} compact list`);
+      await page.emulateMedia({ colorScheme: theme });
+      await page.reload();
+      assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
+      await assertAssignments(dashboard, 'data-row');
+      if (SHOTS) await dashboard.screenshot({ path: join(SHOTS, `task-owner-list-${theme}.png`) });
+      at(`#155 ${theme} board and detail`);
+      await dashboard.getByRole('button', { name: '전체 보기' }).click();
+      const board = page.locator('[data-board]');
+      await assertAssignments(board, 'data-task-id');
+      if (SHOTS) await board.screenshot({ path: join(SHOTS, `task-owner-board-${theme}.png`) });
+      await board.locator(`[data-task-id="${missing.id}"]`).getByRole('button', { name: '보류', exact: true }).click();
+      const detail = page.getByRole('dialog', { name: '작업 보류' });
+      await detail.getByText('종료된 세션', { exact: true }).waitFor({ timeout: 3000 });
+      assert.ok(!(await detail.innerText()).includes(departed.id));
+      await detail.getByRole('button', { name: '취소' }).click();
+      await detail.waitFor({ state: 'hidden' });
+      await board.locator(`[data-task-id="${byId.id}"]`).getByRole('button', { name: '보류', exact: true }).click();
+      await detail.getByText(`${owner.name} · ${owner.roleName}`, { exact: true }).waitFor();
+      await detail.getByText(`${lead.name} · ${lead.roleName}`, { exact: true }).waitFor();
+      const rendered = await detail.innerText();
+      assert.ok(!rendered.includes(owner.id) && !rendered.includes(lead.id));
+      if (SHOTS) await detail.screenshot({ path: join(SHOTS, `task-owner-detail-${theme}.png`) });
+    }
   }));

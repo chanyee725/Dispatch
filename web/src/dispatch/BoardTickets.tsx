@@ -9,7 +9,7 @@ import { CardList } from '../home/dash';
 import { api } from './store';
 import type { BoardTask, Ticket } from './types';
 
-export function ParkTaskDialog({ task }: { task: BoardTask }) {
+export function ParkTaskDialog({ task, ownerLabel, leadLabel }: { task: BoardTask; ownerLabel: string; leadLabel: string }) {
   const { signal } = useProjectScope();
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState('');
@@ -46,6 +46,10 @@ export function ParkTaskDialog({ task }: { task: BoardTask }) {
         <form onSubmit={park}>
           <div className="space-y-3 px-(--overlay-x) py-4">
             <p className="text-sm font-medium">{task.title}</p>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1 text-xs text-muted-foreground">
+              <dt>담당자</dt><dd>{ownerLabel}</dd>
+              <dt>관리자</dt><dd>{leadLabel}</dd>
+            </dl>
             <label className="block space-y-1.5 text-xs font-medium">
               <span>보류 사유</span>
               <Input autoFocus required maxLength={200} value={reason} onChange={e => setReason(e.target.value)} />

@@ -48,6 +48,19 @@ export function resolveTaskOwner(task: Assignment, sessions: readonly Assignment
 
 const ownerName = (reference: string) => reference.split(/[\s(·,/]/)[0];
 
+/** Resolve a stored session reference for display, including cards saved with a name. */
+export function taskSessionByReference<T extends Pick<AssignmentSession, 'id' | 'name'>>(
+  reference: string | null | undefined, sessions: readonly T[],
+): T | undefined {
+  if (!reference?.trim()) return undefined;
+  const value = reference.trim();
+  const byId = sessions.find(session => session.id === value);
+  if (byId) return byId;
+  const exact = sessions.filter(session => session.name === value);
+  const matches = exact.length ? exact : sessions.filter(session => session.name === ownerName(value));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 /** The unambiguous member of a different live team named by a legacy card. */
 export function conflictingTaskOwner(task: Assignment, sessions: readonly AssignmentSession[]): AssignmentSession | null {
   const reference = task.ownerId ?? ownerReference(task.owner);

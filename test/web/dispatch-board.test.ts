@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DONE_LIMIT, attentionTaskIds, etaLine, groupByStage, span, stageSpans, taskLeadName, taskWarn, visibleTasks } from '../../web/src/dispatch/lib/board.ts';
-import type { BoardTask } from '../../web/src/dispatch/types.ts';
+import { DONE_LIMIT, attentionTaskIds, etaLine, groupByStage, span, stageSpans, taskAssignees, taskWarn, visibleTasks } from '../../web/src/dispatch/lib/board.ts';
+import type { BoardTask, Session } from '../../web/src/dispatch/types.ts';
 
 const MIN = 60_000;
 const mk = (id: string, stage: BoardTask['stage'], stageAt: number, extra: Partial<BoardTask> = {}): BoardTask =>
@@ -97,14 +97,15 @@ test('attentionTaskIds finds task and merge alerts without including session and
   assert.deepEqual([...ids].sort(), ['a', 'b']);
 });
 
-test('taskLeadName uses the assigned lead ID and distinguishes missing and unassigned leads', () => {
-  const sessions = new Map([
-    ['other-lead', { role: 'lead', name: 'Lead A' }],
-    ['lead', { role: 'lead', name: 'Lead B' }],
-    ['impl', { role: 'impl', name: 'Implementer' }],
-  ]);
-  assert.equal(taskLeadName('lead', sessions), 'Lead B');
-  assert.equal(taskLeadName('deleted', sessions), '관리자 확인 불가');
-  assert.equal(taskLeadName('impl', sessions), '관리자 확인 불가');
-  assert.equal(taskLeadName(null, sessions), '관리자 미배정');
+test('taskAssignees resolves names and IDs without reusing a removed owner ID', () => {
+  const lead = { id: 'lead', name: 'Lead Fixture', role: 'lead', roleName: '관리자', folder: 'alpha' };
+  const owner = { id: 'impl', name: 'Owner Fixture', role: 'impl', roleName: '구현자', folder: 'alpha', parent: lead.id };
+  const sessions = [lead, owner] as Session[];
+  const task = mk('x', 'impl', 0, { folder: 'alpha', lead: lead.name, owner: owner.name });
+  assert.equal(taskAssignees(task, sessions).leadLabel, 'Lead Fixture · 관리자');
+  assert.equal(taskAssignees(task, sessions).ownerLabel, 'Owner Fixture · 구현자');
+  assert.equal(taskAssignees({ ...task, owner: owner.id }, sessions).owner?.id, owner.id);
+  assert.equal(taskAssignees({ ...task, ownerId: 'removed' }, sessions).ownerLabel, '종료된 세션');
+  assert.equal(taskAssignees({ ...task, lead: 'removed' }, sessions).leadLabel, '종료된 세션');
+  assert.equal(taskAssignees({ ...task, lead: null, owner: null }, sessions).leadLabel, '관리자 미배정');
 });

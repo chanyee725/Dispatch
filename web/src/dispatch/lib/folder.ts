@@ -4,6 +4,7 @@
 import { isOpen } from './format.ts';
 import type { Session } from '../../../../shared/dispatch/types.ts';
 import type { BoardTask } from '../types.ts';
+import { taskSessionByReference } from '../../../../shared/dispatch/task-assignment.ts';
 
 /** 전체 = undefined, 미분류 = null, a project = its folder path. */
 export type Scope = string | null | undefined;
@@ -21,12 +22,14 @@ export function inScope<T extends Pick<Session, 'folder'>>(sessions: readonly T[
 
 /** Cards follow their lead or the saved folder when its session has been removed. */
 export function tasksInScope<T extends Pick<BoardTask, 'lead' | 'folder'>>(
-  tasks: T[], sessions: readonly Pick<Session, 'id' | 'folder'>[], scope: Scope, known: ReadonlySet<string>,
+  tasks: T[], sessions: readonly Pick<Session, 'id' | 'folder' | 'name' | 'role'>[], scope: Scope, known: ReadonlySet<string>,
 ): T[] {
   if (scope === undefined) return tasks;
   const byId = new Map(sessions.map(s => [s.id, s]));
+  const leads = sessions.filter(s => s.role === 'lead');
   return tasks.filter(t => {
-    const lead = t.lead == null ? undefined : byId.get(t.lead);
+    const lead = t.lead == null ? undefined : byId.get(t.lead) ??
+      taskSessionByReference(t.lead, leads.filter(s => t.folder === undefined || s.folder === t.folder));
     if (lead) return projectOf(lead, known) === scope;
     return t.folder !== undefined && projectOf({ folder: t.folder }, known) === scope;
   });
