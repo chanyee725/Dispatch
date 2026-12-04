@@ -144,8 +144,8 @@ test('team.sh refuses a preset bigger than the project\'s maxChildren before any
 test('team.sh removes its lead when the teammates are refused, so a rerun is not blocked by a lone lead (#1034)', async () => {
   const r = await runTeam('small', {}, { failTeam: 'Gemini 한도에 닿았어요' });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /Gemini 한도에 닿았어요/);
-  assert.match(r.stderr, /its lead was removed/);
+  assert.match(r.stderr, /^Create teammates \(POST \/api\/sessions\): server rejected the request \(HTTP 400\)\. The team was not created, so its lead was removed\.\n$/);
+  assert.doesNotMatch(r.stderr, /Gemini 한도에 닿았어요/);
   assert.equal(r.posts.length, 2);
   assert.deepEqual(r.sessions, [], 'the lead made first is gone');
 });

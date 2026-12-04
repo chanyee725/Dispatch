@@ -197,14 +197,15 @@ test('relay.sh keeps the old merge role while another live lead may use it (#103
   }
 });
 
-test('relay.sh prints the queue it did not hand over when another team holds its first issue (#1034)', async () => {
+test('relay.sh identifies the issue that prevented handoff without printing the task (#1034)', async () => {
   const sessions = [...oldTeam(), { id: 'lead-n', name: 'Nova', role: 'lead', canSpawn: true, parent: null, status: 'running', issue: 1031 }];
   const stub = await stubServer({ sessions });
   const tree = pluginTree();
   try {
     const r = await runScript(join(tree.scripts, 'relay.sh'), [tree.dir, 'Dino', 'small', 'Issues #1031, #1032'], { DISPATCH_PORT: String(stub.port) });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stderr, /Queue not handed over; start it again without #1031: Issues #1031, #1032/);
+    assert.match(r.stderr, /Queue not handed over; start it again without #1031\./);
+    assert.doesNotMatch(r.stderr, /Issues #1031, #1032/);
   } finally {
     stub.close();
     tree.cleanup();
