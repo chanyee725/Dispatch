@@ -1,6 +1,7 @@
 // Task board numbers (E19b): tasks grouped by stage, time per stage from the stage history, the ETA line.
 // Pure: node --test loads it directly. Inputs are the metadata the server keeps on a task; no transcript text.
 import type { BoardTask, Session, TaskStage } from '../types.ts';
+import { isOpen } from './format.ts';
 import { taskSessionByReference } from '../../../../shared/dispatch/task-assignment.ts';
 
 /**
@@ -100,6 +101,12 @@ export function taskAssignees(task: BoardTask, sessions: readonly Session[]) {
     ownerLabel: owner ? label(owner) : task.owner || task.ownerId || task.ownerEnded ? ended : '맡은 사람 없음',
     leadLabel: lead ? label(lead) : task.lead ? ended : '관리자 미배정',
   };
+}
+
+/** Prefer the open owner chat, falling back to the open lead chat. */
+export function chatTarget({ owner, lead }: Pick<ReturnType<typeof taskAssignees>, 'owner' | 'lead'>) {
+  if (owner && isOpen(owner)) return owner;
+  return lead && isOpen(lead) ? lead : undefined;
 }
 
 /** The stages a task walks through in order (#1028); 완료 and 막힘 are not steps. */

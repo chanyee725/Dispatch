@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DONE_LIMIT, attentionTaskIds, etaLine, groupByStage, span, stageSpans, taskAssignees, taskWarn, visibleTasks } from '../../web/src/dispatch/lib/board.ts';
+import { DONE_LIMIT, attentionTaskIds, chatTarget, etaLine, groupByStage, span, stageSpans, taskAssignees, taskWarn, visibleTasks } from '../../web/src/dispatch/lib/board.ts';
 import type { BoardTask, Session } from '../../web/src/dispatch/types.ts';
 
 const MIN = 60_000;
@@ -108,4 +108,23 @@ test('taskAssignees resolves names and IDs without reusing a removed owner ID', 
   assert.equal(taskAssignees({ ...task, ownerId: 'removed' }, sessions).ownerLabel, '종료된 세션');
   assert.equal(taskAssignees({ ...task, lead: 'removed' }, sessions).leadLabel, '종료된 세션');
   assert.equal(taskAssignees({ ...task, lead: null, owner: null }, sessions).leadLabel, '관리자 미배정');
+});
+
+const chatOwner = { id: 'owner', status: 'running' } as Session;
+const chatLead = { id: 'lead', status: 'idle' } as Session;
+
+test('chatTarget prefers the live owner over the live lead', () => {
+  assert.equal(chatTarget({ owner: chatOwner, lead: chatLead })?.id, 'owner');
+});
+
+test('chatTarget falls back to the live lead when the owner ended', () => {
+  assert.equal(chatTarget({ owner: { ...chatOwner, status: 'done' }, lead: chatLead })?.id, 'lead');
+});
+
+test('chatTarget returns no session when both owner and lead ended', () => {
+  assert.equal(chatTarget({ owner: { ...chatOwner, status: 'done' }, lead: { ...chatLead, status: 'error' } }), undefined);
+});
+
+test('chatTarget returns no session for an unassigned task', () => {
+  assert.equal(chatTarget({ owner: undefined, lead: undefined }), undefined);
 });

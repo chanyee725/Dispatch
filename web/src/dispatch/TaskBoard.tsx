@@ -12,11 +12,10 @@ import { cn } from '../lib/utils';
 import { openAgentLive } from '../live/store';
 import { AttentionGroup, useAttention } from './AttentionStrip';
 import { StageProgress } from './StageProgress';
-import { DONE_LIMIT, STAGES, STAGE_BG, etaLine, groupByStage, span, stageLabel, stageProgress, stageSpans, taskAssignees, taskWarn, visibleTasks } from './lib/board.ts';
+import { DONE_LIMIT, STAGES, STAGE_BG, chatTarget, etaLine, groupByStage, span, stageLabel, stageProgress, stageSpans, taskAssignees, taskWarn, visibleTasks } from './lib/board.ts';
 import { useScoped, useScope } from './scope';
 import { BoardTickets, ParkTaskDialog } from './BoardTickets';
 import { tasksInScope } from './lib/folder';
-import { isOpen } from './lib/format';
 import { useDispatch } from './store';
 import type { BoardTask, Session } from './types';
 
@@ -219,11 +218,6 @@ export function TaskBoardCard({ fill = false, onOpen, onUsage }: { fill?: boolea
       <BoardSheet open={open} onOpenChange={setOpen} tasks={tasks} now={now} sessions={sessions} onChat={id => openChat(id, boardTrigger.current)} />
     </Card>
   );
-}
-
-function chatTarget({ owner, lead }: Assignment) {
-  if (owner && isOpen(owner)) return owner;
-  return lead && isOpen(lead) ? lead : undefined;
 }
 
 function openChatFromCard(event: MouseEvent<HTMLLIElement>) {
