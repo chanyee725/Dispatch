@@ -64,7 +64,7 @@ test("Codex starts and resumes only an auto merger with project checkout write r
   initRepo(hub.root);
   const roots = [hub.root, path.join(hub.root, ".git")];
   const config = `sandbox_workspace_write.writable_roots=${JSON.stringify(roots)}`;
-  const [s] = await hub.create({ items: [{ role: "merge", perm: "auto" }], commonPrompt: "test" });
+  const [s] = await hub.create({ items: [{ role: "merge", perm: "auto", effort: "low" }], commonPrompt: "test" });
   for (const [index, method] of ["thread/start", "thread/resume"].entries()) {
     const proc = processes[index];
     assert.notEqual(proc.cwd, hub.root);
@@ -75,7 +75,7 @@ test("Codex starts and resumes only an auto merger with project checkout write r
     assert.equal(thread.params.sandbox, "workspace-write");
     assert.equal(thread.params.cwd, proc.cwd);
     const sandbox = {
-      type: "workspaceWrite", writableRoots: [...roots, proc.cwd], networkAccess: false,
+      type: "workspaceWrite", writableRoots: roots, networkAccess: false,
       excludeTmpdirEnvVar: false, excludeSlashTmp: false,
     };
     proc.send({ id: 2, result: { thread: { id: THREAD }, approvalPolicy: "never", sandbox } });
@@ -83,19 +83,37 @@ test("Codex starts and resumes only an auto merger with project checkout write r
     assert.equal(turn.method, "turn/start");
     assert.deepEqual(turn.params.sandboxPolicy, sandbox);
     assert.equal(turn.params.approvalPolicy, "never");
+    assert.match(turn.params.input[0].text, /merge-checkout\.js/);
     proc.send({ id: 3, result: { turn: { id: TURN } } });
     proc.send(finished());
     proc.emit("close", 0);
     if (index === 0) hub.send(s.id, "next");
   }
 
-  for (const [role, perm] of [["impl", "auto"], ["merge", "plan"]]) {
-    await hub.create({ items: [{ role, perm }], commonPrompt: "test" });
-    const proc = processes.at(-1);
-    assert.ok(!proc.args.some(arg => arg.startsWith("sandbox_workspace_write.writable_roots=")));
-    proc.send({ id: 1, result: {} });
-    assert.equal(proc.requests[2].params.sandbox, perm === "plan" ? "read-only" : "workspace-write");
-  }
+  hub.setPerm(s.id, "plan");
+  hub.send(s.id, "read only");
+  const plan = processes.at(-1);
+  assert.ok(!plan.args.some(arg => arg.startsWith("sandbox_workspace_write.writable_roots=")));
+  handshake(plan, { resume: true });
+  assert.equal(plan.requests[3].params.sandboxPolicy, undefined);
+
+  await hub.create({ items: [{ role: "impl", perm: "auto" }], commonPrompt: "test" });
+  const impl = processes.at(-1);
+  assert.ok(!impl.args.some(arg => arg.startsWith("sandbox_workspace_write.writable_roots=")));
+  impl.send({ id: 1, result: {} });
+  assert.equal(impl.requests[2].params.sandbox, "workspace-write");
+});
+
+test("Codex can omit the implicit cwd from the writable roots of a merger in the main checkout", async t => {
+  const { hub, processes } = await setup(t);
+  initRepo(hub.root);
+  await hub.create({ items: [{ role: "merge", perm: "auto" }], commonPrompt: "test", worktree: false });
+  const [proc] = processes;
+  assert.equal(proc.cwd, hub.root);
+  proc.send({ id: 1, result: {} });
+  const sandbox = { type: "workspaceWrite", writableRoots: [path.join(hub.root, ".git")] };
+  proc.send({ id: 2, result: { thread: { id: THREAD }, approvalPolicy: "never", sandbox } });
+  assert.equal(proc.requests[3]?.method, "turn/start");
 });
 
 test("an auto merger stops before turn/start when Codex reports missing or foreign write roots", async t => {

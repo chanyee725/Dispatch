@@ -87,7 +87,7 @@ test("agent prompts call the tool Dispatch, carry the lanes and the merge hand-o
   // The merge steps moved to the merge role (#1031); the lead hands PRs and merges off.
   const merge = roles.find(r => r.id === "merge").prompt;
   assert.match(merge, /gh pr merge <번호> --merge/);
-  assert.match(merge, /git merge --ff-only origin\/develop/);
+  assert.match(merge, /mergeCheck\.remoteTip.*fast-forward/);
   assert.match(SPAWN_PROMPT, /머지 담당\(merge\)/);
   assert.match(SPAWN_PROMPT, /normal·risky에서만 modern-web-guidance/);
   assert.match(SPAWN_PROMPT, /GET \/api\/state.*맡은 기능의 후속 요청만.*별개 기능이나 수정.*새 관리자/);

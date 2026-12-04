@@ -38,11 +38,13 @@ test("the merge role stops on two open PRs for one issue and checks review and r
   assert.match(p, /must-fix 없음/);
   assert.match(p, /둘 이상이면 "같은 이슈 PR 여러 개 · #a #b"로 보고하고 멈춘다/);
   assert.match(p, /risky lane이면 관리자가 사용자의 웹 병합 승인을 전했다/);
-  const order = ["gh pr list --state open", "gh pr merge <번호> --merge", "git merge --ff-only origin/develop", 'stage: "done"'];
+  const order = ["gh pr list --state open", "gh pr merge <번호> --merge", 'stage: "done"', "mergeCheck.remoteTip", "병합 후 명령을 실행"];
   const at = order.map(s => p.indexOf(s));
   assert.ok(at.every(i => i >= 0), `all steps named: ${at}`);
-  assert.deepEqual([...at].sort((a, b) => a - b), at, "checks, merge, fast-forward, then the task closes");
+  assert.deepEqual([...at].sort((a, b) => a - b), at, "remote proof and board closure come before local work");
   assert.match(p, /commit에는 develop에 들어간 검토 대상의 전체 SHA를 넣는다/);
+  assert.match(p, /실패하면.*한 문장.*note/);
+  assert.match(p, /서비스 재시작은 사용자가 결정/);
   assert.match(p, /요청 관리자 ID가 현재 parent면 정상 턴 보고로 한 번만/);
   assert.match(p, /parent가 다르거나 없으면 POST \/api\/sessions\/<lead-id>\/message/);
   assert.match(p, /x-drawing: 1/);

@@ -1,5 +1,6 @@
 import { lstatSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { spawnCli } from "./cli.js";
 import { redact } from "./redact.js";
 import { CHILD_PROMPT, SPAWN_PROMPT, WRITING } from "./roles.js";
@@ -11,6 +12,8 @@ import { checkKey, ctxOver } from "./state.js";
 import { isQuestionTool } from "../../shared/dispatch/question-tools.ts";
 import { CWD_ERROR, recoverSessionCwd, sessionCwdAvailable } from "./session-cwd.js";
 import { badRequest, EFFORT_WORDS, AGY_MODES, CODEX_SANDBOX, checkPerm, checkEffort, MCP_SCRIPT, sessionEnv, clip, userContent, onJsonLines, activityOf } from "./hub-util.js";
+
+const MERGE_CHECKOUT_SCRIPT = fileURLToPath(new URL("./merge-checkout.js", import.meta.url));
 
 /** Bash rules the Claude CLI refuses for a role: `gh pr create` outside the PR role, `gh pr merge` outside the merge role. */
 export function ghPrDenied(role) {
@@ -55,11 +58,14 @@ export class HubRunners {
     const where = s.canSpawn && s.worktree
       ? `\n\n[병합 위치] 네 작업 폴더 ${s.cwd}(브랜치 ${s.branch})는 통합 브랜치가 아니다. 머지 담당에게 통합 위치인 프로젝트 폴더 ${this.root}를 알려 준다. 통합 후 git -C ${this.root} log --oneline -1로 확인한다.`
       : "";
+    const checkout = s.role === "merge"
+      ? `\n\n[기본 체크아웃 갱신] 프로젝트 기본 체크아웃은 ${this.root}이다. 카드에 기록된 원격 커밋으로 갱신할 때 다음 배열의 각 항목을 별도 인자로 실행하고 마지막 항목을 검증된 SHA로 바꾼다. ${JSON.stringify([process.execPath, MERGE_CHECKOUT_SCRIPT, this.root, "<remoteTip>"])}`
+      : "";
     // The role prompt is not saved (state.json keeps metadata only): after a restart it comes from the role.
     const prompt = s.prompt ?? effectiveRoles(this.roles, this.store, this.models).find(r => r.id === s.role)?.prompt;
     // Docs mode (#856): every role writes in the documents style (i-have-adhd rules, #737), not only 문서화.
     const writing = s.mode === "docs" && !prompt?.includes(WRITING) ? WRITING : "";
-    return [prompt, writing, (s.canSpawn ? SPAWN_PROMPT : CHILD_PROMPT) + where, this.team().replyStyle ? replyStyle() : ""].filter(Boolean).join("\n\n");
+    return [prompt, writing, (s.canSpawn ? SPAWN_PROMPT : CHILD_PROMPT) + where + checkout, this.team().replyStyle ? replyStyle() : ""].filter(Boolean).join("\n\n");
   }
 
   /** @this {import("./hub-util.js").HubThis} */
@@ -339,7 +345,7 @@ export class HubRunners {
       "-c", `mcp_servers.dispatch.env={${env}}`,
       "-c", `mcp_servers.dispatch.default_tools_approval_mode="approve"`);
     const system = this.systemPrompt(s);
-    const text = first && system ? `[역할]\n${system}\n\n[작업]\n${prompt}` : prompt;
+    const text = (first || s.role === "merge") && system ? `[역할]\n${system}\n\n[작업]\n${prompt}` : prompt;
     const proc = this.spawnCli("codex", args, { cwd: s.cwd, env: sessionEnv(s), stdio: ["pipe", "pipe", "pipe"] });
     const settleStart = this.attach(s, proc, "close", onStart);
     this.cancelAutoRemove(s.id);
@@ -422,7 +428,7 @@ export class HubRunners {
     if (!mode) throw badRequest("알 수 없는 권한 모드예요");
     const first = !s.providerSessionId;
     const system = this.systemPrompt(s);
-    const textPrompt = first && system ? `[역할]\n${system}\n\n[작업]\n${prompt}` : prompt;
+    const textPrompt = (first || s.role === "merge") && system ? `[역할]\n${system}\n\n[작업]\n${prompt}` : prompt;
     const args = ["-p", textPrompt, "--output-format", "stream-json", "--model", s.model, "--mode", mode];
     if (s.effort) args.push("--effort", s.effort);
     if (s.providerSessionId) args.push("--conversation", s.providerSessionId);

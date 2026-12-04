@@ -456,6 +456,14 @@ test("a blocked merger closes from the reviewed remote SHA without a lead report
   assert.equal(updated.stage, "done");
   assert.equal(updated.note, note);
   assert.equal(updated.mergeCheck.remoteTip, remoteTip);
+
+  store.data.tasks.manual = task("manual", { commit: candidate });
+  const pending = "기본 체크아웃 갱신과 서비스 재시작 여부 확인이 남았어요.";
+  const manual = await hub.setTask(null, { id: "manual", stage: "done", commit: candidate, note: pending });
+  assert.equal(manual.stage, "done");
+  assert.equal(manual.mergeCheck.remoteTip, remoteTip);
+  assert.equal(manual.note, pending);
+  assert.equal(g("rev-parse", "HEAD"), head);
 });
 
 for (const available of [true, false]) {

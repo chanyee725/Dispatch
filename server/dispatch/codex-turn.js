@@ -93,7 +93,7 @@ export function codexTurn(proc, { threadId: resumeId, cwd, model, sandbox, merge
         }
         if (mergeRoots) {
           const roots = sandboxPolicy.writableRoots;
-          if (!Array.isArray(roots) || !mergeRoots.every(root => roots.includes(root)) ||
+          if (!Array.isArray(roots) || !mergeRoots.every(root => root === cwd || roots.includes(root)) ||
               !roots.every(root => root === cwd || mergeRoots.includes(root))) {
             return end("failed", "Codex 머지 담당의 프로젝트 쓰기 범위를 확인하지 못했어요");
           }
