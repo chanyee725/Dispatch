@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { PassThrough, Readable } from "node:stream";
 import { diskView } from "../../server/dispatch/dispatch-store.js";
@@ -7,6 +11,7 @@ import { Hub } from "../../server/dispatch/hub.js";
 import { onJsonLines } from "../../server/dispatch/hub-util.js";
 import { adapt, routeTable } from "../../server/dispatch/routes.js";
 import { patchTeam } from "../../server/dispatch/settings.js";
+import { fakeCliBin, fakeSpawner, until } from "../fixtures/fake-cli/index.mjs";
 
 function fixture({ provider = "claude", limit = 4 } = {}) {
   const store = { data: { seq: 0, sessions: {}, tasks: {}, settings: { guard: { enabled: false }, team: { maxLeadInbox: limit, rotateLead: 0 } } }, save() {} };
@@ -121,6 +126,70 @@ test("a newer automatic report preserves a question addressed to the parent lead
   assert.equal(inboxCount(), 0);
   hub.cancelAutoRemove(a.id);
 });
+
+for (const state of ["busy", "idle", "waiting for a web answer"]) {
+  test(`five fake CLI completions deliver reports to a lead that starts ${state}`, async t => {
+    const root = mkdtempSync(join(tmpdir(), "dispatch-report-burst-"));
+    const git = (...args) => execFileSync("git", ["-C", root, ...args]);
+    git("init", "-qb", "develop");
+    git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
+    const gate = join(root, "finish-first-turn");
+    const waiting = state === "waiting for a web answer";
+    const question = "질문 1/1: 어디에서 확인할까요?\n1. 격리 환경\n2. 개발 환경";
+    const bin = fakeCliBin({ scenarios: {
+      claude: [
+        { type: "assistant", message: { content: [{ type: "text", text: waiting ? question : "Working." }] } },
+        ...(!waiting ? [{ $waitFor: gate }] : []),
+        { type: "result", subtype: "success" },
+      ],
+      agy: [{ event: "result", result: { status: "OK", response: "Worker finished." } }],
+    } });
+    const models = [
+      { id: "claude-haiku-5-5", provider: "claude", contextWindow: 200_000 },
+      { id: "gemini-4-hydrogen-low", provider: "gemini", contextWindow: 200_000 },
+    ];
+    const store = { data: { sessions: {}, tasks: {}, settings: { guard: { enabled: false }, team: { rotateLead: 0 } } }, save() {}, addDaily() {} };
+    const hub = new Hub({ root, store, models, roles: [], port: 0, limits: Object.assign(new EventEmitter(), { claude: {} }), spawnCli: fakeSpawner(bin) });
+    t.after(() => {
+      hub.stopAll();
+      bin.cleanup();
+      rmSync(root, { recursive: true, force: true });
+    });
+    const add = (id, parent = null) => (store.data.sessions[id] = {
+      id, name: id, parent, cwd: root, roleName: parent ? "팀원" : "관리자", canSpawn: !parent, perm: "auto",
+      provider: models[parent ? 1 : 0].provider, model: models[parent ? 1 : 0].id,
+      status: "idle", turns: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    });
+    const lead = add("lead");
+    const reports = () => hub.transcript(lead.id).filter(e => e.kind === "user" && e.text.includes("보고]"));
+    if (state !== "idle") hub.send(lead.id, "Start the first turn");
+    if (waiting) await until(() => hub.publicSession(lead).state === "waiting");
+
+    for (let i = 1; i <= 5; i++) {
+      const worker = add(`worker-${i}`, lead.id);
+      hub.send(worker.id, "Finish the assigned check");
+      await until(() => worker.turns === 1 && !hub.rt(worker.id).proc);
+      if (state === "idle" && i === 1) await until(() => reports().length === 1);
+    }
+    assert.equal(bin.calls().filter(call => call.bin === "agy" && call.cwd === root).length, 5);
+    assert.equal(reports().length, state === "idle" ? 1 : 0);
+    assert.equal(hub.leadInboxSize(lead), state === "idle" ? 4 : 5);
+    if (waiting) hub.messageSession(lead.id, "격리 환경", { messageId: "fixture-answer" });
+    else writeFileSync(gate, "");
+
+    const totalTurns = waiting ? 3 : 2;
+    await until(() => lead.status === "idle" && lead.turns === totalTurns && !hub.leadInboxSize(lead));
+    const sizes = reports().map(({ text }) => (text.match(/Worker finished\./g) ?? []).length);
+    assert.deepEqual(sizes, state === "idle" ? [1, 4] : [5]);
+    assert.deepEqual(reports().flatMap(({ text }) => [...text.matchAll(/\[worker-(\d)\(팀원\) 보고\]/g)].map(match => Number(match[1]))), [1, 2, 3, 4, 5]);
+    if (waiting) {
+      const inputs = hub.transcript(lead.id).filter(e => e.kind === "user");
+      assert.deepEqual(inputs.slice(0, 2).map(e => e.text), ["Start the first turn", "격리 환경"]);
+      assert.equal(inputs[2], reports()[0]);
+    }
+    t.diagnostic(`report turns: ${sizes.length}, reports per turn: ${sizes.join("+")}, total completed lead turns: ${lead.turns}`);
+  });
+}
 
 test("batch bounds aggregate text and leaves whole overflow entries queued", () => {
   const { hub, lead, a, work, done, inboxCount } = fixture({ limit: 20 });
