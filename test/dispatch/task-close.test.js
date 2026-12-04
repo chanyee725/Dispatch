@@ -420,6 +420,44 @@ for (const operation of [
   });
 }
 
+test("a blocked merger closes from the reviewed remote SHA without a lead report or local fast-forward", async () => {
+  const { dir, head, g } = scratchRepo();
+  const remote = tmp("drawing-autoclose-remote-");
+  g("clone", "-q", "--bare", dir, remote);
+  g("remote", "add", "origin", remote);
+  const remoteTip = g("rev-parse", "develop");
+  const candidate = g("rev-parse", "feat/905-done");
+  g("switch", "-q", "--detach", head);
+  g("update-ref", "refs/heads/develop", head, remoteTip);
+  g("switch", "-q", "develop");
+  writeFileSync(path.join(dir, "a.txt"), "uncommitted edit\n");
+  const { hub, store } = await makeHub(dir);
+  const blocked = { stage: "blocked", blockedReason: "기본 체크아웃 갱신에 실패했어요",
+    stages: [{ stage: "merge", at: 0 }, { stage: "blocked", at: 1 }] };
+  store.data.tasks = {
+    merged: task("merged", { ...blocked, commit: candidate }),
+    open: task("open", { ...blocked, commit: g("rev-parse", "feat/903-open") }),
+    impl: task("impl", { ...blocked, commit: head, stages: [{ stage: "impl", at: 0 }, { stage: "blocked", at: 1 }] }),
+    abbreviated: task("abbreviated", { ...blocked, commit: candidate.slice(0, 7) }),
+  };
+  assert.deepEqual(await hub.autoCloseTasks(), ["merged"]);
+  const card = store.data.tasks.merged;
+  assert.equal(card.stage, "done");
+  assert.equal(card.mergeCheck.ok, true);
+  assert.equal(card.mergeCheck.commit, candidate);
+  assert.equal(card.mergeCheck.remoteTip, remoteTip);
+  assert.equal(card.blockedReason, undefined);
+  assert.match(card.note, /기본 체크아웃.*서비스 재시작/);
+  for (const id of ["open", "impl", "abbreviated"]) assert.equal(store.data.tasks[id].stage, "blocked");
+  assert.equal(g("rev-parse", "HEAD"), head);
+  assert.equal(readFileSync(path.join(dir, "a.txt"), "utf8"), "uncommitted edit\n");
+  const note = "기본 체크아웃에 커밋되지 않은 변경이 있어요.";
+  const updated = await hub.setTask(null, { id: card.id, note });
+  assert.equal(updated.stage, "done");
+  assert.equal(updated.note, note);
+  assert.equal(updated.mergeCheck.remoteTip, remoteTip);
+});
+
 for (const available of [true, false]) {
   test(`unverified candidate stays open when origin/develop is ${available ? "behind stale refs" : "unavailable"}`, async () => {
     const { dir, head, g } = scratchRepo();

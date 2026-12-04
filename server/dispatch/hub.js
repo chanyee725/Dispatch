@@ -7,7 +7,7 @@ import { redact } from "./redact.js";
 import { permissionResponse } from "./permission-response.js";
 import { branchStatus, dropWorktree, integrationBranch, prepareWorkdir, verifyMerged } from "./git.js";
 import { clearTaskEta, defaultEta, enterStage, invalidateTaskEta, taskUsesEta } from "./tasks.js";
-import { AUTO_CLOSE_STAGES, closeEvidence, taskIssue } from "./task-close.js";
+import { CHECKOUT_PENDING_NOTE, closeEvidence, reviewedMerge, shouldAutoClose, taskIssue } from "./task-close.js";
 import { NAMES } from "./roles.js";
 import { MODE_IDS } from "./mode-profiles.js";
 import { checkLane, etaHint, laneItems, recordRunTime } from "./lanes.js";
@@ -659,7 +659,7 @@ export class Hub extends EventEmitter {
     this.autoClosing = true;
     try {
       // Tasks of a removed lead are included: no one is left to close them, and they still pile up in the store.
-      const open = Object.values(this.store.data.tasks || {}).filter(t => AUTO_CLOSE_STAGES.has(t.stage))
+      const open = Object.values(this.store.data.tasks || {}).filter(shouldAutoClose)
         .map(task => ({ task, snapshot: { ...task } }));
       if (!open.length) return [];
       let prs = null;
@@ -683,8 +683,13 @@ export class Hub extends EventEmitter {
         if (this.parkWrites?.has(t.id) || !sameTaskCandidate(this.store.data.tasks, t, snapshot)) continue;
         const now = Date.now();
         if (ev.ok) {
-          t.mergeCheck = { ok: true, commit: ev.commit ?? null, base: ev.base ?? null, reason: null, auto: true, via: ev.via, evidence: ev.evidence, candidate: snapshot.commit ?? null, issue: taskIssue(snapshot), at: now };
+          t.mergeCheck = { ok: true, commit: ev.commit ?? null, base: ev.base ?? null, reason: null, auto: true, via: ev.via, evidence: ev.evidence, candidate: snapshot.commit ?? null, issue: taskIssue(snapshot), at: now,
+            ...(ev.remoteTip && { remoteTip: ev.remoteTip, localSync: ev.localSync }) };
+          if (ev.remoteTip && reviewedMerge(snapshot)) {
+            t.note = [CHECKOUT_PENDING_NOTE, t.note].filter(Boolean).join(" ").slice(0, 200);
+          }
           enterStage(t, "done", now);
+          delete t.blockedReason;
           this.forgetParkLead(t.lead);
           clearTaskEta(t);
           t.stuck = null;
