@@ -252,3 +252,24 @@ test("allowlisted proof checks the selected remote's push URLs", async t => {
   const after = await verifyMerged(dir, sha, options);
   assert.deepEqual([after.ok, after.commit, after.base, after.remoteTip], [true, sha, base, sha]);
 });
+
+test("allowlisted proof checks the sole remote without a configured push remote", async t => {
+  const { dir, g } = scratchRepo();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const base = "release/stable";
+  const ref = `refs/heads/${base}`;
+  const remote = path.join(dir, "release.git");
+  g("switch", "-q", "--no-track", "-c", base);
+  const remoteTip = g("rev-parse", "HEAD");
+  g("clone", "-q", "--bare", dir, remote);
+  g("remote", "add", "release", remote);
+  g("merge", "-q", "--ff-only", "feat/x");
+  const sha = g("rev-parse", "HEAD");
+  const options = { localIntegration: true, integrationTarget: base, allowedPushBranches: [base] };
+
+  const before = await verifyMerged(dir, sha, options);
+  assert.deepEqual([before.ok, before.remote, before.remoteTip], [false, "release", remoteTip]);
+  g("push", "-q", "release", `${ref}:${ref}`);
+  const after = await verifyMerged(dir, sha, options);
+  assert.deepEqual(after, { ok: true, commit: sha, base, remoteTip: sha, remote: "release", reason: null });
+});

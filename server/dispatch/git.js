@@ -333,8 +333,15 @@ async function checkPushTarget(root, sha, base) {
     // Git resolves branch.pushRemote, remote.pushDefault and branch.remote in push order.
     const { stdout } = await git(root, "for-each-ref", "--format=%(push:remotename)", "--", ref);
     const configured = stdout.trim();
-    if (configured === "." || (!configured && !(await git(root, "remote")).stdout.trim())) return null;
-    remote = configured || remote;
+    if (configured === ".") return null;
+    if (configured) {
+      remote = configured;
+    } else {
+      const { stdout: names } = await git(root, "remote");
+      const remotes = names.trim().split("\n").filter(Boolean);
+      if (remotes.length === 0) return null;
+      if (remotes.length === 1) [remote] = remotes;
+    }
 
     // A push URL can differ from the fetch URL. Git pushes to every configured push URL.
     const { stdout: urls } = await git(root, "remote", "get-url", "--push", "--all", "--", remote);
