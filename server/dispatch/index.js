@@ -22,6 +22,7 @@ import { createIssueList } from "./issues.js";
 import { createAccountsComment } from "./pr-comment.js";
 import { findProject, OFF_MESSAGES } from "./project.js";
 import { createConnectionIdentity, listServiceProjects, registeredIdentity } from "./service-projects.js";
+import { sessionState } from "./state.js";
 import { claimState } from "./state-migrate.js";
 import { SharedLimits } from "./limits.js";
 import { codexModels, staticModels } from "./models.js";
@@ -292,16 +293,24 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
   }
 
   // The identity endpoint stays local so peer lookups never recurse.
-  const sessionCount = () => hub.sessions.filter(s => isOpenStatus(s.status)).length;
+  function projectCounts() {
+    let sessionCount = 0;
+    let waitingCount = 0;
+    for (const s of hub.sessions) {
+      if (isOpenStatus(s.status)) sessionCount++;
+      if (sessionState(s) === "waiting" || (hub.live.get(s.id)?.perms.size ?? 0) > 0) waitingCount++;
+    }
+    return { sessionCount, waitingCount };
+  }
   const projects = async (connection = false) => [{
-    port: hub.port, name: path.basename(root), path: tilde(root), current: true, sessionCount: sessionCount(),
+    port: hub.port, name: path.basename(root), path: tilde(root), current: true, ...projectCounts(),
     ...(connection && await registeredIdentity(root, hub.port, connectionIdentity)),
   }];
   const serviceProjects = (sourcePort) => listServiceProjects({
     root,
     port: hub.port,
     connectionIdentity, sourcePort,
-    sessionCount: sessionCount(),
+    ...projectCounts(),
     // Loaded inside the lookup so a slow settings read stays within its deadline.
     workspaces: async () => (await userDefaults.current()).workspaces ?? [],
   });
