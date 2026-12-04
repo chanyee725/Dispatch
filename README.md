@@ -26,7 +26,7 @@ A browser question notification opens the asking session’s chat directly. If y
 - **Session board**. **전체** groups sessions by lead and includes a **관리자 연결 없음** group for unlinked sessions. Select a lead to see their subordinate sessions.
 - **Task board**. Check the stage, ETA and assignee in each task row. The ETA shows time remaining or time overdue when available. Unassigned tasks show **맡은 사람 없음**.
 - **Projects**. The sidebar shows the names and count of projects with confirmed running Dispatch services. Select a name to open that service’s board. Open the session board to see sessions.
-- **Agent teams**. A lead, implementers and reviewers (Claude Code, Codex or Gemini) work in their own git worktrees. Only the dedicated `pr` role opens pull requests, and only the dedicated `merge` role merges them.
+- **Agent teams**. A lead, implementers and reviewers (Claude Code, Codex or Gemini) work in their own git worktrees. The dedicated `merge` role integrates reviewed work through the [project’s Git workflow](#remote-push-branches).
 - **Branches and usage**. Open these views from the sidebar to check branches, costs and provider usage limits.
 
 ## 🚀 Quick start
@@ -49,6 +49,16 @@ Open the address it prints (default `http://127.0.0.1:4330/`).
 
 - Without `npm run build` the page says "Web app not built".
 - When the port is taken, the server stops at once and asks for another one.
+
+### Remote push branches
+
+Open **Settings → 관리자와 팀 → 원격 푸시 허용 브랜치** to configure this project. Enter exact branch names, one per line (for example, `develop` and `release/stable`). Leave the list empty to use the existing GitHub pull request workflow for new cards.
+
+1. With a nonempty list, new cards use local integration and their work branches stay local. By default the card uses the project’s integration branch if listed, then the sole listed branch. If neither applies, the lead selects a listed branch before assigning work. Existing cards keep their saved workflow and target.
+2. The team reviews the full commit SHA against that target. Risky work still requires two reviewers and web approval for the same SHA and target.
+3. The merge role integrates the reviewed SHA without a pull request and checks that it is an ancestor of the same local target branch. If project rules call for a remote push, the merge role pushes only that target branch.
+
+With a nonempty list and Git 2.54+, ordinary `git push` in a Dispatch session runs a pre-push guard for the project and its worktrees alongside existing hooks. It blocks destinations outside the list, tag pushes and ref deletions. On older Git versions, follow the role instructions. The guard’s scope excludes `--no-verify` and Git commands run outside the session environment. See the [team workflow](plugin/skills/dispatch-team/reference/rules.md#git-workflows).
 
 ### Shared settings
 

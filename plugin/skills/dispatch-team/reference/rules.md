@@ -13,22 +13,19 @@ Use one lead and team per feature or fix. Different features may have active lea
 Use your assigned worktree and report the actual result.
 
 - Talk to the user in Korean; write code, comments, identifiers and commit messages in English.
-- Work in your own worktree and branch, off the integration branch (usually `develop`). Commit small, with conventional prefixes (`feat:`, `fix:`, `docs:`, `chore:`, `test:`).
+- Work in your own worktree and branch, off the project’s integration branch in the PR workflow or the card’s target in the local workflow. Commit small, with conventional prefixes (`feat:`, `fix:`, `docs:`, `chore:`, `test:`).
 - Lanes:
-  - quickfix (1–3 files: UI position, copy, CSS, test updates): one session, no issue, no plan, no web-guidance lookup. Typecheck + one related test → push → PR by the PR role → one short review comment on the last commit. Past 3 files or on a failing check, move it to normal with an issue.
+  - quickfix (1–3 files: UI position, copy, CSS, test updates): one session, no issue, no plan, no web-guidance lookup. Run typecheck and one related test, then follow the card’s workflow for review and integration. Past 3 files or on a failing check, move it to normal with an issue.
   - normal (one feature): lead + implementer + 1 fresh reviewer.
   - risky (auth, data, delete, structure): 2 reviewers.
-- Review is a PR comment whose first line is `<last commit hash> — must-fix 없음` or `<last commit hash> — must-fix 있음`. A must-fix blocks the PR; should-fixes and nits go to the branch owner or a follow-up.
-- PRs and merges have their own roles. Leads and implementers open no PR and merge nothing (no `gh pr create`, no `gh pr merge`). A Claude session outside those roles has both refused by its CLI; Codex and Gemini sessions keep the rule themselves.
-  - PR role (`pr`): changes no code. Before opening, `gh pr list --state open --json number,headRefName,body`; when a PR for the same branch or the same `Closes #<n>` is open, it opens nothing and reports that PR number.
-  - Merge role (`merge`, one per project): the only one who runs `gh pr merge --merge`. It merges only with a `must-fix 없음` review on the last commit, no other open PR for the same issue (two or more: stop and report), and for risky the user's web approval passed on by the lead. Then `git merge --ff-only origin/develop` in the project folder and set the existing card to `done` with the verified full SHA of the reviewed candidate.
-- Every PR, quickfix included, is ready only with a `must-fix 없음` review on its last commit.
+- Review the full candidate SHA in both workflows. Start the verdict with `<full SHA> — must-fix 없음` or `<full SHA> — must-fix 있음`. A must-fix blocks integration. Send should-fixes and nits to the branch owner or a follow-up.
+- The `pr` role alone opens PRs. The shared `merge` role alone integrates reviewed work. Leads and implementers do neither. Claude refuses `gh pr create` and `gh pr merge` outside those roles. Codex and Gemini follow the same role rules.
 - Every brief has a done-when, small testable pieces, and asks for real command output in the report.
 - Tests: the single test files that cover the change, plus typecheck. Run full `npm test` or e2e only when asked; one heavy run on the machine at a time.
 - Run tests and builds in the foreground; browser checks run headless.
-- Web work (normal and risky lanes) with the `modern-web-guidance` plugin installed: search → retrieve → check the code, end the PR with `### Modern Web Guidance`. Generic queries only.
+- Web work (normal and risky lanes) with the `modern-web-guidance` plugin installed: search → retrieve → check the code. Use generic queries only. Put `### Modern Web Guidance` at the end of the PR in the GitHub workflow or in the implementation report in the local workflow.
 - UI work follows the app's current design and `docs/design/ui-libraries.md` in the Dispatch repo.
-- Pushing feature branches is part of the job. Deploys, deleting data, CI or infra changes and other repos need the user's OK. Ask in the web card when you need their decision.
+- Deploys, deleting data, CI or infra changes and other repos need the user's OK. Ask in the web card when you need their decision.
 - Decide routine engineering yourself. Ask the user in your session only for decisions they own. A lead settles review should-fixes, nits and whether a follow-up issue is needed on its own, then reports the outcome. Build only what was asked.
 - Send your final report to the lead by ending the turn. Use `message_lead` when you need to reach the lead mid-turn. Report the branch, head, check output and what is left. Commit unfinished work with `WIP:`.
 - Keep `.env`, secrets, tokens, keys, emails and real names out of code, logs, docs and reports.
@@ -42,6 +39,32 @@ Use your assigned worktree and report the actual result.
 
 - Reports: short, action first, at most 5 items per list.
 - Documents: when one part changes, fix every other place stating the same fact in the same turn, and search the whole document for the changed key words before saving.
+
+## Git workflows
+
+Read the task card before assigning or pushing work. An empty project `team.allowedPushBranches` uses the GitHub PR workflow for new cards. A nonempty list uses local integration for new cards. Existing cards keep their saved workflow and target. The current push allowlist applies to all ordinary session pushes for the project, including pushes for existing cards.
+
+### GitHub PR workflow
+
+Follow the project’s branch and PR rules when `localIntegration` is absent.
+
+1. The implementer pushes the feature branch under the project rules. The lead gives the branch and issue to the `pr` role. That role changes no code and runs `gh pr list --state open --json number,headRefName,body` before opening. If an open PR already names the same branch or the same `Closes #<n>`, report its number and reuse it.
+2. A fresh reviewer posts the full-SHA verdict as a PR comment. Require a `must-fix 없음` verdict on the last commit, including for quickfixes. Risky work needs two reviewers and the user’s web approval for this PR before integration. Record the reviewed full SHA as `commit` on the existing card at `stage: "merge"`.
+3. Give the shared merge role the PR number, full SHA, issue if any, task ID, lane, requesting lead ID and any required approval. The merge role checks that the PR head matches the reviewed SHA and stops if another open PR covers the issue. If approved, it runs `gh pr merge --merge`, then fetches in the project folder and runs `git merge --ff-only origin/develop`. Close the existing card with the verified full SHA.
+
+### Local integration workflow
+
+Use the existing card’s `integrationTarget` when `localIntegration: true`. By default a new card uses the project’s integration branch if it is allowed, then the sole allowed branch. If neither applies, select an exact name from the list and set `integrationTarget` before assigning work. The target is fixed once set.
+
+1. Give the implementer and reviewer the card ID and target. When creating dedicated worktrees with `create_sessions`, pass `taskId` in each item to start from the target. The implementer keeps the work branch local and reports the branch, full SHA and checks.
+2. Give a fresh reviewer the full SHA to compare against the target. The reviewer puts the verdict on the first line of the turn report. For risky work, get two reviewer verdicts and the user’s web approval for the same SHA and target.
+3. After the required `must-fix 없음` verdicts, record the full SHA as `commit` at `stage: "merge"`. Give the shared merge role the local branch, full SHA, verdicts, target, task ID, lane, requesting lead ID and any required approval. Skip the PR role.
+4. The merge role checks that the target is still allowed and the branch tip and card SHA match the reviewed full SHA. Verify the required reviews and risky approval before proceeding. In a clean project worktree, check out the target, run `git merge --no-ff --no-edit <full SHA>` and verify with `git merge-base --is-ancestor <full SHA> refs/heads/<integrationTarget>`. If the project requires a push, push only that integration branch.
+5. Close the existing card with the same full SHA. Require `mergeCheck.ok: true` and `mergeCheck.base` equal to `integrationTarget` before cleanup. Delete the merged local branch with `git branch -d` from the project folder with the integration target checked out.
+
+### Push guard
+
+Follow the current allowlist in both workflows. With a nonempty list, ordinary `git push` under Git 2.54+ in the Dispatch session environment runs the project’s pre-push guard alongside existing hooks. For the project and its worktrees, the guard checks destination refs and blocks unlisted branches, tags and deletions. Older Git relies on the role instructions. `--no-verify` and commands outside the session environment are outside the guard’s scope.
 
 ## Lead
 
@@ -60,9 +83,9 @@ Keep the existing card current and use reports to track work.
 - Every `set_task` that changes `stage` also sets `eta_minutes` (minutes left). Without it the server guesses from finished tasks' time in that stage and the dashboard marks it 예상.
 - One task per implementer; start a fresh one for the next task. Finished teammates are removed automatically after their report.
 - Batch messages; wait for reports instead of polling.
-- When an implementer pushed, hand the branch and issue to the PR role. When the PR has a `must-fix 없음` review on its last commit, record the full reviewed SHA on the card at the merge stage. Give the merge role the PR number, full SHA, issue if any, task ID, lane and requesting lead ID. Use `list_sessions(mine: false)` to find and reuse a live merge role in the same project. If it is busy, send the next brief after its current turn ends.
+- Route review and integration by the task card’s [Git workflow](#git-workflows). Use `list_sessions(mine: false)` to find and reuse the live merge role in the same project. If it is busy, send the next brief after its current turn ends.
 - The merge role reports once through its normal end-of-turn report when its parent is the requester. Otherwise it sends the result or blocker directly to the requesting lead with `POST /api/sessions/<lead-id>/message` and `{text, messageId}`. Reuse the message ID on retry. After direct delivery, the final reply records only the delivery status.
-- Models: you, the reviewer, and implementers of server, pipeline, data or risky logic run on Claude (Opus for code and review). Gemini Flash (through `agy`) takes the tester (test runs, headless screenshots, logs), the designer (screenshot review), and may implement UI, CSS, copy, test-only or mechanical multi-file changes. Pick the implementer per issue; on relay pass it with `DISPATCH_TEAM_ROLE_MODELS='{"impl":"gemini-4-hydrogen-high"}'`. Claude Opus reviews every Gemini PR. Gemini runs in acceptEdits, auto or plan only.
+- Models: you, the reviewer, and implementers of server, pipeline, data or risky logic run on Claude (Opus for code and review). Gemini Flash (through `agy`) takes the tester (test runs, headless screenshots, logs), the designer (screenshot review), and may implement UI, CSS, copy, test-only or mechanical multi-file changes. Pick the implementer per issue; on relay pass it with `DISPATCH_TEAM_ROLE_MODELS='{"impl":"gemini-4-hydrogen-high"}'`. Claude Opus reviews every Gemini candidate. Gemini runs in acceptEdits, auto or plan only.
 
 ### Hand off and clean up
 
@@ -72,5 +95,5 @@ Finish the team after its feature is integrated and its pending requests are res
 - Stop finished teammates. If the merge role is attached to the finishing team and other work needs it, coordinate the handoff after current turn results are delivered. Use `POST /api/sessions/<merge-id>/parent` with `{"parent":"<other-lead-id>"}` or `{"parent":null}` before finishing the lead. Leave a merge role attached to another team alone. Stop a dedicated merge session from this team only when it is idle and has no other requests.
 - Wait while any question, permission request, inbox item, or open ticket is pending. Once the lead’s cards are done and teammates have stopped, call MCP `finish` as the last tool and send the final report. Automatic cleanup also respects these waits. `autoRemoveFinishedLeads` defaults to `true` for new projects and existing projects without a saved value. A saved `false` stays in effect.
 - Transfer the existing card and selected teammates to a replacement lead when handing off the same feature. Record the owner, branch, head and next step. A separate feature starts with its own lead and card through [managed routing](../SKILL.md#route-managed-work).
-- Stale lead: idle, no running teammates, no pending question, permission request, inbox item, or open ticket, no open PR or unmerged branch it owns, and its issue merged or closed. A lead with no issue (a quickfix lead) is stale only when its last report was 푸시 준비됨 or done.
+- Stale lead: idle, no running teammates, no pending question, permission request, inbox item, or open ticket, no open PR or unmerged branch it owns, and its issue merged or closed. A lead with no issue (a quickfix lead) is stale only when its last report marked the work ready for the applicable integration workflow or done.
 - The lead handles stale-lead cleanup under the project’s rules. Check its state before any removal and follow user approval rules for destructive operations. `GET <server>/api/state` shows the lead `idle` and no session whose `parent` is the lead in `starting`, `running` or `waiting`; `gh pr list --state open --json headRefName` lists none of its branches. Then `curl -X POST <server>/api/sessions/<id>/remove -H 'content-type: application/json' -H 'x-dispatch: 1' -d '{}'` (the call relay.sh uses; it kills without a busy check, and a worktree with uncommitted work is kept). If any check fails or you are unsure, report the lead instead of removing it.
