@@ -11,7 +11,7 @@
 // its title. Other `#N` in a title ("(#879 회귀 수정)", "PR #907 …") only mention other work and are no evidence.
 // Without evidence the task stays open and `autoCheck.reason` says why.
 import { issueNumber, issueOfBranch } from "./ledger.js";
-import { isCommitSha } from "./git.js";
+import { isCommitSha, isFullCommitSha } from "./git.js";
 
 /** Stages the timer looks at; done and blocked are left alone. */
 export const AUTO_CLOSE_STAGES = new Set(["plan", "impl", "review", "test", "merge"]);
@@ -47,6 +47,9 @@ export async function closeEvidence(t, { verify, branchState = async () => null,
   const issue = taskIssue(t);
   const commit = typeof t.commit === "string" ? t.commit.trim() : "";
   const open = reason => ({ ok: false, reason: `병합 근거가 없어 열어 뒀어요: ${reason}`.slice(0, 200) });
+  if (t.localIntegration && (t.stage !== "merge" || !isFullCommitSha(commit))) {
+    return open("로컬 전용 작업은 병합 단계에서 검토한 전체 커밋 SHA가 필요해요");
+  }
   if (commit) {
     const isBranch = !isCommitSha(commit);
     let state;
@@ -61,7 +64,7 @@ export async function closeEvidence(t, { verify, branchState = async () => null,
     if (isBranch && (check.branchHasCommits === false || (state === "open" && !check.branchHasCommits))) {
       return open(`${commit} 브랜치에 새 커밋이 없어요`);
     }
-    const target = check.remoteTip ? `origin/${check.base}` : check.base;
+    const target = check.remoteTip ? `${check.remote ?? "origin"}/${check.base}` : check.base;
     const sync = LOCAL_SYNC_EVIDENCE[check.localSync];
     const evidence = `커밋 ${String(check.commit).slice(0, 7)}이 ${target}에 있어요` +
       (sync ? ` · 로컬 ${check.base} ${sync}` : "");

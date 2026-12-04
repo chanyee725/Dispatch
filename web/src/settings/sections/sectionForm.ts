@@ -5,8 +5,10 @@ import {
   TEAM_NUMBERS,
   TEAM_TOGGLES,
   pickTexts,
+  parsePushBranches,
   readTeamNumbers,
   sameNumber,
+  samePushBranches,
   sectionNext,
   teamNumberErrors,
   teamPatch,
@@ -29,7 +31,8 @@ export function sectionFields(section: TeamSectionId): { numbers: TeamNumberFiel
 /** Whether this section's fields differ from the saved values (unsaved input, valid or not; #638). */
 export function sectionDirty(saved: TeamValues, form: TeamFormState, section: TeamSectionId): boolean {
   const { numbers, toggles } = sectionFields(section);
-  return numbers.some((f) => !sameNumber(form.texts[f.id], saved[f.id])) || toggles.some((f) => form.toggles[f.id] !== saved[f.id]);
+  return numbers.some((f) => !sameNumber(form.texts[f.id], saved[f.id])) || toggles.some((f) => form.toggles[f.id] !== saved[f.id]) ||
+    (section === 'team' && !samePushBranches(parsePushBranches(form.pushBranchesText), saved.allowedPushBranches));
 }
 
 /** The form with this section's fields back at their defaults; other sections' fields stay as they are. */
@@ -37,6 +40,7 @@ export function resetSection(form: TeamFormState, section: TeamSectionId): TeamF
   const { numbers, toggles } = sectionFields(section);
   return {
     ...form,
+    pushBranchesText: section === 'team' ? '' : form.pushBranchesText,
     texts: { ...form.texts, ...(Object.fromEntries(numbers.map((f) => [f.id, String(f.def)])) as Partial<Record<TeamNumberId, string>>) },
     toggles: { ...form.toggles, ...(Object.fromEntries(toggles.map((f) => [f.id, f.def])) as Partial<Record<TeamToggleId, boolean>>) },
   };

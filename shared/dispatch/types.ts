@@ -167,6 +167,7 @@ export interface Limits {
 }
 
 export interface TeamSettings {
+  allowedPushBranches?: string[];
   rotateLead: number;
   rotateOthers: number;
   /** Context guard in percent of the window (0 = off). */

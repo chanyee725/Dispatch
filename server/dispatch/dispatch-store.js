@@ -109,14 +109,17 @@ export class Store {
   }
 
   /** Writes now. Writes run one at a time, so two never share the temp file. */
-  flush() {
+  flush({ allowedPushBranches } = {}) {
     clearTimeout(this.timer);
     this.timer = null;
     const run = this.writing.catch(() => {}).then(async () => {
       await mkdir(path.dirname(this.file), { recursive: true });
       const tmp = this.file + ".tmp";
-      await writeFile(tmp, JSON.stringify(diskView(this.projectSettings ? { ...this.data, settings: this.projectSettings } : this.data), null, 2));
+      const project = this.projectSettings ?? this.data.settings;
+      const team = allowedPushBranches === undefined ? project.team : { ...project.team, allowedPushBranches };
+      await writeFile(tmp, JSON.stringify(diskView({ ...this.data, settings: { ...project, team } }), null, 2));
       await rename(tmp, this.file);
+      if (allowedPushBranches !== undefined) project.team = team;
     });
     this.writing = run;
     return run;

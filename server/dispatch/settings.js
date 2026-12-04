@@ -1,6 +1,7 @@
 import { staticModels } from "./models.js";
+import { isBranchName } from "./git.js";
 
-// Team settings a user changes from the 설정 page, shared by every project.
+// Team settings are shared except for the project's exact push allowlist.
 // Environment variables still seed the defaults, so existing setups keep working until changed.
 
 export const ALERT_DEFAULTS = Object.freeze({
@@ -72,7 +73,23 @@ export const TEAM_DEFAULTS = () => ({
 });
 
 export function teamSettings(store) {
-  return { ...TEAM_DEFAULTS(), ...(store.data.settings.team || {}) };
+  const project = store.projectSettings ?? store.data.settings;
+  return { ...TEAM_DEFAULTS(), ...(store.data.settings.team || {}), allowedPushBranches: allowedPushBranches(project) };
+}
+
+export function allowedPushBranches(settings) {
+  const list = settings?.team?.allowedPushBranches;
+  return Array.isArray(list) ? list.filter(name => typeof name === "string" && name) : [];
+}
+
+export async function checkAllowedPushBranches(root, value) {
+  const invalid = () => Object.assign(new Error("와일드카드 없이 정확한 브랜치 이름을 넣어 주세요"), { status: 400 });
+  if (!Array.isArray(value) || value.length > 100) throw invalid();
+  const branches = [...new Set(value)];
+  for (const name of branches) {
+    if (typeof name !== "string" || name.length > 255 || !name || !await isBranchName(root, name)) throw invalid();
+  }
+  return branches;
 }
 
 const int = (v, min, max) => {

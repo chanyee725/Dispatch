@@ -104,6 +104,7 @@ const LEAD_TOOLS = [
             properties: {
               role: { type: "string", description: "역할 id: impl, review, test, design, docs (list_roles 참고). implementer·reviewer·tester·designer도 받아요" },
               task: { type: "string", description: "이 세션에게 줄 지시" },
+              taskId: { type: "string", description: "이 관리자의 작업 카드 ID. 허용 목록 경로의 작업 폴더는 카드의 integrationTarget에서 시작한다." },
               model: { type: "string", description: "모델 id (list_roles 참고). 생략하면 mode의 프로필, mode도 없으면 역할 기본값" },
               effort: { type: "string" },
               perm: { type: "string", enum: ["manual", "acceptEdits", "auto", "plan"] },
@@ -120,7 +121,7 @@ const LEAD_TOOLS = [
       },
     },
     run: async ({ sessions, worktree = true, folder, mode, lane }) => {
-      const items = sessions.map(x => ({ role: x.role, task: x.task, model: x.model, effort: x.effort, perm: x.perm, n: x.count || 1, ...(x.issue && { issue: x.issue }), ...(x.mode && { mode: x.mode }) }));
+      const items = sessions.map(x => ({ role: x.role, task: x.task, taskId: x.taskId, model: x.model, effort: x.effort, perm: x.perm, n: x.count || 1, ...(x.issue && { issue: x.issue }), ...(x.mode && { mode: x.mode }) }));
       const res = await api("POST", "/api/sessions", { items, worktree, parent: PARENT, ...(folder && { folder }), ...(mode && { mode }), ...(lane && { lane }) });
       return res.sessions.map(brief);
     },
@@ -169,6 +170,7 @@ const LEAD_TOOLS = [
         note: { type: "string", description: "한 줄 상태" },
         blocked_reason: { type: "string", description: "blocked로 바꿀 때 무엇을 기다리는지 한 줄 (200자 이내)" },
         commit: { type: "string", description: "병합한 브랜치나 커밋. 빈 문자열이면 지운다" },
+        integrationTarget: { type: "string", description: "허용 목록에서 고른 정확한 통합 브랜치 이름" },
         step: { type: "string", description: "승인된 계획의 단계 id" },
         lane: LANE_PROP,
       },
@@ -177,6 +179,7 @@ const LEAD_TOOLS = [
       const t = await api("POST", "/api/tasks", { ...args, lead: PARENT });
       return {
         id: t.id, title: t.title, stage: t.stage,
+        ...(t.localIntegration && { localIntegration: true, integrationTarget: t.integrationTarget }),
         ...(t.blockedReason && { blocked_reason: t.blockedReason }),
         ...(args.stage === "done" && t.mergeCheck && { merge_check: t.mergeCheck }),
         ...(t.open?.length && { open: t.open }),
