@@ -66,19 +66,20 @@ test('관리자와 팀 saves auto-remove: the switch and a grace of 3~3600 s (#6
   assert.equal(reset.toggles.autoRemoveDone, true);
 });
 
-test('관리자와 팀 saves lead cleanup independently and defaults to off', () => {
+test('관리자와 팀 defaults lead cleanup to on and saves an explicit off independently', () => {
   const form = teamForm(saved);
-  assert.equal(form.toggles.autoRemoveFinishedLeads, false);
-  form.toggles.autoRemoveFinishedLeads = true;
+  assert.equal(form.toggles.autoRemoveFinishedLeads, true);
+  form.toggles.autoRemoveFinishedLeads = false;
   assert.equal(sectionDirty(saved, form, 'team'), true);
-  const enabled = sectionSave(saved, form, 'team');
-  assert.deepEqual(enabled.kind === 'save' && enabled.patch, { autoRemoveFinishedLeads: true });
+  const disabled = sectionSave(saved, form, 'team');
+  assert.deepEqual(disabled.kind === 'save' && disabled.patch, { autoRemoveFinishedLeads: false });
   assert.deepEqual(sectionSave(saved, form, 'folders'), { kind: 'unchanged' });
 
-  const on = teamValues({ autoRemoveFinishedLeads: true }, []);
-  const reset = resetSection(teamForm(on), 'team');
-  const disabled = sectionSave(on, reset, 'team');
-  assert.deepEqual(disabled.kind === 'save' && disabled.patch, { autoRemoveFinishedLeads: false });
+  const off = teamValues({ autoRemoveFinishedLeads: false }, []);
+  assert.equal(teamForm(off).toggles.autoRemoveFinishedLeads, false);
+  const reset = resetSection(teamForm(off), 'team');
+  const enabled = sectionSave(off, reset, 'team');
+  assert.deepEqual(enabled.kind === 'save' && enabled.patch, { autoRemoveFinishedLeads: true });
 });
 
 test('an untouched section has nothing to save', () => {

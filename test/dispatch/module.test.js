@@ -500,6 +500,9 @@ test('lead finish uses the saved setting, lead-only MCP and one SSE event per re
   hub.touch(sessions.child, { status: 'done' });
 
   assert.equal((await post('/api/settings', { team: { autoRemoveGraceSec: 3 } })).status, 200);
+  const commit = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const explicitCard = await hub.setTask('lead', { title: 'Finished card', stage: 'done', commit });
+  explicitCard.mergeCheck = null;
   const stream = await sse(base, (events) => events.filter((e) => e.event === 'leadFinished').length === 2);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   assert.deepEqual(result(await callFinish()), { ok: true });
@@ -508,32 +511,39 @@ test('lead finish uses the saved setting, lead-only MCP and one SSE event per re
   hub.onClaude(sessions.lead, { type: 'assistant', message: { content: [{ type: 'text', text: 'Work complete.' }] } });
   hub.onClaude(sessions.lead, { type: 'result' });
   assert.equal(hub.transcript('lead').at(-1).text, 'Work complete.');
+  await hub.leadCleanup.pending.get('lead')?.checking;
   t.mock.timers.tick(2_999);
   assert.ok(sessions.lead);
   assert.ok(sessions.child);
   t.mock.timers.tick(1);
+  await hub.leadCleanup.pending.get('lead')?.checking;
   assert.equal(sessions.lead, undefined);
   assert.equal(sessions.child, undefined);
 
   const card = await hub.setTask('auto', { title: 'Verified card', stage: 'merge' });
-  const commit = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const done = await hub.setTask('auto', { id: card.id, stage: 'done', commit });
   assert.equal(done.mergeCheck.ok, true);
+  assert.equal(hub.team().autoRemoveFinishedLeads, true);
+  assert.equal((await post('/api/settings', { team: { autoRemoveFinishedLeads: false } })).status, 200);
   hub.touch(sessions.auto, { status: 'idle', turns: 1 });
   t.mock.timers.tick(3_000);
-  assert.ok(sessions.auto, 'automatic cleanup defaults to off');
-
+  assert.ok(sessions.auto, 'a saved false keeps the finished lead');
   assert.equal((await post('/api/settings', { team: { autoRemoveFinishedLeads: true } })).status, 200);
+  await hub.leadCleanup.pending.get('auto')?.checking;
   t.mock.timers.tick(2_999);
   assert.ok(sessions.auto);
   t.mock.timers.tick(1);
+  await hub.leadCleanup.pending.get('auto')?.checking;
   assert.equal(sessions.auto, undefined);
 
   const events = await stream.done;
   assert.deepEqual(events.filter((e) => e.event === 'leadFinished').map((e) => e.data),
     [{ id: 'lead', reason: 'explicit' }, { id: 'auto', reason: 'automatic' }]);
   assert.deepEqual(events.filter((e) => e.event === 'removed').map((e) => e.data.id), ['child', 'lead', 'auto']);
-  assert.equal(hub.store.data.tasks[card.id].stage, 'done', 'verified cards remain on the board');
+  for (const closed of [explicitCard, card]) {
+    assert.equal(hub.store.data.tasks[closed.id].stage, 'done', 'verified cards remain on the board');
+    assert.equal(hub.store.data.tasks[closed.id].commit, commit);
+  }
 
   await t.test('MCP inbox tools return delivery status, backpressure, and retry IDs', async () => {
     sessions.inbox = { id: 'inbox', canSpawn: true, provider: 'claude', status: 'running', turns: 0 };
