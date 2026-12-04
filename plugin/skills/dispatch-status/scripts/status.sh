@@ -4,6 +4,9 @@
 # Reads GET /api/state and GET /api/tasks only (loopback). Prints metadata, no transcript text.
 set -euo pipefail
 
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+source "$here/../../../scripts/skill-json.sh"
+
 port=""
 if [ -n "${1:-}" ]; then
   for f in "$1/.dispatch/server.port" "$1/.atelier/server.port"; do
@@ -13,11 +16,13 @@ fi
 port="${port:-${DISPATCH_PORT:-${DRAW_PORT:-4330}}}"
 [[ "$port" =~ ^[0-9]+$ ]] || { echo "Bad port: $port" >&2; exit 1; }
 url="http://127.0.0.1:$port"
-state="$(curl -sf "$url/api/state")" || { echo "No Dispatch server on $url" >&2; exit 1; }
-tasks="$(curl -sf "$url/api/tasks" || echo '{"tasks":[]}')"
+declare +x state tasks
+state="$(skill_curl 'GET /api/state' -f "$url/api/state")" || exit 1
+tasks="$(skill_curl 'GET /api/tasks' -f "$url/api/tasks")" || tasks='{"tasks":[]}'
 
-node -e '
-  const s = JSON.parse(process.argv[1]), t = JSON.parse(process.argv[2]).tasks ?? [], url = process.argv[3], now = Date.now();
+skill_json 'Read the Dispatch board' '
+  const s = readJson(0, "GET /api/state"), t = readJson(3, "GET /api/tasks").tasks ?? [];
+  const url = process.argv[1], now = Date.now();
   const pct = v => (typeof v === "number" ? Math.round(v * 100) + "%" : "-");
   const min = ms => Math.max(0, Math.round((now - ms) / 60000)) + "분";
   const l = s.limits ?? {}, g = s.settings?.guard ?? {};
@@ -37,4 +42,4 @@ node -e '
     const eta = x.etaAt ? (x.etaAt > now ? ` 남은 ${Math.round((x.etaAt - now) / 60000)}분` : " 예상 시간 지남") : "";
     console.log(`- [${x.stage}] ${x.title} · ${x.owner ?? "-"}${eta}${x.stuck ? `  ⚠ ${x.stuck.label}` : ""}`);
   }
-' "$state" "$tasks" "$url"
+' "$url" <<<"$state" 3<<<"$tasks"
