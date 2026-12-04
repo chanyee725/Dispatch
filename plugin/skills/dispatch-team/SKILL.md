@@ -19,6 +19,6 @@ The lead chooses the smallest lane and owns the team’s result. Use the project
 
 1. Create and assign the roles required under the project’s rules. Use `create_sessions` or `DISPATCH_PORT=<port> <skill-dir>/scripts/add.sh "<lead name or id>" <role> "<task>" [model]`. Reuse already assigned roles.
 2. Match the candidate SHA to the review and check reports. Hand off PR creation and integration to their dedicated roles. Use `list_sessions(mine: false)` to reuse a live merge role in the same project. Include the requesting lead ID in the merge brief.
-3. After verified integration, confirm the existing card is `done` with the verified full SHA before deleting the merged local branch. Clean up the feature’s sessions without stopping a merge role that other work needs. See the [cleanup and handoff rules](reference/rules.md#hand-off-and-clean-up).
+3. After verified integration, mark the lead’s cards `done` with verified merge proof before deleting the merged local branch. Stop finished teammates after handing off any shared merge role. When no questions, permission requests, inbox items, or open tickets are pending, call `finish` as the last tool and send the final report. See the [cleanup and handoff rules](reference/rules.md#hand-off-and-clean-up).
 
 `<skill-dir>` is this file’s folder. The project server must be running for session operations. The server can refuse new Claude sessions at the limit guard. Relay the refusal. Keep secrets out of task briefs.

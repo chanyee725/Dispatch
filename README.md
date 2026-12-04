@@ -109,7 +109,9 @@ Check the lead’s card or live view for **메시지 N건 대기**. The next ava
 
 When automatic replacement switches a lead to a fresh session, the handoff, teammates, task board and queued messages follow. To hand the same feature to a replacement lead, use `POST /api/tasks/:id/handoff` to transfer a task card and selected teammates to another lead in the same project. The card’s ID and stage history stay with it.
 
-To enable cleanup for finished leads, turn on **Settings → 관리자와 팀 → 끝난 관리자 자동 정리**. An idle lead with at least one card qualifies once all cards have verified merges, the team has finished, and no work or responses are pending. The default grace period is 120 seconds. A lead can also request cleanup with `finish`. Cleanup preserves worktrees and task cards.
+Use **Settings → 관리자와 팀 → 끝난 관리자 자동 정리** to control automatic cleanup. It defaults to on (`true`) for new projects and existing projects with no saved value. An explicit off (`false`) stays in effect.
+
+An idle lead with at least one card qualifies for automatic cleanup once all its cards are done with verified merges and its teammates have stopped. The lead marks its cards done, stops its teammates, calls `finish` as its last tool, and sends its final report. `finish` is available with either setting. Both cleanup paths wait while the lead has a pending question, permission request, inbox item, or open ticket. The default grace period is 120 seconds. Cleanup preserves worktrees and task cards.
 
 ## 🔒 Privacy and local only
 
