@@ -169,13 +169,12 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
   }
   // Gemini's models come from `agy models`: asked on provider connect/refresh and by a manual refresh, cached in `models`
   // (shared with the hub). An empty answer (agy missing, logged out, failed) keeps the list we have, the built-in one at first.
-  let geminiLoaded = false;
-  async function refreshGeminiModels({ force = false } = {}) {
-    if (closed || (geminiLoaded && !force)) return;
-    geminiLoaded = true;
-    const list = await dep.agyModels();
+  let geminiRefresh = 0;
+  async function refreshGeminiModels() {
     if (closed) return;
-    if (!list.length) { geminiLoaded = false; return; }
+    const refresh = ++geminiRefresh;
+    const list = await dep.agyModels();
+    if (closed || refresh !== geminiRefresh || !list.length) return;
     const same = models.filter(m => m.provider === "gemini");
     if (same.length === list.length && same.every((m, i) => m.id === list[i].id && m.label === list[i].label)) return;
     const at = models.findIndex(m => m.provider === "gemini");

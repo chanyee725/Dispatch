@@ -387,3 +387,28 @@ test('Gemini models come from `agy models`: on connect and manual refresh; a fai
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+for (const [name, refresh] of [
+  ['provider refresh', s => s.post('/api/providers/refresh')],
+  ['reconnect', async s => {
+    await s.post('/api/providers/gemini/logout');
+    return s.post('/api/providers/gemini/login');
+  }],
+]) {
+  test(`Gemini ${name} re-reads the catalog after a successful load`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'drawing-167-refresh-'));
+    const list = join(dir, 'agy-models.txt');
+    writeFileSync(list, 'gemini-5-neon-high\n');
+    const s = await start(withFake(dir, { FAKE_CLI_AGY_MODELS: list }));
+    try {
+      assert.equal((await s.post('/api/providers/gemini/login')).status, 200);
+      writeFileSync(list, 'gemini-5-neon-low\n');
+      assert.equal((await refresh(s)).status, 200);
+      const { models } = await (await fetch(`${s.base}/api/state`)).json();
+      assert.deepEqual(models.filter(m => m.provider === 'gemini').map(m => m.id), ['gemini-5-neon-low']);
+    } finally {
+      await s.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
