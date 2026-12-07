@@ -478,3 +478,34 @@ test('Gemini models do not shadow Claude or block Codex when it connects later',
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a model list refresh also streams role defaults that point at offered models', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'drawing-167-roles-'));
+  const list = join(dir, 'agy-models.txt');
+  writeFileSync(list, 'gemini-5-neon-high\n');
+  const s = await start(withFake(dir, { FAKE_CLI_AGY_MODELS: list }));
+  const ac = new AbortController();
+  const roles = [];
+  fetch(`${s.base}/api/events`, { signal: ac.signal }).then(async (res) => {
+    const dec = new TextDecoder();
+    for await (const chunk of res.body) {
+      for (const m of dec.decode(chunk).matchAll(/event: roles\ndata: (.*)\n/g)) roles.push(JSON.parse(m[1]));
+    }
+  }).catch(() => {});
+  try {
+    assert.equal((await s.post('/api/providers/gemini/login')).status, 200);
+    assert.ok((await s.post('/api/settings', { team: { roleModels: { test: 'gemini-5-neon-high' } } })).status < 400);
+    writeFileSync(list, 'gemini-5-neon-low\n');
+    const { body } = await s.post('/api/models/refresh');
+    const last = await until(async () => roles.at(-1)?.find(r => r.id === 'test')?.model !== 'gemini-5-neon-high' ? roles.at(-1) : null);
+    const test = last.find(r => r.id === 'test');
+    assert.notEqual(test.model, 'gemini-5-neon-high', 'the removed model is no longer a default');
+    assert.ok(body.models.some(m => m.id === test.model), `default ${test.model} is in the new list`);
+    const state = await (await fetch(`${s.base}/api/state`)).json();
+    assert.deepEqual(last, state.roles, 'streamed roles match /api/state');
+  } finally {
+    ac.abort();
+    await s.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

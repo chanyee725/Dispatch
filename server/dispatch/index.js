@@ -62,10 +62,12 @@ const boardLimits = limits => ({
 const boardModels = models => models.map(({ id, label, provider, efforts, defaultEffort, contextWindow }) =>
   ({ id, label, provider, efforts, defaultEffort, contextWindow }));
 
+const boardRoles = roles => roles.map(({ id, name, model, perm, prompt, canSpawn }) => ({ id, name, model, perm, prompt, canSpawn }));
+
 function remoteBoardSnapshot({ project, roles, perms, models, providers, limits, settings, sessions, tasks, tickets }) {
   return {
     project: { name: project.name },
-    roles: roles.map(({ id, name, model, perm, prompt, canSpawn }) => ({ id, name, model, perm, prompt, canSpawn })),
+    roles: boardRoles(roles),
     perms,
     models: boardModels(models),
     providers: boardProviders(providers),
@@ -84,6 +86,7 @@ export function remoteBoardEvent(event, data) {
     case "settings": return boardSettings(data);
     case "limits": return boardLimits(data);
     case "models": return boardModels(data);
+    case "roles": return boardRoles(data);
     default: return REMOTE_BOARD_EVENTS.has(event) ? data : undefined;
   }
 }
@@ -166,11 +169,16 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
         // Model picks use IDs alone, so Codex owns any exact match in the Gemini cache.
         const keep = models.filter(m => m.provider !== "gemini" || !add.some(x => x.id === m.id));
         models.splice(0, models.length, ...keep, ...add);
-        broadcast("models", models);
+        publishModels();
       }
     }
     await refreshGeminiModels();
     broadcast("providers", providers, { baseline });
+  }
+  // Role defaults fall back when their saved model leaves the list, so they travel with every model list change.
+  function publishModels() {
+    broadcast("models", models);
+    broadcast("roles", effectiveRoles(ROLES, store, models));
   }
   // Gemini's models come from `agy models`: asked on provider connect/refresh and by a manual refresh, cached in `models`
   // (shared with the hub). Disconnection or a CLI failure restores the built-in list.
@@ -188,7 +196,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
     if (same.length === list.length && same.every((m, i) => m.id === list[i].id && m.label === list[i].label)) return;
     const at = models.findIndex(m => m.provider === "gemini");
     models.splice(0, models.length, ...rest.slice(0, Math.max(at, 0)), ...list, ...rest.slice(Math.max(at, 0)));
-    broadcast("models", models);
+    publishModels();
   }
   const setEnabled = (id, on) => {
     if (closed) return;
