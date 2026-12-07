@@ -25,7 +25,7 @@ import { createConnectionIdentity, listServiceProjects, registeredIdentity } fro
 import { sessionState } from "./state.js";
 import { claimState } from "./state-migrate.js";
 import { SharedLimits } from "./limits.js";
-import { agyModels, codexModels, staticModels } from "./models.js";
+import { agyModels, builtinGeminiModels, codexModels, staticModels } from "./models.js";
 import { remoteBoardSession } from "./remote-board-session.js";
 import { PERMS, ROLES } from "./roles.js";
 import { adapt, routeTable } from "./routes.js";
@@ -164,17 +164,18 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
       const add = list.filter(m => !models.some(x => x.id === m.id));
       if (add.length) { models.push(...add); broadcast("models", models); }
     }
-    if (providers.gemini?.connected) await refreshGeminiModels();
+    await refreshGeminiModels();
     broadcast("providers", providers, { baseline });
   }
   // Gemini's models come from `agy models`: asked on provider connect/refresh and by a manual refresh, cached in `models`
-  // (shared with the hub). An empty answer (agy missing, logged out, failed) keeps the list we have, the built-in one at first.
+  // (shared with the hub). Disconnection or a CLI failure restores the built-in list.
   let geminiRefresh = 0;
   async function refreshGeminiModels() {
     if (closed) return;
     const refresh = ++geminiRefresh;
-    const list = await dep.agyModels();
-    if (closed || refresh !== geminiRefresh || !list.length) return;
+    const fetched = enabled().gemini && providers.gemini?.connected ? await dep.agyModels() : [];
+    if (closed || refresh !== geminiRefresh) return;
+    const list = enabled().gemini && fetched.length ? fetched : builtinGeminiModels();
     const same = models.filter(m => m.provider === "gemini");
     if (same.length === list.length && same.every((m, i) => m.id === list[i].id && m.label === list[i].label)) return;
     const at = models.findIndex(m => m.provider === "gemini");

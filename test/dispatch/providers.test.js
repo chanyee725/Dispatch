@@ -363,14 +363,15 @@ test('#1023 account email: from `claude auth status` after connect, null again a
   }
 });
 
-test('Gemini models come from `agy models`: on connect and manual refresh; a failing agy keeps the list', async () => {
+test('Gemini models come from `agy models`: connect and manual refresh fall back to built-ins on failure', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'drawing-167-'));
   const list = join(dir, 'agy-models.txt');
   writeFileSync(list, 'gemini-5-neon-high  Gemini 5 Neon (High)\n');
   const s = await start(withFake(dir, { FAKE_CLI_AGY_MODELS: list }));
   try {
     const ids = async () => (await (await fetch(`${s.base}/api/state`)).json()).models.filter((m) => m.provider === 'gemini').map((m) => m.id);
-    assert.deepEqual(await ids(), ['gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-low'], 'built-in before connect');
+    const builtin = await ids();
+    assert.equal(builtin[0], 'gemini-4-hydrogen-high');
     assert.deepEqual((await s.post('/api/providers/gemini/login')).body, { ok: true, connected: true });
     assert.deepEqual(await ids(), ['gemini-5-neon-high'], 'the CLI-only model is offered');
     // The new model is selectable for a role (validated against the live list).
@@ -381,7 +382,13 @@ test('Gemini models come from `agy models`: on connect and manual refresh; a fai
     assert.deepEqual(await ids(), ['gemini-5-neon-high', 'gemini-5-neon-low']);
     writeFileSync(list, 'Please log in to agy\n');
     await s.post('/api/models/refresh');
-    assert.deepEqual(await ids(), ['gemini-5-neon-high', 'gemini-5-neon-low'], 'unparseable output keeps the list');
+    assert.deepEqual(await ids(), builtin, 'unparseable output restores the built-in list');
+    writeFileSync(list, 'gemini-5-neon-high\n');
+    await s.post('/api/models/refresh');
+    assert.deepEqual(await ids(), ['gemini-5-neon-high']);
+    rmSync(list);
+    await s.post('/api/models/refresh');
+    assert.deepEqual(await ids(), builtin, 'failed command restores the built-in list');
   } finally {
     await s.stop();
     rmSync(dir, { recursive: true, force: true });
@@ -412,3 +419,44 @@ for (const [name, refresh] of [
     }
   });
 }
+
+test('provider refresh restores built-in Gemini models when agy disappears', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'drawing-167-missing-'));
+  const list = join(dir, 'agy-models.txt');
+  writeFileSync(list, 'gemini-5-neon-high\n');
+  const s = await start(withFake(dir, { FAKE_CLI_AGY_MODELS: list }));
+  try {
+    const state = async () => (await (await fetch(`${s.base}/api/state`)).json());
+    const ids = async () => (await state()).models.filter(m => m.provider === 'gemini').map(m => m.id);
+    const builtin = await ids();
+    assert.equal((await s.post('/api/providers/gemini/login')).status, 200);
+    assert.deepEqual(await ids(), ['gemini-5-neon-high']);
+    process.env.PATH = ORIGINAL.PATH;
+    assert.equal((await s.post('/api/providers/refresh')).body.gemini.connected, false);
+    assert.deepEqual(await ids(), builtin);
+  } finally {
+    await s.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('manual model refresh does not call agy before connect or after disconnect', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'drawing-167-off-'));
+  const s = await start(withFake(dir));
+  const calls = () => fake.calls().filter(c => c.bin === 'agy' && c.args[0] === 'models').length;
+  try {
+    const before = calls();
+    const refresh = await s.post('/api/models/refresh');
+    assert.equal(refresh.status, 200);
+    assert.equal(refresh.body.models.find(m => m.provider === 'gemini').id, 'gemini-4-hydrogen-high');
+    assert.equal(calls(), before);
+    assert.equal((await s.post('/api/providers/gemini/login')).status, 200);
+    assert.equal(calls(), before + 1);
+    assert.equal((await s.post('/api/providers/gemini/logout')).status, 200);
+    assert.equal((await s.post('/api/models/refresh')).status, 200);
+    assert.equal(calls(), before + 1);
+  } finally {
+    await s.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

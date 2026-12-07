@@ -327,7 +327,7 @@ export function routeTable(d) {
       if (!(await chats().remove(id))) throw fail(404, "대화가 없어요");
       return { ok: true };
     }],
-    // Re-reads Gemini's model list from `agy models` (falls back to what is listed now when agy fails).
+    // Re-reads Gemini's model list only when connected, with the built-in list as fallback.
     ["POST", /^\/api\/models\/refresh$/, async () => { await d.refreshGeminiModels(); return { models: d.models }; }],
     ["POST", /^\/api\/providers\/refresh$/, async () => { await d.refreshProviders(); return d.providers(); }],
     // For the settings page (#1023). Kept out of /api/state and SSE, so the state agents usually read has no email.
