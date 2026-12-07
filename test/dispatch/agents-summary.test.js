@@ -69,7 +69,7 @@ function route(d) {
 }
 
 function fakeHub() {
-  return { sessions: [lead, impl], tasks, currentLimits: () => limits, publicSession: s => ({ ...s }) };
+  return { sessions: [lead, impl], tasks, currentLimits: () => limits, publicSession: s => ({ ...s }), publicTasks: t => t };
 }
 
 test("GET /api/agents/summary reads the hub and the cached issue list; ?pr=0 skips it", async () => {
