@@ -25,7 +25,7 @@ import { createConnectionIdentity, listServiceProjects, registeredIdentity } fro
 import { sessionState } from "./state.js";
 import { claimState } from "./state-migrate.js";
 import { SharedLimits } from "./limits.js";
-import { codexModels, staticModels } from "./models.js";
+import { agyModels, codexModels, staticModels } from "./models.js";
 import { remoteBoardSession } from "./remote-board-session.js";
 import { PERMS, ROLES } from "./roles.js";
 import { adapt, routeTable } from "./routes.js";
@@ -98,7 +98,7 @@ const UNCHECKED = Object.fromEntries(PROVIDER_IDS.map(id => [id, { installed: nu
  * `deps.globalSettings` is the server's shared settings store. Direct Hub tests keep project settings in memory.
  */
 export async function createDispatch({ root, broadcast, port, workspaceDir, layout, connectionIdentity = null, deps = {} }) {
-  const dep = { providerStatus, claudeAccount, codexModels, readClaudeUsage, login, loginWithKey, logout, cancelLogin, ...deps };
+  const dep = { providerStatus, claudeAccount, codexModels, agyModels, readClaudeUsage, login, loginWithKey, logout, cancelLogin, ...deps };
   const store = new Store(root, ...(layout ? [layout] : []));
   await store.load();
   const userDefaults = dep.userDefaults ?? new UserDefaults(null);
@@ -164,7 +164,24 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
       const add = list.filter(m => !models.some(x => x.id === m.id));
       if (add.length) { models.push(...add); broadcast("models", models); }
     }
+    if (providers.gemini?.connected) await refreshGeminiModels();
     broadcast("providers", providers, { baseline });
+  }
+  // Gemini's models come from `agy models`: asked on provider connect/refresh and by a manual refresh, cached in `models`
+  // (shared with the hub). An empty answer (agy missing, logged out, failed) keeps the list we have, the built-in one at first.
+  let geminiLoaded = false;
+  async function refreshGeminiModels({ force = false } = {}) {
+    if (closed || (geminiLoaded && !force)) return;
+    geminiLoaded = true;
+    const list = await dep.agyModels();
+    if (closed) return;
+    if (!list.length) { geminiLoaded = false; return; }
+    const same = models.filter(m => m.provider === "gemini");
+    if (same.length === list.length && same.every((m, i) => m.id === list[i].id && m.label === list[i].label)) return;
+    const at = models.findIndex(m => m.provider === "gemini");
+    const rest = models.filter(m => m.provider !== "gemini");
+    models.splice(0, models.length, ...rest.slice(0, Math.max(at, 0)), ...list, ...rest.slice(Math.max(at, 0)));
+    broadcast("models", models);
   }
   const setEnabled = (id, on) => {
     if (closed) return;
@@ -352,7 +369,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
     modeProfiles,
     root, store, hub, ledger, models, broadcast, snapshot, boardSnapshotData, usage, projects, serviceProjects, connectionIdentity, updateSettings,
     readAccountUsage, providerLimits,
-    providers: () => providers, refreshProviders, setEnabled,
+    providers: () => providers, refreshProviders, setEnabled, refreshGeminiModels,
     // The logged-in account email per provider for 설정 > 모델 연결 (#1023). Claude only: Codex and agy print none
     // without reading their credential files. The CLI is asked only once a status check found it logged in, so no
     // CLI starts before the user connects a provider. Memory only, never stored or logged.

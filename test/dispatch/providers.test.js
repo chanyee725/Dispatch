@@ -362,3 +362,28 @@ test('#1023 account email: from `claude auth status` after connect, null again a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Gemini models come from `agy models`: on connect and manual refresh; a failing agy keeps the list', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'drawing-167-'));
+  const list = join(dir, 'agy-models.txt');
+  writeFileSync(list, 'gemini-5-neon-high  Gemini 5 Neon (High)\n');
+  const s = await start(withFake(dir, { FAKE_CLI_AGY_MODELS: list }));
+  try {
+    const ids = async () => (await (await fetch(`${s.base}/api/state`)).json()).models.filter((m) => m.provider === 'gemini').map((m) => m.id);
+    assert.deepEqual(await ids(), ['gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-low'], 'built-in before connect');
+    assert.deepEqual((await s.post('/api/providers/gemini/login')).body, { ok: true, connected: true });
+    assert.deepEqual(await ids(), ['gemini-5-neon-high'], 'the CLI-only model is offered');
+    // The new model is selectable for a role (validated against the live list).
+    const pick = await s.post('/api/settings', { team: { roleModels: { test: 'gemini-5-neon-high' } } });
+    assert.ok(pick.status < 400, `role model accepted (${pick.status})`);
+    writeFileSync(list, 'gemini-5-neon-high  Gemini 5 Neon (High)\ngemini-5-neon-low  Gemini 5 Neon (Low)\n');
+    await s.post('/api/models/refresh');
+    assert.deepEqual(await ids(), ['gemini-5-neon-high', 'gemini-5-neon-low']);
+    writeFileSync(list, 'Please log in to agy\n');
+    await s.post('/api/models/refresh');
+    assert.deepEqual(await ids(), ['gemini-5-neon-high', 'gemini-5-neon-low'], 'unparseable output keeps the list');
+  } finally {
+    await s.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

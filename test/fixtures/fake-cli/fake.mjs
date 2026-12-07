@@ -46,6 +46,10 @@ const CODEX_MODELS = { models: [
   { slug: "gpt-fake-hidden", display_name: "Hidden", visibility: "hide", priority: 2 },
 ] };
 
+// `agy models`: one id per line with a label. $FAKE_CLI_AGY_MODELS (a text file) replaces it; a model only this lists
+// ("gemini-5-neon-high") proves the server reads the CLI instead of its built-in list.
+const AGY_MODELS = "Available models:\n- gemini-5-neon-high  Gemini 5 Neon (High)\n- gemini-4-hydrogen-high  Gemini 4 Hydrogen (High)\n";
+
 const STATUS = {
   claude: { "auth status": JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: "fake@example.invalid" }) },
   codex: { "login status": "Logged in using ChatGPT", "debug models": JSON.stringify(CODEX_MODELS) },
@@ -113,6 +117,10 @@ export function run(bin) {
   // Without $FAKE_CLI_AUTH an API-key login just succeeds (reads the key, keeps nothing) instead of playing the
   // exec scenario, whose $waitFor gates would hold the login for minutes.
   if (bin === "codex" && cmd === "login --with-api-key") { process.stdin.resume(); process.stdin.on("end", finish); return; }
+  if (bin === "agy" && args[0] === "models") {
+    process.stdout.write(process.env.FAKE_CLI_AGY_MODELS ? readFileSync(process.env.FAKE_CLI_AGY_MODELS, "utf8") : AGY_MODELS);
+    return finish();
+  }
   const status = STATUS[bin]?.[cmd];
   if (status !== undefined) { process.stdout.write(status + "\n"); return finish(); }
 
