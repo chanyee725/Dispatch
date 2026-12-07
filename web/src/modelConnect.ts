@@ -71,7 +71,7 @@ export function rowStatus(meta: ProviderMeta, p: ProviderState | undefined, enab
 export const STATE_TEXT: Record<ConnectKey, string> = { off: '연결 안 됨', missing: '설치 안 됨', busy: '로그인 중', connected: '연결됨', idle: '연결 안 됨' };
 
 /** The dialog's one action button for a state. null: nothing to press (agent sessions are off on this server). */
-export type Action = 'connect' | 'cancel' | 'disconnect' | 'recheck';
+export type Action = 'connect' | 'cancel' | 'disconnect' | 'recheck' | 'refreshModels';
 export function actionFor(key: ConnectKey): Action | null {
   if (key === 'off') return null;
   if (key === 'missing') return 'recheck';
@@ -79,7 +79,9 @@ export function actionFor(key: ConnectKey): Action | null {
   if (key === 'connected') return 'disconnect';
   return 'connect';
 }
-export const ACTION_TEXT: Record<Action, string> = { connect: '연결', cancel: '취소', disconnect: '해제', recheck: '다시 확인' };
+export const ACTION_TEXT: Record<Action, string> = { connect: '연결', cancel: '취소', disconnect: '해제', recheck: '다시 확인', refreshModels: '모델 목록 새로고침' };
+
+export const modelsRefreshShown = (meta: ProviderMeta, key: ConnectKey) => meta.id === 'gemini' && key === 'connected';
 
 /** The API-key field shows only where Dispatch shows it: installed, not connected, no login running, CLI not logged in. */
 export const keyLoginShown = (meta: ProviderMeta, p: ProviderState | undefined, enabled: boolean) =>
@@ -102,6 +104,7 @@ export const connectedText = (meta: ProviderMeta) => `${meta.short}${objParticle
 export function doneText(meta: ProviderMeta, action: Action, res: { connected?: boolean } | null): string | null {
   if (action === 'connect') return res?.connected ? connectedText(meta) : null;
   if (action === 'cancel') return '로그인을 취소했어요.';
+  if (action === 'refreshModels') return '모델 목록을 새로고침했어요.';
   if (action === 'disconnect') return '연결을 해제했어요. CLI 로그인은 남아요.';
   return null;
 }

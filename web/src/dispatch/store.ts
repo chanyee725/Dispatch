@@ -97,7 +97,7 @@ const gone = new Set<string>();
 type Pending = { streamed: boolean; slices: Set<keyof DispatchState>; sessions: Map<string, Session> };
 let pending: Pending | null = null;
 
-const SLICE: Record<string, keyof DispatchState> = { tasks: 'tasks', tickets: 'tickets', limits: 'limits', settings: 'settings', providers: 'providers' };
+const SLICE: Record<string, keyof DispatchState> = { tasks: 'tasks', tickets: 'tickets', models: 'models', limits: 'limits', settings: 'settings', providers: 'providers' };
 
 /** Applies one SSE event to the state. Exported so tests can drive it without a server. */
 export function apply(ev: string, d: unknown) {
@@ -139,6 +139,7 @@ export function apply(ev: string, d: unknown) {
     }
     case 'tasks': setState({ tasks: d as BoardTask[] }); break;
     case 'tickets': setState({ tickets: d as Ticket[] }); break;
+    case 'models': setState({ models: d as Snapshot['models'] }); break;
     case 'limits': {
       const { openai, gemini } = state.limits;
       setState({ limits: { ...(openai && { openai }), ...(gemini && { gemini }), ...(d as Limits) } });
@@ -150,7 +151,7 @@ export function apply(ev: string, d: unknown) {
 }
 
 /** Events this store listens to. */
-export const EVENTS = ['snapshot', 'session', 'removed', 'message', 'tasks', 'tickets', 'limits', 'settings', 'providers'] as const;
+export const EVENTS = ['snapshot', 'session', 'removed', 'message', 'tasks', 'tickets', 'models', 'limits', 'settings', 'providers'] as const;
 
 /**
  * Applies a fetched /api/state answer without undoing what the stream said while the fetch was in flight:

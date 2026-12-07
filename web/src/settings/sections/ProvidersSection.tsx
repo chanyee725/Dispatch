@@ -11,6 +11,7 @@ import { ExternalLink, KeyRound, Loader2 } from 'lucide-react';
 import { useProjectScope } from '../../root/ProjectScope';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { api } from '../../api';
+import { Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
 import {
   ACTION_TEXT,
@@ -26,6 +27,7 @@ import {
   keyLoginShown,
   loginUrl,
   metaLine,
+  modelsRefreshShown,
   objParticle,
   rowStatus,
   type Action,
@@ -139,6 +141,7 @@ function ProviderRow({ meta, models, email, describedBy }: { meta: ProviderMeta;
             what === 'connect' ? await api.providerLogin(meta.id)
             : what === 'cancel' ? (await api.providerCancel(meta.id), null)
             : what === 'disconnect' ? (await api.providerLogout(meta.id), null)
+            : what === 'refreshModels' ? (await api.modelsRefresh(), null)
             : (await api.providerRefresh(), null);
           const text = doneText(meta, what, res);
           if (text) setNote({ text });
@@ -202,7 +205,7 @@ function ProviderRow({ meta, models, email, describedBy }: { meta: ProviderMeta;
               action === 'connect' ? 'bg-primary text-primary-foreground [&:not([aria-disabled])]:hover:bg-primary/90' : 'bg-card text-foreground shadow-(--shadow-card) [&:not([aria-disabled])]:hover:bg-accent',
             )}
           >
-            {pending && pending !== 'key' && pending !== 'cliLogout' && <Loader2 aria-hidden className="connect-spin size-3.5" />}
+            {pending && pending === action && <Loader2 aria-hidden className="connect-spin size-3.5" />}
             {ACTION_TEXT[action]}
           </button>
         )}
@@ -259,6 +262,17 @@ function ProviderRow({ meta, models, email, describedBy }: { meta: ProviderMeta;
             API 키로 연결
           </button>
         ))}
+      {modelsRefreshShown(meta, key) && (
+        <Button
+          variant="ghost"
+          aria-disabled={pending ? true : undefined}
+          onClick={() => !pending && void run('refreshModels')}
+          className="ml-9 w-fit text-muted-foreground max-md:h-11"
+        >
+          {pending === 'refreshModels' && <Loader2 aria-hidden className="connect-spin size-3.5" />}
+          {ACTION_TEXT.refreshModels}
+        </Button>
+      )}
       {cliLogoutShown(p, enabled) && (
         <button
           type="button"

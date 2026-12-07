@@ -1,6 +1,6 @@
 // Client for the server's API: project info, provider connections, limits, settings and user defaults.
 import { projectTransport } from './lib/projectTransport.ts';
-import type { AccountUsage, UsageDay } from '../../shared/dispatch/types.ts';
+import type { AccountUsage, Model, UsageDay } from '../../shared/dispatch/types.ts';
 
 /** Model connection summary for the sidebar (Dispatch routes; GET only, nothing here starts a CLI). */
 export type DispatchStatus = { enabled: boolean; reason?: string; message?: string };
@@ -97,6 +97,7 @@ export const api = {
   /** The CLI's own API-key login: the server hands the key to the CLI on stdin. The web keeps no copy (no storage, no logs). */
   providerKey: (id: string, key: string) => call<{ ok: boolean; connected: boolean }>('POST', `/api/providers/${encodeURIComponent(id)}/key`, { key }),
   providerRefresh: () => call<Record<string, ProviderInfo>>('POST', '/api/providers/refresh', {}),
+  modelsRefresh: () => call<{ models: Model[] }>('POST', '/api/models/refresh', {}),
   /** The email each provider's CLI is logged in with (#1023; Claude only, others null). Settings page only: not kept, not logged. */
   providerAccounts: () => call<{ accounts: Record<string, string | null> }>('GET', '/api/providers/accounts').then((r) => r.accounts ?? {}),
   saveDispatchSettings: (patch: { guard?: Partial<Omit<DispatchSettings["guard"], "fable" | "openai">> & { fable?: number | null; openai?: Record<string, number> }; team?: Partial<DispatchSettings['team']> }) =>

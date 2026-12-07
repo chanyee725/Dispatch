@@ -2,7 +2,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PROVIDERS, actionFor, cliLogoutShown, keyLoginShown, connectKey, doneText, limitGroups, limitRows, runLimits, loginUrl, metaLine, objParticle, providerMeta, rowStatus, type ProviderMeta } from '../../web/src/modelConnect.ts';
-import type { ProviderState } from '../../web/src/api.ts';
+import { api, type ProviderState } from '../../web/src/api.ts';
+import * as modelConnect from '../../web/src/modelConnect.ts';
+import { EVENTS, apply, getState, resetState } from '../../web/src/dispatch/store.ts';
+import type { Model } from '../../shared/dispatch/types.ts';
 
 const C = providerMeta('claude')!;
 const P = (o: Partial<ProviderState> = {}): ProviderState => ({ installed: true, connected: false, busy: false, url: null, error: null, ...o });
@@ -151,4 +154,36 @@ test('limitGroups: Gemini shows the windows agy /usage reported, as bars, still 
   assert.equal(full[0]!.reached, false);
   const hit = limitGroups({ gemini: { connected: true } }, { gemini: { reached: true, reset: 5, windows: [{ label: '주간', used: 1 }] } });
   assert.equal(hit[0]!.reached, true);
+});
+
+test('the manual catalog refresh is offered only for connected Gemini', () => {
+  const G = providerMeta('gemini')!;
+  assert.equal(modelConnect.modelsRefreshShown(G, 'connected'), true);
+  assert.equal(modelConnect.modelsRefreshShown(G, 'idle'), false);
+  assert.equal(modelConnect.modelsRefreshShown(G, 'off'), false);
+  assert.equal(modelConnect.modelsRefreshShown(C, 'connected'), false);
+});
+
+test('manual catalog refresh posts to the models endpoint', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ models: [] }));
+  assert.deepEqual(await api.modelsRefresh(), { models: [] });
+  assert.equal(fetch.mock.calls[0].arguments[0], '/api/models/refresh');
+  const request = fetch.mock.calls[0].arguments[1] as RequestInit;
+  assert.equal(request.method, 'POST');
+  assert.equal(new Headers(request.headers).get('x-drawing'), '1');
+});
+
+test('live catalog events update model pickers without reloading the page', () => {
+  const models: Model[] = [{
+    id: 'gemini-5-neon-high', provider: 'gemini', label: 'Gemini 5 Neon (High)',
+    efforts: ['high'], defaultEffort: 'high', contextWindow: 1000000,
+  }];
+  resetState();
+  try {
+    assert.ok(EVENTS.includes('models'));
+    apply('models', models);
+    assert.deepEqual(getState().models, models);
+  } finally {
+    resetState();
+  }
 });
