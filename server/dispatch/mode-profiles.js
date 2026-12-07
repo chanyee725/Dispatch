@@ -36,14 +36,14 @@ export const DEFAULT_HINTS = Object.freeze({
 });
 
 // A choice: { provider, model, effort?, perm? }. model null = the provider's first listed model (Codex's list
-// is only known once it is connected). `cross: true` on a role's chain = skip a choice whose model is the
+// and Gemini's catalogs are read from their CLIs). `cross: true` on a role's chain = skip a choice whose model is the
 // implementer's in the same mode while another choice is left (review and test cross-check the implementer).
 const C = (model, extra = {}) => ({ provider: "claude", model, ...extra });
 const CODEX = { provider: "openai", model: null };
 const FABLE = C("claude-fable-5-2");
 const OPUS = C("claude-opus-5-5");
 const SONNET = C("claude-sonnet-5-5");
-const GEMINI = { provider: "gemini", model: "gemini-4-hydrogen-high" };
+const GEMINI = { provider: "gemini", model: null };
 // Review and test cross-check the implementer with another provider when one is connected, else Opus (#856).
 // The reviewer stays on Codex or Claude (team rules: Opus reviews code); the tester may also run on Gemini.
 const CROSS = { cross: true, chain: [CODEX, OPUS] };
