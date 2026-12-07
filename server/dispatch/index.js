@@ -25,7 +25,7 @@ import { createConnectionIdentity, listServiceProjects, registeredIdentity } fro
 import { sessionState } from "./state.js";
 import { claimState } from "./state-migrate.js";
 import { SharedLimits } from "./limits.js";
-import { codexModels, staticModels } from "./models.js";
+import { agyModels, builtinGeminiModels, codexModels, staticModels } from "./models.js";
 import { remoteBoardSession } from "./remote-board-session.js";
 import { PERMS, ROLES } from "./roles.js";
 import { adapt, routeTable } from "./routes.js";
@@ -62,10 +62,12 @@ const boardLimits = limits => ({
 const boardModels = models => models.map(({ id, label, provider, efforts, defaultEffort, contextWindow }) =>
   ({ id, label, provider, efforts, defaultEffort, contextWindow }));
 
+const boardRoles = roles => roles.map(({ id, name, model, perm, prompt, canSpawn }) => ({ id, name, model, perm, prompt, canSpawn }));
+
 function remoteBoardSnapshot({ project, roles, perms, models, providers, limits, settings, sessions, tasks, tickets }) {
   return {
     project: { name: project.name },
-    roles: roles.map(({ id, name, model, perm, prompt, canSpawn }) => ({ id, name, model, perm, prompt, canSpawn })),
+    roles: boardRoles(roles),
     perms,
     models: boardModels(models),
     providers: boardProviders(providers),
@@ -84,6 +86,7 @@ export function remoteBoardEvent(event, data) {
     case "settings": return boardSettings(data);
     case "limits": return boardLimits(data);
     case "models": return boardModels(data);
+    case "roles": return boardRoles(data);
     default: return REMOTE_BOARD_EVENTS.has(event) ? data : undefined;
   }
 }
@@ -98,7 +101,7 @@ const UNCHECKED = Object.fromEntries(PROVIDER_IDS.map(id => [id, { installed: nu
  * `deps.globalSettings` is the server's shared settings store. Direct Hub tests keep project settings in memory.
  */
 export async function createDispatch({ root, broadcast, port, workspaceDir, layout, connectionIdentity = null, deps = {} }) {
-  const dep = { providerStatus, claudeAccount, codexModels, readClaudeUsage, login, loginWithKey, logout, cancelLogin, ...deps };
+  const dep = { providerStatus, claudeAccount, codexModels, agyModels, readClaudeUsage, login, loginWithKey, logout, cancelLogin, ...deps };
   const store = new Store(root, ...(layout ? [layout] : []));
   await store.load();
   const userDefaults = dep.userDefaults ?? new UserDefaults(null);
@@ -161,10 +164,39 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
       codexLoaded = true;
       const list = await dep.codexModels();
       if (!list.length) codexLoaded = false;
-      const add = list.filter(m => !models.some(x => x.id === m.id));
-      if (add.length) { models.push(...add); broadcast("models", models); }
+      const add = list.filter(m => !models.some(x => x.id === m.id && x.provider !== "gemini"));
+      if (add.length) {
+        // Model picks use IDs alone, so Codex owns any exact match in the Gemini cache.
+        const keep = models.filter(m => m.provider !== "gemini" || !add.some(x => x.id === m.id));
+        models.splice(0, models.length, ...keep, ...add);
+        publishModels();
+      }
     }
+    await refreshGeminiModels();
     broadcast("providers", providers, { baseline });
+  }
+  // Role defaults fall back when their saved model leaves the list, so they travel with every model list change.
+  function publishModels() {
+    broadcast("models", models);
+    broadcast("roles", effectiveRoles(ROLES, store, models));
+  }
+  // Gemini's models come from `agy models`: asked on provider connect/refresh and by a manual refresh, cached in `models`
+  // (shared with the hub). Disconnection or a CLI failure restores the built-in list.
+  let geminiRefresh = 0;
+  async function refreshGeminiModels() {
+    if (closed) return;
+    const refresh = ++geminiRefresh;
+    const fetched = enabled().gemini && providers.gemini?.connected ? await dep.agyModels() : [];
+    if (closed || refresh !== geminiRefresh) return;
+    const rest = models.filter(m => m.provider !== "gemini");
+    const available = m => !rest.some(x => x.id === m.id);
+    const discovered = enabled().gemini ? fetched.filter(available) : [];
+    const list = discovered.length ? discovered : builtinGeminiModels().filter(available);
+    const same = models.filter(m => m.provider === "gemini");
+    if (same.length === list.length && same.every((m, i) => m.id === list[i].id && m.label === list[i].label)) return;
+    const at = models.findIndex(m => m.provider === "gemini");
+    models.splice(0, models.length, ...rest.slice(0, Math.max(at, 0)), ...list, ...rest.slice(Math.max(at, 0)));
+    publishModels();
   }
   const setEnabled = (id, on) => {
     if (closed) return;
@@ -352,7 +384,7 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
     modeProfiles,
     root, store, hub, ledger, models, broadcast, snapshot, boardSnapshotData, usage, projects, serviceProjects, connectionIdentity, updateSettings,
     readAccountUsage, providerLimits,
-    providers: () => providers, refreshProviders, setEnabled,
+    providers: () => providers, refreshProviders, setEnabled, refreshGeminiModels,
     // The logged-in account email per provider for 설정 > 모델 연결 (#1023). Claude only: Codex and agy print none
     // without reading their credential files. The CLI is asked only once a status check found it logged in, so no
     // CLI starts before the user connects a provider. Memory only, never stored or logged.

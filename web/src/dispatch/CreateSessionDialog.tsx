@@ -108,7 +108,7 @@ export function CreateSessionDialog({ folder, onClose, onCreated }: { folder?: s
                       </NativeSelect>
                       <NativeSelect aria-label="모델" className={sel} value={r.model} start={m && <ProviderIcon provider={m.provider} className="size-3.5" />}
                         onChange={e => { const p = modelOf(e.target.value)?.provider; update(r.key, { model: e.target.value, effort: 'default', perm: fitPerm(r.perm, p, perms) }); }}>
-                        {!m && <option value={r.model}>{r.model}</option>}
+                        {!m && <option value={r.model}>{r.model} · 목록에 없음</option>}
                         {groups.map(p => {
                           const on = !!providers[p]?.connected;
                           return (

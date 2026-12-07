@@ -68,8 +68,17 @@ test("#856 grid: Fable falls back to Opus, the tester cross-checks on Gemini wit
   // Every default cell names its fallbacks, so the 설정 grid can show the chain.
   const d = defaultCells();
   assert.deepEqual(d.plan.impl.fallbacks.map(f => f.model), ["claude-opus-5-5"]);
-  assert.deepEqual(d.impl.test.fallbacks.map(f => f.model), ["gemini-4-hydrogen-high", "claude-opus-5-5"]);
+  assert.deepEqual(d.impl.test.fallbacks.map(({ provider, model }) => [provider, model]), [["gemini", null], ["claude", "claude-opus-5-5"]]);
   assert.equal(d.impl.review.cross, true);
+});
+
+test("the default tester picks the first current Gemini model even when no built-in Gemini model is listed", () => {
+  const live = [...models.filter(m => m.provider !== "gemini"), { id: "gemini-5-neon-high", provider: "gemini" }];
+  for (const mode of ["impl", "quickfix"]) {
+    const p = r(mode, "test", { models: live, isConnected: only("claude", "gemini") });
+    assert.deepEqual([p.provider, p.model, p.source], ["gemini", "gemini-5-neon-high", "default"]);
+    assert.doesNotMatch(p.note, /hydrogen/);
+  }
 });
 
 test("an unconnected provider falls back to the next choice with a visible note; nothing connected → null", () => {

@@ -362,3 +362,150 @@ test('#1023 account email: from `claude auth status` after connect, null again a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Gemini models come from `agy models`: connect and manual refresh fall back to built-ins on failure', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'drawing-167-'));
+  const list = join(dir, 'agy-models.txt');
+  writeFileSync(list, 'gemini-5-neon-high  Gemini 5 Neon (High)\n');
+  const s = await start(withFake(dir, { FAKE_CLI_AGY_MODELS: list }));
+  try {
+    const ids = async () => (await (await fetch(`${s.base}/api/state`)).json()).models.filter((m) => m.provider === 'gemini').map((m) => m.id);
+    const builtin = await ids();
+    assert.equal(builtin[0], 'gemini-4-hydrogen-high');
+    assert.deepEqual((await s.post('/api/providers/gemini/login')).body, { ok: true, connected: true });
+    assert.deepEqual(await ids(), ['gemini-5-neon-high'], 'the CLI-only model is offered');
+    // The new model is selectable for a role (validated against the live list).
+    const pick = await s.post('/api/settings', { team: { roleModels: { test: 'gemini-5-neon-high' } } });
+    assert.ok(pick.status < 400, `role model accepted (${pick.status})`);
+    writeFileSync(list, 'gemini-5-neon-high  Gemini 5 Neon (High)\ngemini-5-neon-low  Gemini 5 Neon (Low)\n');
+    await s.post('/api/models/refresh');
+    assert.deepEqual(await ids(), ['gemini-5-neon-high', 'gemini-5-neon-low']);
+    writeFileSync(list, 'Please log in to agy\n');
+    await s.post('/api/models/refresh');
+    assert.deepEqual(await ids(), builtin, 'unparseable output restores the built-in list');
+    writeFileSync(list, 'gemini-5-neon-high\n');
+    await s.post('/api/models/refresh');
+    assert.deepEqual(await ids(), ['gemini-5-neon-high']);
+    rmSync(list);
+    await s.post('/api/models/refresh');
+    assert.deepEqual(await ids(), builtin, 'failed command restores the built-in list');
+  } finally {
+    await s.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const [name, refresh] of [
+  ['provider refresh', s => s.post('/api/providers/refresh')],
+  ['reconnect', async s => {
+    await s.post('/api/providers/gemini/logout');
+    return s.post('/api/providers/gemini/login');
+  }],
+]) {
+  test(`Gemini ${name} re-reads the catalog after a successful load`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'drawing-167-refresh-'));
+    const list = join(dir, 'agy-models.txt');
+    writeFileSync(list, 'gemini-5-neon-high\n');
+    const s = await start(withFake(dir, { FAKE_CLI_AGY_MODELS: list }));
+    try {
+      assert.equal((await s.post('/api/providers/gemini/login')).status, 200);
+      writeFileSync(list, 'gemini-5-neon-low\n');
+      assert.equal((await refresh(s)).status, 200);
+      const { models } = await (await fetch(`${s.base}/api/state`)).json();
+      assert.deepEqual(models.filter(m => m.provider === 'gemini').map(m => m.id), ['gemini-5-neon-low']);
+    } finally {
+      await s.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+test('provider refresh restores built-in Gemini models when agy disappears', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'drawing-167-missing-'));
+  const list = join(dir, 'agy-models.txt');
+  writeFileSync(list, 'gemini-5-neon-high\n');
+  const s = await start(withFake(dir, { FAKE_CLI_AGY_MODELS: list }));
+  try {
+    const state = async () => (await (await fetch(`${s.base}/api/state`)).json());
+    const ids = async () => (await state()).models.filter(m => m.provider === 'gemini').map(m => m.id);
+    const builtin = await ids();
+    assert.equal((await s.post('/api/providers/gemini/login')).status, 200);
+    assert.deepEqual(await ids(), ['gemini-5-neon-high']);
+    process.env.PATH = ORIGINAL.PATH;
+    assert.equal((await s.post('/api/providers/refresh')).body.gemini.connected, false);
+    assert.deepEqual(await ids(), builtin);
+  } finally {
+    await s.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('manual model refresh does not call agy before connect or after disconnect', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'drawing-167-off-'));
+  const s = await start(withFake(dir));
+  const calls = () => fake.calls().filter(c => c.bin === 'agy' && c.args[0] === 'models').length;
+  try {
+    const before = calls();
+    const refresh = await s.post('/api/models/refresh');
+    assert.equal(refresh.status, 200);
+    assert.equal(refresh.body.models.find(m => m.provider === 'gemini').id, 'gemini-4-hydrogen-high');
+    assert.equal(calls(), before);
+    assert.equal((await s.post('/api/providers/gemini/login')).status, 200);
+    assert.equal(calls(), before + 1);
+    assert.equal((await s.post('/api/providers/gemini/logout')).status, 200);
+    assert.equal((await s.post('/api/models/refresh')).status, 200);
+    assert.equal(calls(), before + 1);
+  } finally {
+    await s.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Gemini models do not shadow Claude or block Codex when it connects later', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'drawing-167-model-ids-'));
+  const list = join(dir, 'agy-models.txt');
+  writeFileSync(list, 'claude-opus-5-5\ngpt-fake-codex\ngemini-5-neon-high\n');
+  const s = await start(withFake(dir, { FAKE_CLI_AGY_MODELS: list }));
+  try {
+    assert.equal((await s.post('/api/providers/gemini/login')).status, 200);
+    assert.equal((await s.post('/api/providers/openai/key', { key: 'test-key' })).status, 200);
+    const { models } = await (await fetch(`${s.base}/api/state`)).json();
+    assert.deepEqual(models.filter(m => m.id === 'claude-opus-5-5').map(m => m.provider), ['claude']);
+    assert.deepEqual(models.filter(m => m.id === 'gpt-fake-codex').map(m => m.provider), ['openai']);
+    assert.deepEqual(models.filter(m => m.provider === 'gemini').map(m => m.id), ['gemini-5-neon-high']);
+  } finally {
+    await s.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a model list refresh also streams role defaults that point at offered models', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'drawing-167-roles-'));
+  const list = join(dir, 'agy-models.txt');
+  writeFileSync(list, 'gemini-5-neon-high\n');
+  const s = await start(withFake(dir, { FAKE_CLI_AGY_MODELS: list }));
+  const ac = new AbortController();
+  const roles = [];
+  fetch(`${s.base}/api/events`, { signal: ac.signal }).then(async (res) => {
+    const dec = new TextDecoder();
+    for await (const chunk of res.body) {
+      for (const m of dec.decode(chunk).matchAll(/event: roles\ndata: (.*)\n/g)) roles.push(JSON.parse(m[1]));
+    }
+  }).catch(() => {});
+  try {
+    assert.equal((await s.post('/api/providers/gemini/login')).status, 200);
+    assert.ok((await s.post('/api/settings', { team: { roleModels: { test: 'gemini-5-neon-high' } } })).status < 400);
+    writeFileSync(list, 'gemini-5-neon-low\n');
+    const { body } = await s.post('/api/models/refresh');
+    const last = await until(async () => roles.at(-1)?.find(r => r.id === 'test')?.model !== 'gemini-5-neon-high' ? roles.at(-1) : null);
+    const test = last.find(r => r.id === 'test');
+    assert.notEqual(test.model, 'gemini-5-neon-high', 'the removed model is no longer a default');
+    assert.ok(body.models.some(m => m.id === test.model), `default ${test.model} is in the new list`);
+    const state = await (await fetch(`${s.base}/api/state`)).json();
+    assert.deepEqual(last, state.roles, 'streamed roles match /api/state');
+  } finally {
+    ac.abort();
+    await s.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

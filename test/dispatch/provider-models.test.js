@@ -2,7 +2,7 @@
 // from its own CLI. Replaces the Fable-only rules of E505a (docs/design/fable-only-projects.md, superseded).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { codexModels, staticModels } from "../../server/dispatch/models.js";
+import { agyModels, codexModels, parseAgyModels, staticModels } from "../../server/dispatch/models.js";
 import { ROLES } from "../../server/dispatch/roles.js";
 import { AGENT_CLIS, ALLOWED } from "../../server/dispatch/cli.js";
 import { effectiveRoles, patchTeam } from "../../server/dispatch/settings.js";
@@ -58,4 +58,32 @@ test("roleModels: any offered model is kept, one not offered (e.g. Codex before 
   assert.throws(() => patchTeam(store, { roleModels: { impl: "gpt-x" } }, { roles: ROLES, models }), e => e.status === 400);
   patchTeam(store, { roleModels: { docs: "claude-fable-5-2" } }, { roles: ROLES, models });
   assert.equal(store.data.settings.team.roleModels.docs, "claude-fable-5-2");
+});
+
+test("parseAgyModels reads lines and JSON, skips headers and junk", () => {
+  const lines = parseAgyModels("Available models:\n- gemini-5-neon-high  Gemini 5 Neon (High)\n* gemini-4-hydrogen-low (current)\n\nnot a model\ngemini-5-neon-high\n");
+  assert.deepEqual(lines.map(m => [m.id, m.label]), [["gemini-5-neon-high", "Gemini 5 Neon (High)"], ["gemini-4-hydrogen-low", "gemini-4-hydrogen-low"]]);
+  assert.deepEqual(parseAgyModels(JSON.stringify({ models: [{ id: "gemini-x-1", display_name: "X" }, "gemini-y-2", "Bad Id"] })).map(m => m.id), ["gemini-x-1", "gemini-y-2"]);
+  assert.deepEqual(parseAgyModels(""), []);
+});
+
+test("agyModels runs `agy models`: a model only the CLI lists is returned; [] when it fails", async () => {
+  const calls = [];
+  const list = await agyModels(async (...a) => { calls.push(a.slice(0, 2)); return { stdout: "gemini-5-neon-high  Gemini 5 Neon (High)\n" }; });
+  assert.deepEqual(calls, [["agy", ["models"]]]);
+  assert.ok(list.some(m => m.id === "gemini-5-neon-high" && m.provider === "gemini" && m.efforts.length));
+  assert.equal(staticModels().some(m => m.id === "gemini-5-neon-high"), false, "not in the built-in list");
+  assert.deepEqual(await agyModels(async () => { throw new Error("no agy"); }), []);
+  assert.deepEqual(await agyModels(async () => ({ stdout: "Please log in\n" })), []);
+});
+
+test("parseAgyModels ignores Claude and Codex ids in text and JSON", () => {
+  const ids = ["claude-opus-5-5", "gpt-fake-codex", "gemini-5-neon-high"];
+  for (const output of [ids.join("\n"), JSON.stringify({ models: ids })]) {
+    assert.deepEqual(parseAgyModels(output).map(m => m.id), ["gemini-5-neon-high"]);
+  }
+});
+
+test("parseAgyModels ignores hyphenated login and error messages", () => {
+  assert.deepEqual(parseAgyModels("not-logged-in Please sign in\nauth-error | Login required"), []);
 });

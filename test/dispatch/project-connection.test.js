@@ -234,7 +234,7 @@ test('cross-origin authorization blocks invalid origins, missing headers, method
 
   for (const [method, path] of [
     ['GET', '/api/providers/accounts'], ['POST', '/api/providers/claude/login'],
-    ['POST', '/api/providers/openai/key'], ['POST', '/api/providers/refresh'],
+    ['POST', '/api/providers/openai/key'], ['POST', '/api/providers/refresh'], ['POST', '/api/models/refresh'],
     ['GET', '/api/chats'], ['POST', '/api/settings'], ['GET', '/api/local-folders'],
     ['GET', '/api/user-defaults'], ['GET', '/api/service-projects'], ['GET', '/api/projects'],
     ['POST', '/api/workspaces/open'],

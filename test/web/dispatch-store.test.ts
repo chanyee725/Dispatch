@@ -252,3 +252,9 @@ test('a session removed during the load does not get its transcript back', async
     assert.equal('a' in getState().transcripts, false);
   } finally { f.restore(); }
 });
+
+test('a roles event replaces the role defaults', () => {
+  apply('snapshot', { sessions: [], tasks: [], roles: [{ id: 'test', model: 'gone' }] });
+  apply('roles', [{ id: 'test', model: 'kept' }]);
+  assert.deepEqual(getState().roles, [{ id: 'test', model: 'kept' }]);
+});
