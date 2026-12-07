@@ -161,8 +161,13 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
       codexLoaded = true;
       const list = await dep.codexModels();
       if (!list.length) codexLoaded = false;
-      const add = list.filter(m => !models.some(x => x.id === m.id));
-      if (add.length) { models.push(...add); broadcast("models", models); }
+      const add = list.filter(m => !models.some(x => x.id === m.id && x.provider !== "gemini"));
+      if (add.length) {
+        // Model picks use IDs alone, so Codex owns any exact match in the Gemini cache.
+        const keep = models.filter(m => m.provider !== "gemini" || !add.some(x => x.id === m.id));
+        models.splice(0, models.length, ...keep, ...add);
+        broadcast("models", models);
+      }
     }
     await refreshGeminiModels();
     broadcast("providers", providers, { baseline });
@@ -175,11 +180,13 @@ export async function createDispatch({ root, broadcast, port, workspaceDir, layo
     const refresh = ++geminiRefresh;
     const fetched = enabled().gemini && providers.gemini?.connected ? await dep.agyModels() : [];
     if (closed || refresh !== geminiRefresh) return;
-    const list = enabled().gemini && fetched.length ? fetched : builtinGeminiModels();
+    const rest = models.filter(m => m.provider !== "gemini");
+    const available = m => !rest.some(x => x.id === m.id);
+    const discovered = enabled().gemini ? fetched.filter(available) : [];
+    const list = discovered.length ? discovered : builtinGeminiModels().filter(available);
     const same = models.filter(m => m.provider === "gemini");
     if (same.length === list.length && same.every((m, i) => m.id === list[i].id && m.label === list[i].label)) return;
     const at = models.findIndex(m => m.provider === "gemini");
-    const rest = models.filter(m => m.provider !== "gemini");
     models.splice(0, models.length, ...rest.slice(0, Math.max(at, 0)), ...list, ...rest.slice(Math.max(at, 0)));
     broadcast("models", models);
   }

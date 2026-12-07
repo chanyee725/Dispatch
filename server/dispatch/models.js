@@ -22,7 +22,7 @@ const CLAUDE_MODELS = [
 ].map(m => ({ ...m, provider: "claude", efforts: CLAUDE_EFFORTS, defaultEffort: null, contextWindow: 200000 }));
 
 const GEMINI_DEFAULTS = { provider: "gemini", efforts: GEMINI_EFFORTS, defaultEffort: "high", contextWindow: 1000000 };
-const GEMINI_ID = /^[a-z][a-z0-9._-]*[a-z0-9]$/;
+const GEMINI_ID = /^gemini-[a-z0-9._-]*[a-z0-9]$/;
 
 /** The built-in Gemini list: what is offered until `agy models` answers, and when it cannot. */
 export const builtinGeminiModels = () => GEMINI_MODELS.map(m => ({ ...m }));
@@ -30,13 +30,13 @@ export const builtinGeminiModels = () => GEMINI_MODELS.map(m => ({ ...m }));
 /**
  * Parses `agy models` output: JSON (an array of ids or { id | name | model, label | display_name }, or { models: [...] })
  * or plain lines ("id", "- id  Label", "id (Label)", table rows split by | or tabs). Header and prose lines are
- * skipped: an id is lowercase, hyphenated and one word. Ids are unique; [] when nothing parses.
+ * skipped: only lowercase IDs in the Gemini namespace are accepted. Ids are unique; [] when nothing parses.
  */
 export function parseAgyModels(text) {
   const rows = [];
   const add = (id, label) => {
     id = String(id ?? "").trim();
-    if (!id.includes("-") || id.length > 80 || !GEMINI_ID.test(id) || rows.some(r => r.id === id)) return;
+    if (id.length > 80 || !GEMINI_ID.test(id) || rows.some(r => r.id === id)) return;
     rows.push({ id, label: String(label ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 80) || id });
   };
   const src = String(text ?? "").trim();

@@ -76,3 +76,14 @@ test("agyModels runs `agy models`: a model only the CLI lists is returned; [] wh
   assert.deepEqual(await agyModels(async () => { throw new Error("no agy"); }), []);
   assert.deepEqual(await agyModels(async () => ({ stdout: "Please log in\n" })), []);
 });
+
+test("parseAgyModels ignores Claude and Codex ids in text and JSON", () => {
+  const ids = ["claude-opus-5-5", "gpt-fake-codex", "gemini-5-neon-high"];
+  for (const output of [ids.join("\n"), JSON.stringify({ models: ids })]) {
+    assert.deepEqual(parseAgyModels(output).map(m => m.id), ["gemini-5-neon-high"]);
+  }
+});
+
+test("parseAgyModels ignores hyphenated login and error messages", () => {
+  assert.deepEqual(parseAgyModels("not-logged-in Please sign in\nauth-error | Login required"), []);
+});

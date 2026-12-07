@@ -460,3 +460,21 @@ test('manual model refresh does not call agy before connect or after disconnect'
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Gemini models do not shadow Claude or block Codex when it connects later', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'drawing-167-model-ids-'));
+  const list = join(dir, 'agy-models.txt');
+  writeFileSync(list, 'claude-opus-5-5\ngpt-fake-codex\ngemini-5-neon-high\n');
+  const s = await start(withFake(dir, { FAKE_CLI_AGY_MODELS: list }));
+  try {
+    assert.equal((await s.post('/api/providers/gemini/login')).status, 200);
+    assert.equal((await s.post('/api/providers/openai/key', { key: 'test-key' })).status, 200);
+    const { models } = await (await fetch(`${s.base}/api/state`)).json();
+    assert.deepEqual(models.filter(m => m.id === 'claude-opus-5-5').map(m => m.provider), ['claude']);
+    assert.deepEqual(models.filter(m => m.id === 'gpt-fake-codex').map(m => m.provider), ['openai']);
+    assert.deepEqual(models.filter(m => m.provider === 'gemini').map(m => m.id), ['gemini-5-neon-high']);
+  } finally {
+    await s.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
