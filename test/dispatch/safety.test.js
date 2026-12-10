@@ -157,7 +157,7 @@ test("permission matrix: 4 modes through hub.create, never looser than chosen", 
 // Codex and agy run headless with no approval channel (lead decision, #587): Codex runs plan (read-only
 // sandbox) and auto (workspace-write) only — workspace-write runs commands without asking, looser than
 // acceptEdits; agy runs acceptEdits/auto/plan through its own --mode. Manual is refused for both.
-const AGY_WRAPPERS = ["env", "printenv", "find", "awk", "sed", "xargs", "rg"];
+const AGY_WRAPPERS = ["env", "printenv", "find", "awk", "sed", "xargs", "rg", "sort"];
 const AGY_RUNNERS = ["node", "npm", "npx", "pnpm", "yarn", "python", "python3", "uv", "make", "pytest", "tsc", "vitest", "cargo", "go", "git"];
 const LOOSE = ["--dangerously-skip-permissions", "bypassPermissions", "--yolo", "danger-full-access", "--dangerously-bypass-approvals-and-sandbox", "--full-auto"];
 const OTHER_MATRIX = {

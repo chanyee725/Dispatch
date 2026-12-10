@@ -29,7 +29,7 @@ export const AGY_MODES = { acceptEdits: "accept-edits", auto: "auto", plan: "pla
 //   (diff.external, core.fsmonitor). Anything else ends the turn, so the mode never runs looser than chosen.
 // - auto: lookups plus test and build tools, git and file moves, the same level as Codex auto running
 //   commands under workspace-write.
-const AGY_READ_CMDS = ["ls", "cat", "head", "tail", "wc", "grep", "diff", "sort", "echo", "pwd", "which", "test", "stat", "file", "tree", "cut", "uniq", "true", "false"];
+const AGY_READ_CMDS = ["ls", "cat", "head", "tail", "wc", "grep", "diff", "echo", "pwd", "which", "test", "stat", "file", "tree", "cut", "uniq", "true", "false"];
 const AGY_AUTO_CMDS = ["node", "npm", "npx", "pnpm", "yarn", "pytest", "python", "python3", "uv", "make", "tsc", "vitest", "cargo", "go",
   "git", "mkdir", "touch", "cp", "mv"];
 export function agySettings(perm) {
