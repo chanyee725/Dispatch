@@ -9,7 +9,7 @@ import { isQuotaError } from "./limits.js";
 import { checkKey, ctxOver } from "./state.js";
 import { isQuestionTool } from "../../shared/dispatch/question-tools.ts";
 import { CWD_ERROR, recoverSessionCwd, sessionCwdAvailable } from "./session-cwd.js";
-import { badRequest, EFFORT_WORDS, AGY_MODES, CODEX_SANDBOX, checkPerm, checkEffort, MCP_SCRIPT, sessionEnv, clip, userContent, onJsonLines, activityOf } from "./hub-util.js";
+import { badRequest, EFFORT_WORDS, AGY_MODES, agySettings, CODEX_SANDBOX, checkPerm, checkEffort, MCP_SCRIPT, sessionEnv, clip, userContent, onJsonLines, activityOf } from "./hub-util.js";
 
 /** Bash rules the Claude CLI refuses for a role: `gh pr create` outside the PR role, `gh pr merge` outside the merge role. */
 export function ghPrDenied(role) {
@@ -430,6 +430,8 @@ export class HubRunners {
     const system = this.systemPrompt(s);
     const textPrompt = first && system ? `[역할]\n${system}\n\n[작업]\n${prompt}` : this.withPushWorkflow(s, prompt);
     const args = ["-p", textPrompt, "--output-format", "stream-json", "--model", s.model, "--mode", mode];
+    const allow = agySettings(s.perm);
+    if (allow) args.push("--settings", allow);
     if (s.effort) args.push("--effort", s.effort);
     if (s.providerSessionId) args.push("--conversation", s.providerSessionId);
     // Same environment as Claude/Codex (headless Playwright, own git env), plus the MCP variables.

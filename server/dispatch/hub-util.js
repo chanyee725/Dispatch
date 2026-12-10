@@ -18,6 +18,20 @@ export const PROVIDER_NAMES = { claude: "Claude", openai: "OpenAI Codex", gemini
 // manual (ask before every tool): it is refused, never run looser (CLAUDE.md).
 // agy's own names for the modes it is given (never --dangerously-skip-permissions).
 export const AGY_MODES = { acceptEdits: "accept-edits", auto: "auto", plan: "plan" };
+// agy -p cannot ask, so a shell command outside its own allowlist ends the turn (denied_actions). Dispatch
+// passes a fixed per-session allowlist through --settings instead (#169): command(<name>) rules, never
+// command(*) and never --dangerously-skip-permissions. plan gets none (no shell). acceptEdits gets
+// inspect, test and build commands plus read-only git; auto adds git and package tools an implementer needs.
+const AGY_READ_CMDS = ["ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "diff", "sort", "echo", "pwd", "which", "test", "stat", "file", "tree", "sed", "awk", "cut", "uniq", "true", "false", "env", "printenv"];
+const AGY_TEST_CMDS = ["node", "npm", "npx", "pnpm", "yarn", "pytest", "python", "python3", "uv", "make", "tsc", "vitest", "cargo", "go"];
+const AGY_GIT_READ = ["git status", "git diff", "git log", "git show", "git branch", "git rev-parse"];
+const AGY_AUTO_CMDS = ["git", "mkdir", "touch", "cp", "mv"];
+export function agySettings(perm) {
+  if (perm === "plan") return null;
+  const names = perm === "auto" ? [...AGY_READ_CMDS, ...AGY_TEST_CMDS, ...AGY_AUTO_CMDS]
+    : perm === "acceptEdits" ? [...AGY_READ_CMDS, ...AGY_TEST_CMDS, ...AGY_GIT_READ] : [];
+  return names.length ? JSON.stringify({ permissions: { allow: names.map(n => `command(${n})`) } }) : null;
+}
 // Codex's sandbox per mode. workspace-write runs commands without asking, which is looser than
 // acceptEdits (edits only), so Codex runs plan (read-only) and auto (workspace-write) only.
 export const CODEX_SANDBOX = { auto: "workspace-write", plan: "read-only" };

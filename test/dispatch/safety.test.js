@@ -184,6 +184,15 @@ test("permission matrix: Codex and agy get their own strict flag per mode, and t
       } else {
         assert.equal(flagAfter(call.args, "--mode"), row[perm]);
         assert.equal(flagAfter(call.args, "--model"), model);
+        // Shell commands go through a per-session allowlist: none for plan, never a wildcard (#169).
+        const settings = flagAfter(call.args, "--settings");
+        if (perm === "plan") assert.equal(call.args.includes("--settings"), false);
+        else {
+          const allow = JSON.parse(settings).permissions.allow;
+          assert.ok(allow.includes("command(node)"), perm);
+          assert.equal(allow.includes("command(git)"), perm === "auto");
+          assert.equal(allow.some(r => r.includes("*")), false);
+        }
       }
       for (const loose of LOOSE) assert.equal(call.args.some(a => a.includes(loose)), false, `${model} ${perm} got ${loose}`);
       assert.equal(store.data.sessions[s.id].perm, perm);
