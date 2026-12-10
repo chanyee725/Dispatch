@@ -20,16 +20,21 @@ export const PROVIDER_NAMES = { claude: "Claude", openai: "OpenAI Codex", gemini
 export const AGY_MODES = { acceptEdits: "accept-edits", auto: "auto", plan: "plan" };
 // agy -p cannot ask, so a shell command outside its own allowlist ends the turn (denied_actions). Dispatch
 // passes a fixed per-session allowlist through --settings instead (#169): command(<name>) rules, never
-// command(*) and never --dangerously-skip-permissions. plan gets none (no shell). acceptEdits gets
-// inspect, test and build commands plus read-only git; auto adds git and package tools an implementer needs.
-const AGY_READ_CMDS = ["ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "diff", "sort", "echo", "pwd", "which", "test", "stat", "file", "tree", "sed", "awk", "cut", "uniq", "true", "false", "env", "printenv"];
-const AGY_TEST_CMDS = ["node", "npm", "npx", "pnpm", "yarn", "pytest", "python", "python3", "uv", "make", "tsc", "vitest", "cargo", "go"];
-const AGY_GIT_READ = ["git status", "git diff", "git log", "git show", "git branch", "git rev-parse"];
-const AGY_AUTO_CMDS = ["git", "mkdir", "touch", "cp", "mv"];
+// command(*) and never --dangerously-skip-permissions. A rule matches the command word, whatever the
+// arguments, so a command that can run another command (env, find -exec, awk system(), sed e, xargs,
+// rg --pre) would act as command(*) and is in no list.
+// - plan: none (no shell).
+// - acceptEdits: read-only lookups that cannot run code. No interpreters, build tools or git: with edits
+//   auto-approved they would run any code the session writes, and git runs programs from its config
+//   (diff.external, core.fsmonitor). Anything else ends the turn, so the mode never runs looser than chosen.
+// - auto: lookups plus test and build tools, git and file moves, the same level as Codex auto running
+//   commands under workspace-write.
+const AGY_READ_CMDS = ["ls", "cat", "head", "tail", "wc", "grep", "diff", "sort", "echo", "pwd", "which", "test", "stat", "file", "tree", "cut", "uniq", "true", "false"];
+const AGY_AUTO_CMDS = ["node", "npm", "npx", "pnpm", "yarn", "pytest", "python", "python3", "uv", "make", "tsc", "vitest", "cargo", "go",
+  "git", "mkdir", "touch", "cp", "mv"];
 export function agySettings(perm) {
   if (perm === "plan") return null;
-  const names = perm === "auto" ? [...AGY_READ_CMDS, ...AGY_TEST_CMDS, ...AGY_AUTO_CMDS]
-    : perm === "acceptEdits" ? [...AGY_READ_CMDS, ...AGY_TEST_CMDS, ...AGY_GIT_READ] : [];
+  const names = perm === "auto" ? [...AGY_READ_CMDS, ...AGY_AUTO_CMDS] : perm === "acceptEdits" ? AGY_READ_CMDS : [];
   return names.length ? JSON.stringify({ permissions: { allow: names.map(n => `command(${n})`) } }) : null;
 }
 // Codex's sandbox per mode. workspace-write runs commands without asking, which is looser than

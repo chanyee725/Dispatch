@@ -157,6 +157,8 @@ test("permission matrix: 4 modes through hub.create, never looser than chosen", 
 // Codex and agy run headless with no approval channel (lead decision, #587): Codex runs plan (read-only
 // sandbox) and auto (workspace-write) only — workspace-write runs commands without asking, looser than
 // acceptEdits; agy runs acceptEdits/auto/plan through its own --mode. Manual is refused for both.
+const AGY_WRAPPERS = ["env", "printenv", "find", "awk", "sed", "xargs", "rg"];
+const AGY_RUNNERS = ["node", "npm", "npx", "pnpm", "yarn", "python", "python3", "uv", "make", "pytest", "tsc", "vitest", "cargo", "go", "git"];
 const LOOSE = ["--dangerously-skip-permissions", "bypassPermissions", "--yolo", "danger-full-access", "--dangerously-bypass-approvals-and-sandbox", "--full-auto"];
 const OTHER_MATRIX = {
   "gpt-fake-codex": { bin: "codex", plan: 'sandbox_mode="read-only"', auto: 'sandbox_mode="workspace-write"', acceptEdits: null, manual: null },
@@ -189,9 +191,13 @@ test("permission matrix: Codex and agy get their own strict flag per mode, and t
         if (perm === "plan") assert.equal(call.args.includes("--settings"), false);
         else {
           const allow = JSON.parse(settings).permissions.allow;
-          assert.ok(allow.includes("command(node)"), perm);
-          assert.equal(allow.includes("command(git)"), perm === "auto");
+          const has = name => allow.some(r => r === `command(${name})` || r.startsWith(`command(${name} `));
+          assert.ok(has("ls") && has("cat"), perm);
           assert.equal(allow.some(r => r.includes("*")), false);
+          // Commands that run another command would act as command(*): in no mode.
+          for (const wrapper of AGY_WRAPPERS) assert.equal(has(wrapper), false, `${perm} allows ${wrapper}`);
+          // acceptEdits only approves edits: no interpreter, build tool or git (edit + run = any code).
+          for (const runner of AGY_RUNNERS) assert.equal(has(runner), perm === "auto", `${perm} ${runner}`);
         }
       }
       for (const loose of LOOSE) assert.equal(call.args.some(a => a.includes(loose)), false, `${model} ${perm} got ${loose}`);
